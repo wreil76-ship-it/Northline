@@ -3,7 +3,7 @@ import { hashPassword } from "@/lib/crypto";
 import { sqlOne } from "@/lib/db";
 import { error, readJson } from "@/lib/http";
 import { newToken } from "@/lib/crypto";
-import { clientIp, hitRateLimit } from "@/lib/rate-limit";
+import { hitRateLimit } from "@/lib/rate-limit";
 import { cleanText, isValidEmail, isValidHandle, normalizeHandle, passwordProblem } from "@/lib/text";
 import { isProvinceCode } from "@/lib/provinces";
 import { assertSameOrigin } from "@/lib/http";
@@ -13,7 +13,7 @@ const COLORS = ["#8c3a45", "#2f6f62", "#3a4f8c", "#8a5a2b", "#2c6a7a", "#6a3d6e"
 export async function POST(request: Request) {
   const originError = assertSameOrigin(request);
   if (originError) return error(originError, 403);
-  if (await hitRateLimit(`signup:${clientIp(request)}`, 5, 60_000)) {
+  if (await hitRateLimit("signup", 30, 60_000)) {
     return error("Too many sign-up attempts. Try again shortly.", 429);
   }
   const body = await readJson(request);

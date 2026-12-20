@@ -2,12 +2,12 @@ import { createSession, publicUser, sessionResponse, type SessionUser } from "@/
 import { newToken } from "@/lib/crypto";
 import { sqlOne } from "@/lib/db";
 import { assertSameOrigin, error, readJson } from "@/lib/http";
-import { clientIp, hitRateLimit } from "@/lib/rate-limit";
+import { hitRateLimit } from "@/lib/rate-limit";
 
 export async function POST(request: Request) {
   const originError = assertSameOrigin(request);
   if (originError) return error(originError, 403);
-  if (await hitRateLimit(`demo:${clientIp(request)}`, 20, 60_000)) {
+  if (await hitRateLimit("demo", 60, 60_000)) {
     return error("Too many demo sign-ins. Try again shortly.", 429);
   }
   const body = await readJson(request);

@@ -2,18 +2,18 @@ import { createSession, publicUser, sessionResponse, type SessionUser } from "@/
 import { newToken, verifyPassword } from "@/lib/crypto";
 import { sqlOne } from "@/lib/db";
 import { assertSameOrigin, error, readJson } from "@/lib/http";
-import { clientIp, hitRateLimit } from "@/lib/rate-limit";
+import { hitRateLimit } from "@/lib/rate-limit";
 import { cleanText } from "@/lib/text";
 
 export async function POST(request: Request) {
   const originError = assertSameOrigin(request);
   if (originError) return error(originError, 403);
-  if (await hitRateLimit(`login:${clientIp(request)}`, 10, 60_000)) {
-    return error("Too many sign-in attempts. Try again shortly.", 429);
-  }
   const body = await readJson(request);
   if (!body) return error("Invalid request.", 400);
   const login = cleanText(body.login, 120).toLowerCase();
+  if (await hitRateLimit(`login:${login || "unknown"}`, 10, 60_000)) {
+    return error("Too many sign-in attempts. Try again shortly.", 429);
+  }
   const password = typeof body.password === "string" ? body.password : "";
   if (!login || !password) return error("Enter your handle or email and password.", 400);
 
