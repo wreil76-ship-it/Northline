@@ -20,6 +20,7 @@ export default function CharterPage() {
       <p>
         Giv'er does not load third-party analytics, advertising pixels, or external tracking scripts.
         There is no ad-revenue incentive to amplify outrage. The Latest feed is chronological.
+        GIF search is proxied on the server, and attached GIFs are stored by Giv'er so your browser does not load media from GIPHY.
       </p>
       <h2>Anti-doxxing and anti-harassment</h2>
       <ul>
