@@ -132,11 +132,32 @@ export default function SettingsPage() {
                   const file = event.target.files?.[0];
                   event.target.value = "";
                   if (!file) return;
-                  if (avatarPreview) URL.revokeObjectURL(avatarPreview);
-                  setAvatarFile(file);
-                  setAvatarPreview(URL.createObjectURL(file));
-                  setAvatarError("");
-                  setAvatarMessage("");
+                  const allowed = ["image/jpeg", "image/jpg", "image/png", "image/webp", "image/gif"];
+                  if (file.size > 4 * 1024 * 1024) {
+                    setAvatarError("Images must be 4 MB or smaller.");
+                    setAvatarMessage("");
+                    return;
+                  }
+                  if (file.type && !allowed.includes(file.type)) {
+                    setAvatarError("Use a JPEG, PNG, WebP, or GIF image.");
+                    setAvatarMessage("");
+                    return;
+                  }
+                  const preview = URL.createObjectURL(file);
+                  const probe = new Image();
+                  probe.onload = () => {
+                    if (avatarPreview) URL.revokeObjectURL(avatarPreview);
+                    setAvatarFile(file);
+                    setAvatarPreview(preview);
+                    setAvatarError("");
+                    setAvatarMessage("");
+                  };
+                  probe.onerror = () => {
+                    URL.revokeObjectURL(preview);
+                    setAvatarError("That file could not be read as an image.");
+                    setAvatarMessage("");
+                  };
+                  probe.src = preview;
                 }}
               />
             </label>

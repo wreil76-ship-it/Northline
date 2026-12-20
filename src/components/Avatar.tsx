@@ -1,3 +1,7 @@
+"use client";
+
+import { useEffect, useState } from "react";
+
 export function Avatar({
   name,
   color,
@@ -13,7 +17,13 @@ export function Avatar({
 }) {
   const initial = name.trim().slice(0, 1).toUpperCase() || "?";
   const classes = ["avatar", className].filter(Boolean).join(" ");
-  if (src) {
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    setFailed(false);
+  }, [src]);
+
+  if (src && !failed) {
     return (
       <img
         className={classes}
@@ -22,6 +32,7 @@ export function Avatar({
         width={size}
         height={size}
         style={{ width: size, height: size }}
+        onError={() => setFailed(true)}
       />
     );
   }
