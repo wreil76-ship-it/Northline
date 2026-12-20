@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { useMe } from "@/components/AppFrame";
 import { RecoveryCodesPanel } from "@/components/RecoveryCodes";
+import { Avatar } from "@/components/Avatar";
 import { api } from "@/lib/client";
 
 type SessionRow = { id: string; userAgent: string; lastSeenAt: string; current: boolean };
@@ -12,13 +13,18 @@ export default function SettingsPage() {
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
   const [sessions, setSessions] = useState<SessionRow[]>([]);
-  const [requests, setRequests] = useState<Array<{ handle: string; displayName: string }>>([]);
+  const [requests, setRequests] = useState<Array<{ handle: string; displayName: string; avatarColor: string; avatarUrl: string | null }>>([]);
   const [confirm, setConfirm] = useState("");
   const [unusedCodes, setUnusedCodes] = useState<number | null>(null);
   const [currentPassword, setCurrentPassword] = useState("");
   const [freshCodes, setFreshCodes] = useState<string[]>([]);
   const [recoveryMessage, setRecoveryMessage] = useState("");
   const [recoveryError, setRecoveryError] = useState("");
+  const [avatarPreview, setAvatarPreview] = useState<string | null>(null);
+  const [avatarFile, setAvatarFile] = useState<File | null>(null);
+  const [avatarBusy, setAvatarBusy] = useState(false);
+  const [avatarMessage, setAvatarMessage] = useState("");
+  const [avatarError, setAvatarError] = useState("");
   const [form, setForm] = useState({
     displayName: "",
     bio: "",
@@ -43,7 +49,7 @@ export default function SettingsPage() {
       replyPolicy: me.replyPolicy,
     });
     api<{ sessions: SessionRow[] }>("/api/sessions").then((data) => setSessions(data.sessions));
-    api<{ requests: Array<{ handle: string; displayName: string }> }>("/api/requests").then((data) => setRequests(data.requests));
+    api<{ requests: Array<{ handle: string; displayName: string; avatarColor: string; avatarUrl: string | null }> }>("/api/requests").then((data) => setRequests(data.requests));
     api<{ unused: number }>("/api/recovery-codes").then((data) => setUnusedCodes(data.unused));
   }, [me]);
 
@@ -58,12 +64,99 @@ export default function SettingsPage() {
     }
   }
 
+  async function saveAvatar() {
+    if (!avatarFile) return;
+    setAvatarError("");
+    setAvatarMessage("");
+    setAvatarBusy(true);
+    try {
+      const form = new FormData();
+      form.set("file", avatarFile);
+      await api("/api/me/avatar", { method: "POST", body: form });
+      if (avatarPreview) URL.revokeObjectURL(avatarPreview);
+      setAvatarPreview(null);
+      setAvatarFile(null);
+      await refresh();
+      setAvatarMessage("Profile picture saved.");
+    } catch (err) {
+      setAvatarError((err as Error).message);
+    } finally {
+      setAvatarBusy(false);
+    }
+  }
+
+  async function removeAvatar() {
+    setAvatarError("");
+    setAvatarMessage("");
+    setAvatarBusy(true);
+    try {
+      await api("/api/me/avatar", { method: "DELETE" });
+      if (avatarPreview) URL.revokeObjectURL(avatarPreview);
+      setAvatarPreview(null);
+      setAvatarFile(null);
+      await refresh();
+      setAvatarMessage("Profile picture removed.");
+    } catch (err) {
+      setAvatarError((err as Error).message);
+    } finally {
+      setAvatarBusy(false);
+    }
+  }
+
   if (!me) return null;
   return (
     <>
       <div className="topbar">
         <h1>Privacy & Security Center</h1>
         <a className="ghost" href="/charter">Charter</a>
+      </div>
+      <div className="panel stack">
+        <h2>Profile picture</h2>
+        <div className="row">
+          <Avatar
+            name={me.displayName}
+            color={me.avatarColor}
+            src={avatarPreview || me.avatarUrl}
+            size={88}
+            className="avatar-lg"
+          />
+          <div className="stack">
+            <p className="small muted">Upload a JPEG, PNG, WebP, or GIF. Location data is removed before the photo is saved.</p>
+            <label className="ghost" style={{ padding: "7px 12px", borderRadius: 999, border: "1px solid var(--line)", width: "fit-content" }}>
+              {me.avatarUrl || avatarFile ? "Choose a new photo" : "Choose a photo"}
+              <input
+                type="file"
+                accept="image/jpeg,image/png,image/webp,image/gif"
+                hidden
+                onChange={(event) => {
+                  const file = event.target.files?.[0];
+                  event.target.value = "";
+                  if (!file) return;
+                  if (avatarPreview) URL.revokeObjectURL(avatarPreview);
+                  setAvatarFile(file);
+                  setAvatarPreview(URL.createObjectURL(file));
+                  setAvatarError("");
+                  setAvatarMessage("");
+                }}
+              />
+            </label>
+          </div>
+        </div>
+        {avatarPreview ? (
+          <p className="small muted">Preview of the photo you selected. Save it to use this picture on your profile.</p>
+        ) : null}
+        <div className="row">
+          <button className="primary" disabled={!avatarFile || avatarBusy} onClick={saveAvatar}>
+            {me.avatarUrl ? "Replace photo" : "Save photo"}
+          </button>
+          {me.avatarUrl ? (
+            <button className="ghost" disabled={avatarBusy} onClick={removeAvatar}>
+              Remove photo
+            </button>
+          ) : null}
+        </div>
+        {avatarMessage ? <p className="ok">{avatarMessage}</p> : null}
+        {avatarError ? <p className="error">{avatarError}</p> : null}
       </div>
       <div className="panel stack">
         <label>Display name<input className="field" value={form.displayName} onChange={(e) => setForm({ ...form, displayName: e.target.value })} /></label>
@@ -108,7 +201,10 @@ export default function SettingsPage() {
           <h2>Follow requests</h2>
           {requests.map((request) => (
             <div key={request.handle} className="spread">
-              <span>{request.displayName} @{request.handle}</span>
+              <span className="row">
+                <Avatar name={request.displayName} color={request.avatarColor} src={request.avatarUrl} />
+                <span>{request.displayName} @{request.handle}</span>
+              </span>
               <div className="row">
                 <button className="primary" onClick={async () => {
                   await api(`/api/users/${request.handle}/relate`, { method: "POST", body: JSON.stringify({ action: "approve" }) });

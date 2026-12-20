@@ -1,6 +1,7 @@
 import { isResponse, requireUser } from "@/lib/guard";
 import { sql } from "@/lib/db";
 import { clearSessionCookie, error, json, readJson } from "@/lib/http";
+import { deleteUpload } from "@/lib/uploads";
 
 export async function DELETE(request: Request) {
   const session = await requireUser(request, { mutate: true });
@@ -9,7 +10,9 @@ export async function DELETE(request: Request) {
   if (body?.confirm !== session.user.handle) {
     return error("Type your handle to confirm deletion.", 400);
   }
+  const owned = await sql<{ id: string }>("select id from media where owner_id = $1", [session.user.id]);
   await sql("delete from users where id = $1", [session.user.id]);
+  for (const row of owned) await deleteUpload(row.id);
   const response = json({ ok: true });
   clearSessionCookie(response, request);
   return response;

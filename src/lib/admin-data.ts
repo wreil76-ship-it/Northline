@@ -1,4 +1,5 @@
 import { sql, sqlOne } from "./db";
+import { avatarUrl } from "./avatar-url";
 
 const PAGE_SIZE = 20;
 const PRIVATE_KEYS = [
@@ -31,6 +32,9 @@ export type DailySignup = {
 export type AdminMember = {
   handle: string;
   displayName: string;
+  avatarColor: string;
+  avatarId: string | null;
+  avatarUrl: string | null;
   joinedAt: string;
   postCount: number;
   status: "active" | "suspended";
@@ -151,12 +155,14 @@ export async function loadAdminMembers(
   const rows = await sql<{
     handle: string;
     display_name: string;
+    avatar_color: string;
+    avatar_id: string | null;
     created_at: string;
     post_count: string;
     suspended: boolean;
     id: string;
   }>(
-    `select u.id, u.handle, u.display_name, u.created_at, u.suspended,
+    `select u.id, u.handle, u.display_name, u.avatar_color, u.avatar_id, u.created_at, u.suspended,
             (select count(*) from posts p where p.author_id = u.id and p.removed = false)::text as post_count
      from users u
      ${filters}
@@ -168,6 +174,9 @@ export async function loadAdminMembers(
     members: rows.map((row) => ({
       handle: row.handle,
       displayName: row.display_name,
+      avatarColor: row.avatar_color,
+      avatarId: row.avatar_id,
+      avatarUrl: avatarUrl(row.handle, row.avatar_id),
       joinedAt: row.created_at,
       postCount: asCount(row.post_count),
       status: row.suspended ? "suspended" : "active",

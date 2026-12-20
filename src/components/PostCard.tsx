@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useState } from "react";
 import { api } from "@/lib/client";
+import { Avatar } from "./Avatar";
 import { RichText, timeAgo } from "./RichText";
 
 export type Post = {
@@ -16,7 +17,13 @@ export type Post = {
   piiFlags: string[];
   mediaId: string | null;
   metadataStripped: boolean;
-  author: { handle: string; displayName: string; avatarColor: string; province: string | null };
+  author: {
+    handle: string;
+    displayName: string;
+    avatarColor: string;
+    avatarUrl?: string | null;
+    province: string | null;
+  };
   likeCount: number;
   boostCount: number;
   replyCount: number;
@@ -29,6 +36,8 @@ export type Post = {
     body: string;
     authorHandle: string;
     authorName: string;
+    authorAvatarColor?: string;
+    authorAvatarUrl?: string | null;
     removed: boolean;
     unavailable?: boolean;
   };
@@ -75,9 +84,11 @@ export function PostCard({
 
   return (
     <article className="post">
-      <div className="avatar" style={{ background: post.author.avatarColor }}>
-        {post.author.displayName.slice(0, 1)}
-      </div>
+      <Avatar
+        name={post.author.displayName}
+        color={post.author.avatarColor}
+        src={post.author.avatarUrl}
+      />
       <div>
         {post.boostedBy ? <div className="small muted">Boosted by @{post.boostedBy}</div> : null}
         <div className="spread">
@@ -110,8 +121,16 @@ export function PostCard({
             </div>
           ) : (
             <Link href={`/p/${post.quote.id}`} className="quote">
-              <div className="small muted">
-                {post.quote.authorName} @{post.quote.authorHandle}
+              <div className="row">
+                <Avatar
+                  name={post.quote.authorName || post.quote.authorHandle}
+                  color={post.quote.authorAvatarColor || "#3d4a5c"}
+                  src={post.quote.authorAvatarUrl}
+                  size={28}
+                />
+                <div className="small muted">
+                  {post.quote.authorName} @{post.quote.authorHandle}
+                </div>
               </div>
               <div>{post.quote.removed ? "Quoted post removed" : post.quote.body}</div>
             </Link>

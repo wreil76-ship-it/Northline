@@ -2,6 +2,7 @@ import { sql, sqlOne } from "./db";
 import { hashToken, newToken } from "./crypto";
 import { applyCsrfCookie, applySessionCookie, json, readCookie, SESSION_COOKIE } from "./http";
 import { SESSION_IDLE_MS, SESSION_MAX_AGE_MS, sessionExpired } from "./limits";
+import { avatarUrl } from "./avatar-url";
 import { NextResponse } from "next/server";
 
 export type SessionUser = {
@@ -13,6 +14,7 @@ export type SessionUser = {
   province: string | null;
   role: "user" | "moderator";
   avatar_color: string;
+  avatar_id: string | null;
   visibility: "public" | "approved";
   hide_follow_lists: boolean;
   search_indexable: boolean;
@@ -29,7 +31,7 @@ export type SessionRecord = {
 };
 
 const USER_COLUMNS = `
-  u.id, u.handle, u.display_name, u.email, u.bio, u.province, u.role, u.avatar_color,
+  u.id, u.handle, u.display_name, u.email, u.bio, u.province, u.role, u.avatar_color, u.avatar_id,
   u.visibility, u.hide_follow_lists, u.search_indexable, u.mention_policy, u.reply_policy,
   u.suspended, u.warning_note, u.created_at
 `;
@@ -103,6 +105,8 @@ export function publicUser(user: SessionUser) {
     province: user.province,
     role: user.role,
     avatarColor: user.avatar_color,
+    avatarId: user.avatar_id,
+    avatarUrl: avatarUrl(user.handle, user.avatar_id),
     visibility: user.visibility,
     hideFollowLists: user.hide_follow_lists,
     searchIndexable: user.search_indexable,

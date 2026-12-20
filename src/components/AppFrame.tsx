@@ -4,6 +4,7 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { api, ensureCsrf } from "@/lib/client";
+import { Avatar } from "./Avatar";
 import { Logo } from "./Logo";
 import { PwaSupport } from "./PwaSupport";
 import { RecoveryCodesPanel } from "./RecoveryCodes";
@@ -17,6 +18,8 @@ export type Me = {
   province: string | null;
   role: "user" | "moderator";
   avatarColor: string;
+  avatarId?: string | null;
+  avatarUrl?: string | null;
   visibility: "public" | "approved";
   hideFollowLists: boolean;
   searchIndexable: boolean;
@@ -154,6 +157,11 @@ export function AppFrame({ children }: { children: React.ReactNode }) {
           <strong>Giv'er</strong>
         </Link>
         <div className="row">
+          {me ? (
+            <Link href={`/u/${me.handle}`} className="mobile-account" aria-label={`${me.displayName} profile`}>
+              <Avatar name={me.displayName} color={me.avatarColor} src={me.avatarUrl} size={32} />
+            </Link>
+          ) : null}
           <button className="ghost" onClick={toggleTheme}>
             {theme === "dark" ? "Light" : "Dark"}
           </button>
@@ -183,10 +191,13 @@ export function AppFrame({ children }: { children: React.ReactNode }) {
             </button>
           </nav>
           {me ? (
-            <div className="mechip">
-              <b>{me.displayName}</b>
-              <small>@{me.handle}</small>
-            </div>
+            <Link href={`/u/${me.handle}`} className="mechip">
+              <Avatar name={me.displayName} color={me.avatarColor} src={me.avatarUrl} />
+              <div>
+                <b>{me.displayName}</b>
+                <small>@{me.handle}</small>
+              </div>
+            </Link>
           ) : null}
         </aside>
         <main className="main" id="main">
