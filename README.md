@@ -12,6 +12,7 @@ Giv'er is a privacy-first microblogging web app built in Canada and open to anyo
 - Image uploads with metadata stripped on the server
 - Personal information warnings before publishing posts that look like they contain a phone number, ID-like number, or street address
 - Safety Center, reporting, and a moderator queue
+- Privacy-safe admin dashboard for signup totals, public member listings, and open reports
 - Account settings, session management, full JSON data export, and account deletion
 - Installable mobile web app support for iPhone and Android, with an offline fallback that never caches private feeds or API responses
 
@@ -25,6 +26,8 @@ env -u DATABASE_URL npm run dev
 Open [http://127.0.0.1:3000](http://127.0.0.1:3000) and create an account.
 
 Local data lives in `.pglite/`. Set `DATA_DIR` to keep the embedded database and uploaded images under one persistent directory. When `DATABASE_URL` is set, the app uses Postgres instead.
+
+Admin access is controlled with `ADMIN_HANDLES`, a comma-separated list of handles. Matching is case-insensitive and a leading `@` is optional. If `ADMIN_HANDLES` is unset or empty, the earliest created account is the admin. Accounts with the existing moderator role can also open the admin dashboard in that fallback mode.
 
 ## Production
 
@@ -52,6 +55,7 @@ fly deploy
 - `npm start` — production server on port 3000
 - `npm run typecheck` — TypeScript check
 - `VERIFY_PASSWORD=... node scripts/verify-security.mjs` — local security checks
+- `VERIFY_PASSWORD=... node scripts/verify-admin.mjs` — admin access and dashboard checks
 
 ## Project layout
 

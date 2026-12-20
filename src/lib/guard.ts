@@ -1,10 +1,11 @@
+import { isAdminUser } from "./admin";
 import { getSession, type SessionRecord } from "./auth";
 import { assertCsrf, error } from "./http";
 import { NextResponse } from "next/server";
 
 export async function requireUser(
   request: Request,
-  opts?: { mutate?: boolean; moderator?: boolean },
+  opts?: { mutate?: boolean; moderator?: boolean; admin?: boolean },
 ): Promise<SessionRecord | NextResponse> {
   if (opts?.mutate) {
     const csrfError = assertCsrf(request);
@@ -14,6 +15,9 @@ export async function requireUser(
   if (!session) return error("Sign in to continue.", 401);
   if (opts?.moderator && session.user.role !== "moderator") {
     return error("Moderator access required.", 403);
+  }
+  if (opts?.admin && !(await isAdminUser(session.user))) {
+    return error("Admin access required.", 403);
   }
   return session;
 }

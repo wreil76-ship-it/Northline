@@ -22,6 +22,7 @@ export type Me = {
   mentionPolicy: string;
   replyPolicy: string;
   warningNote: string | null;
+  isAdmin?: boolean;
 };
 
 const MeContext = createContext<{ me: Me | null; refresh: () => Promise<void> }>({
@@ -42,6 +43,7 @@ export function AppFrame({ children }: { children: React.ReactNode }) {
   const [query, setQuery] = useState("");
   const [tags, setTags] = useState<Array<{ tag: string; uses: number }>>([]);
   const publicPage = pathname === "/charter";
+  const adminPage = pathname === "/admin";
 
   async function refresh() {
     const data = await api<{ user: Me | null }>("/api/me");
@@ -90,11 +92,20 @@ export function AppFrame({ children }: { children: React.ReactNode }) {
     );
   }
 
-  if (!me && !publicPage) {
+  if (!me && !publicPage && !adminPage) {
     return (
       <MeContext.Provider value={value}>
         <PwaSupport />
         <Landing onAuthed={refresh} theme={theme} onToggleTheme={toggleTheme} />
+      </MeContext.Provider>
+    );
+  }
+
+  if (!me && adminPage) {
+    return (
+      <MeContext.Provider value={value}>
+        <PwaSupport />
+        <div className="charter">{children}</div>
       </MeContext.Provider>
     );
   }
@@ -128,6 +139,7 @@ export function AppFrame({ children }: { children: React.ReactNode }) {
     ["/charter", "Charter"],
   ];
   if (me?.role === "moderator") links.push(["/moderation", "Moderation"]);
+  if (me?.isAdmin) links.push(["/admin", "Admin"]);
 
   return (
     <MeContext.Provider value={value}>
@@ -229,6 +241,7 @@ export function AppFrame({ children }: { children: React.ReactNode }) {
         <Link href="/bookmarks" className={pathname === "/bookmarks" ? "active" : ""}>Saved</Link>
         <Link href="/safety" className={pathname === "/safety" ? "active" : ""}>Safety</Link>
         <Link href="/settings" className={pathname === "/settings" ? "active" : ""}>Privacy</Link>
+        {me?.isAdmin ? <Link href="/admin" className={pathname === "/admin" ? "active" : ""}>Admin</Link> : null}
       </nav>
     </MeContext.Provider>
   );

@@ -47,7 +47,16 @@ export async function pruneExpiredSessions(): Promise<void> {
 }
 
 export async function getSession(request: Request): Promise<SessionRecord | null> {
-  const token = readCookie(request, SESSION_COOKIE);
+  return getSessionFromToken(readCookie(request, SESSION_COOKIE));
+}
+
+export async function getSessionFromCookies(): Promise<SessionRecord | null> {
+  const { cookies } = await import("next/headers");
+  const token = (await cookies()).get(SESSION_COOKIE)?.value ?? null;
+  return getSessionFromToken(token);
+}
+
+async function getSessionFromToken(token: string | null): Promise<SessionRecord | null> {
   if (!token) return null;
   if (Math.random() < 0.05) await pruneExpiredSessions();
   const row = await sqlOne<SessionUser & { session_id: string; session_created_at: string; last_seen_at: string }>(

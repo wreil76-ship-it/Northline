@@ -1,3 +1,4 @@
+import { isAdminUser } from "@/lib/admin";
 import { getSession, publicUser } from "@/lib/auth";
 import { newToken } from "@/lib/crypto";
 import { sql } from "@/lib/db";
@@ -9,7 +10,10 @@ export async function GET(request: Request) {
   const session = await getSession(request);
   let csrf = readCookie(request, CSRF_COOKIE);
   if (!csrf) csrf = newToken();
-  const response = json({ user: session ? publicUser(session.user) : null, csrf });
+  const user = session
+    ? { ...publicUser(session.user), isAdmin: await isAdminUser(session.user) }
+    : null;
+  const response = json({ user, csrf });
   applyCsrfCookie(response, csrf, request);
   return response;
 }
