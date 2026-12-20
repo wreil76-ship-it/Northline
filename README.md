@@ -13,6 +13,7 @@ Giv'er is a privacy-first microblogging web app built in Canada and open to anyo
 - Personal information warnings before publishing posts that look like they contain a phone number, ID-like number, or street address
 - Safety Center, reporting, and a moderator queue
 - Account settings, session management, full JSON data export, and account deletion
+- Installable mobile web app support for iPhone and Android, with an offline fallback that never caches private feeds or API responses
 
 ## Local development
 

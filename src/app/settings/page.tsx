@@ -54,7 +54,10 @@ export default function SettingsPage() {
   if (!me) return null;
   return (
     <>
-      <div className="topbar"><h1>Privacy & Security Center</h1></div>
+      <div className="topbar">
+        <h1>Privacy & Security Center</h1>
+        <a className="ghost" href="/charter">Charter</a>
+      </div>
       <div className="panel stack">
         <label>Display name<input className="field" value={form.displayName} onChange={(e) => setForm({ ...form, displayName: e.target.value })} /></label>
         <label>Bio<textarea className="field" value={form.bio} onChange={(e) => setForm({ ...form, bio: e.target.value })} /></label>

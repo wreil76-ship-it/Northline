@@ -5,6 +5,7 @@ import { usePathname, useRouter } from "next/navigation";
 import { createContext, useContext, useEffect, useMemo, useState } from "react";
 import { api, ensureCsrf } from "@/lib/client";
 import { Logo } from "./Logo";
+import { PwaSupport } from "./PwaSupport";
 
 export type Me = {
   id: string;
@@ -80,11 +81,19 @@ export function AppFrame({ children }: { children: React.ReactNode }) {
     router.push("/");
   }
 
-  if (!ready) return <div className="empty">Opening Giv'er…</div>;
+  if (!ready) {
+    return (
+      <>
+        <PwaSupport />
+        <div className="empty">Opening Giv'er…</div>
+      </>
+    );
+  }
 
   if (!me && !publicPage) {
     return (
       <MeContext.Provider value={value}>
+        <PwaSupport />
         <Landing onAuthed={refresh} theme={theme} onToggleTheme={toggleTheme} />
       </MeContext.Provider>
     );
@@ -105,6 +114,7 @@ export function AppFrame({ children }: { children: React.ReactNode }) {
           </div>
           {children}
         </div>
+        <PwaSupport />
       </MeContext.Provider>
     );
   }
@@ -124,6 +134,19 @@ export function AppFrame({ children }: { children: React.ReactNode }) {
       <a className="skip" href="#main">
         Skip to content
       </a>
+      <PwaSupport />
+      <div className="mobile-top">
+        <Link href="/" className="brand">
+          <Logo size={32} />
+          <strong>Giv'er</strong>
+        </Link>
+        <div className="row">
+          <button className="ghost" onClick={toggleTheme}>
+            {theme === "dark" ? "Light" : "Dark"}
+          </button>
+          <button className="ghost" onClick={logout}>Sign out</button>
+        </div>
+      </div>
       <div className="shell">
         <aside className="rail">
           <Link href="/" className="brand">
@@ -203,6 +226,7 @@ export function AppFrame({ children }: { children: React.ReactNode }) {
       <nav className="mobile-nav">
         <Link href="/" className={pathname === "/" ? "active" : ""}>Home</Link>
         <Link href="/search" className={pathname === "/search" ? "active" : ""}>Search</Link>
+        <Link href="/bookmarks" className={pathname === "/bookmarks" ? "active" : ""}>Saved</Link>
         <Link href="/safety" className={pathname === "/safety" ? "active" : ""}>Safety</Link>
         <Link href="/settings" className={pathname === "/settings" ? "active" : ""}>Privacy</Link>
       </nav>
