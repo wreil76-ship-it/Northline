@@ -34,5 +34,5 @@ export async function POST(request: Request) {
 
   const token = await createSession(user.id, request.headers.get("user-agent") ?? "");
   const { password_hash: _, ...safe } = user;
-  return sessionResponse({ user: publicUser(safe) }, token, newToken());
+  return sessionResponse({ user: publicUser(safe) }, token, newToken(), request);
 }

@@ -12,6 +12,6 @@ export async function DELETE(request: Request, context: { params: Promise<{ id: 
   );
   if (updated.length === 0) return error("Session not found.", 404);
   const response = json({ ok: true, current: id === session.sessionId });
-  if (id === session.sessionId) clearSessionCookie(response);
+  if (id === session.sessionId) clearSessionCookie(response, request);
   return response;
 }

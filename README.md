@@ -24,7 +24,7 @@ env -u DATABASE_URL npm run dev
 
 Open [http://127.0.0.1:3000](http://127.0.0.1:3000) and create an account.
 
-Local data lives in `.pglite/`. Published deployments use Postgres via `DATABASE_URL`.
+Local data lives in `.pglite/`. Set `DATA_DIR` to keep the embedded database and uploaded images under one persistent directory. When `DATABASE_URL` is set, the app uses Postgres instead.
 
 ## Production
 
@@ -34,7 +34,16 @@ npm run build
 env -u DATABASE_URL npm start
 ```
 
-`npm run build` runs the Next.js production build and applies SQL migrations when `DATABASE_URL` is set.
+`npm start` binds to `0.0.0.0` and uses `PORT` when it is set, otherwise port 3000. `npm run build` runs the Next.js production build and applies SQL migrations when `DATABASE_URL` is set.
+
+## Fly.io
+
+The included `Dockerfile` and `fly.toml` target the Toronto (`yyz`) region, mount a `giver_data` volume at `/data`, and set `DATA_DIR=/data`. Adjust the `giver-social` app name at deploy time if that slug is taken.
+
+```bash
+fly volumes create giver_data --region yyz
+fly deploy
+```
 
 ## Scripts
 

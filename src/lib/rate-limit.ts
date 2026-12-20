@@ -22,17 +22,23 @@ function usableIp(value: string): boolean {
   return value.length > 0 && value.length <= 45 && (IPV4.test(value) || IPV6.test(value));
 }
 
+function trustsProxy(): boolean {
+  return (
+    (process.env.CURSOR_APP_ID?.trim() ?? "") !== "" ||
+    (process.env.FLY_APP_NAME?.trim() ?? "") !== "" ||
+    (process.env.TRUST_PROXY?.trim() ?? "") === "1"
+  );
+}
+
 export function clientIp(request: Request): string {
-  // Only the published host is trusted to set proxy headers. Use the last
-  // forwarded hop so a client-supplied prefix cannot choose the bucket.
-  const published = (process.env.CURSOR_APP_ID?.trim() ?? "") !== "";
-  if (published) {
-    const hops = (request.headers.get("x-forwarded-for") ?? "")
-      .split(",")
-      .map((part) => part.trim())
-      .filter(Boolean);
-    const candidate = hops.at(-1) || request.headers.get("x-real-ip")?.trim() || "";
-    if (usableIp(candidate)) return candidate;
-  }
+  if (!trustsProxy()) return "local";
+  const flyIp = request.headers.get("fly-client-ip")?.trim() ?? "";
+  if (usableIp(flyIp)) return flyIp;
+  const hops = (request.headers.get("x-forwarded-for") ?? "")
+    .split(",")
+    .map((part) => part.trim())
+    .filter(Boolean);
+  const candidate = hops.at(-1) || request.headers.get("x-real-ip")?.trim() || "";
+  if (usableIp(candidate)) return candidate;
   return "local";
 }

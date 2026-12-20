@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "NEXT_TELEMETRY_DISABLED=1 next dev --port 3000 --hostname 127.0.0.1",
     "build": "NEXT_TELEMETRY_DISABLED=1 next build && node scripts/migrate.mjs",
-    "start": "NEXT_TELEMETRY_DISABLED=1 next start --port 3000 --hostname 127.0.0.1",
+    "start": "NEXT_TELEMETRY_DISABLED=1 node scripts/start.mjs",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {

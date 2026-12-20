@@ -1,6 +1,7 @@
 import { getSession } from "@/lib/auth";
 import { sqlOne } from "@/lib/db";
 import { blockedEitherWay, canViewAuthor } from "@/lib/social";
+import { readUpload } from "@/lib/uploads";
 
 export async function GET(request: Request, context: { params: Promise<{ id: string }> }) {
   const session = await getSession(request);
@@ -38,7 +39,8 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
     }
   }
 
-  const bytes = Buffer.isBuffer(media.bytes) ? media.bytes : Buffer.from(media.bytes);
+  const disk = await readUpload(id);
+  const bytes = disk ?? (Buffer.isBuffer(media.bytes) ? media.bytes : Buffer.from(media.bytes));
   return new Response(new Uint8Array(bytes), {
     headers: {
       "content-type": media.mime,

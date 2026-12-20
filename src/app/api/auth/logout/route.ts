@@ -10,6 +10,6 @@ export async function POST(request: Request) {
     await sql("update sessions set revoked_at = now() where id = $1", [session.sessionId]);
   }
   const response = json({ ok: true });
-  clearSessionCookie(response);
+  clearSessionCookie(response, request);
   return response;
 }

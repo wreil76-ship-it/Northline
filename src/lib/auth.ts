@@ -77,10 +77,10 @@ export async function createSession(userId: string, userAgent: string): Promise<
   return token;
 }
 
-export function sessionResponse(data: unknown, token: string, csrf: string): NextResponse {
+export function sessionResponse(data: unknown, token: string, csrf: string, request?: Request): NextResponse {
   const response = json(data);
-  applySessionCookie(response, token);
-  applyCsrfCookie(response, csrf);
+  applySessionCookie(response, token, request);
+  applyCsrfCookie(response, csrf, request);
   return response;
 }
 

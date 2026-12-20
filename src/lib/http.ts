@@ -28,36 +28,38 @@ export function readCookie(request: Request, name: string): string | null {
   return null;
 }
 
-export function cookieSecure(): boolean {
-  // Published hosts terminate TLS and set CURSOR_APP_ID. Local `next start` is plain HTTP.
-  return (process.env.CURSOR_APP_ID?.trim() ?? "") !== "";
+export function cookieSecure(request?: Request): boolean {
+  if ((process.env.CURSOR_APP_ID?.trim() ?? "") !== "") return true;
+  if ((process.env.FLY_APP_NAME?.trim() ?? "") !== "") return true;
+  const proto = request?.headers.get("x-forwarded-proto")?.split(",")[0]?.trim().toLowerCase();
+  return proto === "https";
 }
 
-export function applySessionCookie(response: NextResponse, token: string): void {
+export function applySessionCookie(response: NextResponse, token: string, request?: Request): void {
   response.cookies.set(SESSION_COOKIE, token, {
     httpOnly: true,
     sameSite: "lax",
-    secure: cookieSecure(),
+    secure: cookieSecure(request),
     path: "/",
     maxAge: 60 * 60 * 24 * 14,
   });
 }
 
-export function clearSessionCookie(response: NextResponse): void {
+export function clearSessionCookie(response: NextResponse, request?: Request): void {
   response.cookies.set(SESSION_COOKIE, "", {
     httpOnly: true,
     sameSite: "lax",
-    secure: cookieSecure(),
+    secure: cookieSecure(request),
     path: "/",
     maxAge: 0,
   });
 }
 
-export function applyCsrfCookie(response: NextResponse, token: string): void {
+export function applyCsrfCookie(response: NextResponse, token: string, request?: Request): void {
   response.cookies.set(CSRF_COOKIE, token, {
     httpOnly: false,
     sameSite: "lax",
-    secure: cookieSecure(),
+    secure: cookieSecure(request),
     path: "/",
     maxAge: 60 * 60 * 24 * 14,
   });

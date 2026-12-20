@@ -11,6 +11,6 @@ export async function DELETE(request: Request) {
   }
   await sql("delete from users where id = $1", [session.user.id]);
   const response = json({ ok: true });
-  clearSessionCookie(response);
+  clearSessionCookie(response, request);
   return response;
 }

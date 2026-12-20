@@ -1,6 +1,7 @@
 import { readdir, readFile } from "node:fs/promises";
 import { PGlite } from "@electric-sql/pglite";
 import pg from "pg";
+import { databasePath, ensureDataDirs } from "./data-dir";
 
 const databaseUrl = process.env.DATABASE_URL?.trim() ?? "";
 const published = (process.env.CURSOR_APP_ID?.trim() ?? "") !== "";
@@ -29,7 +30,8 @@ async function queryRaw<T>(text: string, params: unknown[] = []): Promise<T[]> {
 }
 
 async function startLocal(): Promise<PGlite> {
-  const db = new PGlite(process.env.NODE_ENV === "production" ? undefined : ".pglite");
+  await ensureDataDirs();
+  const db = new PGlite(databasePath());
   try {
     await db.exec("create table if not exists schema_migrations (name text primary key)");
     const done = new Set(

@@ -10,7 +10,7 @@ export async function GET(request: Request) {
   let csrf = readCookie(request, CSRF_COOKIE);
   if (!csrf) csrf = newToken();
   const response = json({ user: session ? publicUser(session.user) : null, csrf });
-  applyCsrfCookie(response, csrf);
+  applyCsrfCookie(response, csrf, request);
   return response;
 }
 

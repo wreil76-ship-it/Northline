@@ -45,5 +45,5 @@ export async function POST(request: Request) {
   if (!user) return error("Could not create the account.", 500);
 
   const token = await createSession(user.id, request.headers.get("user-agent") ?? "");
-  return sessionResponse({ user: publicUser(user) }, token, newToken());
+  return sessionResponse({ user: publicUser(user) }, token, newToken(), request);
 }

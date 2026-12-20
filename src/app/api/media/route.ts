@@ -4,6 +4,7 @@ import { sqlOne } from "@/lib/db";
 import { error, json } from "@/lib/http";
 import { hitRateLimit } from "@/lib/rate-limit";
 import { MAX_MEDIA_BYTES, MAX_MEDIA_COUNT } from "@/lib/limits";
+import { saveUpload } from "@/lib/uploads";
 
 const MAX_BYTES = 4 * 1024 * 1024;
 const MAX_BODY_BYTES = MAX_BYTES + 64 * 1024;
@@ -84,5 +85,6 @@ export async function POST(request: Request) {
      returning id`,
     [session.user.id, output, width, height],
   );
+  if (saved?.id) await saveUpload(saved.id, output);
   return json({ id: saved?.id, metadataStripped: true, width, height }, 201);
 }
