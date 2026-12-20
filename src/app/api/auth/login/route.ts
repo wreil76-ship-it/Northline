@@ -1,0 +1,35 @@
+import { createSession, publicUser, sessionResponse, type SessionUser } from "@/lib/auth";
+import { newToken, verifyPassword } from "@/lib/crypto";
+import { sqlOne } from "@/lib/db";
+import { assertSameOrigin, error, readJson } from "@/lib/http";
+import { clientIp, hitRateLimit } from "@/lib/rate-limit";
+import { cleanText } from "@/lib/text";
+
+export async function POST(request: Request) {
+  const originError = assertSameOrigin(request);
+  if (originError) return error(originError, 403);
+  if (await hitRateLimit(`login:${clientIp(request)}`, 10, 60_000)) {
+    return error("Too many sign-in attempts. Try again shortly.", 429);
+  }
+  const body = await readJson(request);
+  if (!body) return error("Invalid request.", 400);
+  const login = cleanText(body.login, 120).toLowerCase();
+  const password = typeof body.password === "string" ? body.password : "";
+  if (!login || !password) return error("Enter your handle or email and password.", 400);
+
+  const user = await sqlOne<SessionUser & { password_hash: string }>(
+    `select id, handle, display_name, email, bio, province, role, avatar_color, visibility,
+            hide_follow_lists, search_indexable, mention_policy, reply_policy, suspended, warning_note,
+            created_at, password_hash
+     from users where handle = $1 or email = $1`,
+    [login],
+  );
+  if (!user || !(await verifyPassword(password, user.password_hash))) {
+    return error("Those sign-in details did not match.", 401);
+  }
+  if (user.suspended) return error("This account is suspended.", 403);
+
+  const token = await createSession(user.id, request.headers.get("user-agent") ?? "");
+  const { password_hash: _, ...safe } = user;
+  return sessionResponse({ user: publicUser(safe) }, token, newToken());
+}

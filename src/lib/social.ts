@@ -1,0 +1,484 @@
+import { sql, sqlOne } from "./db";
+import type { SessionUser } from "./auth";
+import { extractHashtags, extractMentions } from "./text";
+import { detectPii } from "./pii";
+
+export type FeedPost = {
+  id: string;
+  body: string;
+  createdAt: string;
+  replyControl: string;
+  province: string | null;
+  hidden: boolean;
+  removed: boolean;
+  piiFlags: string[];
+  replyToId: string | null;
+  quoteOfId: string | null;
+  mediaId: string | null;
+  metadataStripped: boolean;
+  author: {
+    id: string;
+    handle: string;
+    displayName: string;
+    avatarColor: string;
+    province: string | null;
+    role: string;
+  };
+  likeCount: number;
+  boostCount: number;
+  replyCount: number;
+  liked: boolean;
+  boosted: boolean;
+  bookmarked: boolean;
+  boostedBy: string | null;
+  quote: null | {
+    id: string;
+    body: string;
+    authorHandle: string;
+    authorName: string;
+    hidden: boolean;
+    removed: boolean;
+  };
+};
+
+type PostRow = {
+  id: string;
+  body: string;
+  created_at: string;
+  reply_control: string;
+  province: string | null;
+  hidden: boolean;
+  removed: boolean;
+  pii_flags: string[] | null;
+  reply_to_id: string | null;
+  quote_of_id: string | null;
+  media_id: string | null;
+  metadata_stripped: boolean | null;
+  author_id: string;
+  handle: string;
+  display_name: string;
+  avatar_color: string;
+  author_province: string | null;
+  role: string;
+  like_count: string;
+  boost_count: string;
+  reply_count: string;
+  liked: boolean;
+  boosted: boolean;
+  bookmarked: boolean;
+  quote_body: string | null;
+  quote_handle: string | null;
+  quote_name: string | null;
+  quote_hidden: boolean | null;
+  quote_removed: boolean | null;
+};
+
+const POST_SELECT = `
+  p.id, p.body, p.created_at, p.reply_control, p.province, p.hidden, p.removed, p.pii_flags,
+  p.reply_to_id, p.quote_of_id, p.media_id, m.metadata_stripped,
+  u.id as author_id, u.handle, u.display_name, u.avatar_color, u.province as author_province, u.role,
+  (select count(*) from likes l where l.post_id = p.id)::text as like_count,
+  (select count(*) from boosts b where b.post_id = p.id)::text as boost_count,
+  (select count(*) from posts r where r.reply_to_id = p.id and r.removed = false)::text as reply_count,
+  exists(select 1 from likes l where l.post_id = p.id and l.user_id = $1) as liked,
+  exists(select 1 from boosts b where b.post_id = p.id and b.user_id = $1) as boosted,
+  exists(select 1 from bookmarks bm where bm.post_id = p.id and bm.user_id = $1) as bookmarked,
+  qp.body as quote_body, qu.handle as quote_handle, qu.display_name as quote_name,
+  qp.hidden as quote_hidden, qp.removed as quote_removed
+`;
+
+const POST_JOINS = `
+  from posts p
+  join users u on u.id = p.author_id
+  left join media m on m.id = p.media_id
+  left join posts qp on qp.id = p.quote_of_id
+  left join users qu on qu.id = qp.author_id
+`;
+
+export function mapPost(row: PostRow, boostedBy: string | null = null): FeedPost {
+  return {
+    id: row.id,
+    body: row.removed ? "" : row.body,
+    createdAt: row.created_at,
+    replyControl: row.reply_control,
+    province: row.province,
+    hidden: row.hidden,
+    removed: row.removed,
+    piiFlags: row.pii_flags ?? [],
+    replyToId: row.reply_to_id,
+    quoteOfId: row.quote_of_id,
+    mediaId: row.removed ? null : row.media_id,
+    metadataStripped: Boolean(row.metadata_stripped),
+    author: {
+      id: row.author_id,
+      handle: row.handle,
+      displayName: row.display_name,
+      avatarColor: row.avatar_color,
+      province: row.author_province,
+      role: row.role,
+    },
+    likeCount: Number(row.like_count),
+    boostCount: Number(row.boost_count),
+    replyCount: Number(row.reply_count),
+    liked: row.liked,
+    boosted: row.boosted,
+    bookmarked: row.bookmarked,
+    boostedBy,
+    quote: row.quote_of_id
+      ? {
+          id: row.quote_of_id,
+          body: row.quote_removed ? "" : (row.quote_body ?? ""),
+          authorHandle: row.quote_handle ?? "",
+          authorName: row.quote_name ?? "",
+          hidden: Boolean(row.quote_hidden),
+          removed: Boolean(row.quote_removed),
+        }
+      : null,
+  };
+}
+
+export async function blockedEitherWay(a: string, b: string): Promise<boolean> {
+  const row = await sqlOne(
+    `select 1 from blocks
+     where (blocker_id = $1 and blocked_id = $2) or (blocker_id = $2 and blocked_id = $1)`,
+    [a, b],
+  );
+  return Boolean(row);
+}
+
+export async function isFollowing(followerId: string, followeeId: string): Promise<boolean> {
+  const row = await sqlOne(
+    "select 1 from follows where follower_id = $1 and followee_id = $2 and status = 'accepted'",
+    [followerId, followeeId],
+  );
+  return Boolean(row);
+}
+
+export async function canViewAuthor(viewer: SessionUser | null, authorId: string, visibility: string): Promise<boolean> {
+  if (visibility === "public") return true;
+  if (!viewer) return false;
+  if (viewer.id === authorId || viewer.role === "moderator") return true;
+  return isFollowing(viewer.id, authorId);
+}
+
+function visibilitySql(viewerParam: string): string {
+  return `(
+    u.visibility = 'public'
+    or p.author_id = ${viewerParam}
+    or exists (
+      select 1 from follows f
+      where f.follower_id = ${viewerParam} and f.followee_id = p.author_id and f.status = 'accepted'
+    )
+  )`;
+}
+
+function safetySql(viewerParam: string): string {
+  return `
+    and not exists (
+      select 1 from blocks b
+      where (b.blocker_id = ${viewerParam} and b.blocked_id = p.author_id)
+         or (b.blocker_id = p.author_id and b.blocked_id = ${viewerParam})
+    )
+    and not exists (
+      select 1 from mutes mu
+      where mu.muter_id = ${viewerParam} and mu.muted_id = p.author_id
+    )
+    and not exists (
+      select 1 from muted_keywords mk
+      where mk.user_id = ${viewerParam}
+        and position(lower(mk.phrase) in lower(p.body)) > 0
+    )
+  `;
+}
+
+export async function getFeed(opts: {
+  viewer: SessionUser;
+  tab: "latest" | "following";
+  province: string | null;
+  limit?: number;
+}): Promise<FeedPost[]> {
+  const limit = opts.limit ?? 50;
+  const province = opts.province && opts.province !== "ALL" ? opts.province : null;
+  if (opts.tab === "following") {
+    const rows = await sql<PostRow & { boosted_by: string | null; sort_at: string }>(
+      `select * from (
+         select ${POST_SELECT}, null::text as boosted_by, p.created_at as sort_at
+         ${POST_JOINS}
+         where p.removed = false and p.hidden = false and p.reply_to_id is null
+           and (
+             p.author_id = $1
+             or exists (select 1 from follows f where f.follower_id = $1 and f.followee_id = p.author_id and f.status = 'accepted')
+           )
+           and ($2::text is null or p.province = $2)
+           and ${visibilitySql("$1")}
+           ${safetySql("$1")}
+         union all
+         select ${POST_SELECT}, bu.handle as boosted_by, b.created_at as sort_at
+         ${POST_JOINS}
+         join boosts b on b.post_id = p.id
+         join users bu on bu.id = b.user_id
+         where p.removed = false and p.hidden = false and p.reply_to_id is null
+           and b.user_id <> p.author_id
+           and exists (select 1 from follows f where f.follower_id = $1 and f.followee_id = b.user_id and f.status = 'accepted')
+           and ($2::text is null or p.province = $2)
+           and ${visibilitySql("$1")}
+           ${safetySql("$1")}
+           and not exists (
+             select 1 from blocks bx
+             where (bx.blocker_id = $1 and bx.blocked_id = b.user_id)
+                or (bx.blocker_id = b.user_id and bx.blocked_id = $1)
+           )
+       ) feed
+       order by sort_at desc
+       limit $3`,
+      [opts.viewer.id, province, limit],
+    );
+    const seen = new Set<string>();
+    const posts: FeedPost[] = [];
+    for (const row of rows) {
+      const key = `${row.id}:${row.boosted_by ?? ""}`;
+      if (seen.has(row.id) && !row.boosted_by) continue;
+      if (seen.has(key)) continue;
+      seen.add(row.id);
+      seen.add(key);
+      posts.push(mapPost(row, row.boosted_by));
+    }
+    return posts;
+  }
+
+  const rows = await sql<PostRow>(
+    `select ${POST_SELECT}
+     ${POST_JOINS}
+     where p.removed = false and p.hidden = false and p.reply_to_id is null
+       and ($2::text is null or p.province = $2)
+       and ${visibilitySql("$1")}
+       ${safetySql("$1")}
+     order by p.created_at desc
+     limit $3`,
+    [opts.viewer.id, province, limit],
+  );
+  return rows.map((row) => mapPost(row));
+}
+
+export async function getPost(viewer: SessionUser, postId: string): Promise<FeedPost | null> {
+  const row = await sqlOne<PostRow & { visibility: string }>(
+    `select ${POST_SELECT}, u.visibility
+     ${POST_JOINS}
+     where p.id = $2`,
+    [viewer.id, postId],
+  );
+  if (!row) return null;
+  if (row.removed && viewer.role !== "moderator" && row.author_id !== viewer.id) return null;
+  if (row.hidden && viewer.role !== "moderator" && row.author_id !== viewer.id) return null;
+  if (await blockedEitherWay(viewer.id, row.author_id)) return null;
+  if (!(await canViewAuthor(viewer, row.author_id, row.visibility))) return null;
+  return mapPost(row);
+}
+
+export async function getThread(viewer: SessionUser, postId: string): Promise<{ post: FeedPost; replies: FeedPost[] } | null> {
+  const post = await getPost(viewer, postId);
+  if (!post) return null;
+  const rows = await sql<PostRow>(
+    `select ${POST_SELECT}
+     ${POST_JOINS}
+     where p.reply_to_id = $2 and p.removed = false
+       and (p.hidden = false or p.author_id = $1 or $3)
+       and ${visibilitySql("$1")}
+       ${safetySql("$1")}
+     order by p.created_at asc
+     limit 100`,
+    [viewer.id, postId, viewer.role === "moderator"],
+  );
+  return { post, replies: rows.map((row) => mapPost(row)) };
+}
+
+export async function createPost(opts: {
+  author: SessionUser;
+  body: string;
+  replyToId?: string | null;
+  quoteOfId?: string | null;
+  replyControl: "everyone" | "following" | "mentioned";
+  mediaId?: string | null;
+  confirmPii?: boolean;
+}): Promise<{ post?: FeedPost; error?: string; piiFlags?: string[]; status: number }> {
+  const body = opts.body;
+  if (!body && !opts.mediaId && !opts.quoteOfId) {
+    return { error: "Write something before posting.", status: 400 };
+  }
+  if (body.length > 2000) return { error: "Posts can be up to 2,000 characters.", status: 400 };
+
+  const piiFlags = detectPii(body);
+  if (piiFlags.length > 0 && !opts.confirmPii) {
+    return {
+      error: "This post may contain personal information. Confirm before publishing.",
+      piiFlags,
+      status: 409,
+    };
+  }
+
+  if (opts.mediaId) {
+    const media = await sqlOne<{ owner_id: string }>("select owner_id from media where id = $1", [opts.mediaId]);
+    if (!media || media.owner_id !== opts.author.id) return { error: "Image not found.", status: 400 };
+  }
+
+  let parent: { id: string; author_id: string; reply_control: string; body: string } | null = null;
+  if (opts.replyToId) {
+    parent = await sqlOne("select id, author_id, reply_control, body from posts where id = $1 and removed = false", [
+      opts.replyToId,
+    ]);
+    if (!parent) return { error: "That post is no longer available.", status: 404 };
+    if (await blockedEitherWay(opts.author.id, parent.author_id)) {
+      return { error: "You cannot reply to this post.", status: 403 };
+    }
+    const allowed = await canReply(opts.author, parent);
+    if (!allowed) return { error: "The author limited who can reply.", status: 403 };
+  }
+
+  if (opts.quoteOfId) {
+    const quoted = await getPost(opts.author, opts.quoteOfId);
+    if (!quoted) return { error: "That post cannot be quoted.", status: 404 };
+  }
+
+  const mentionHandles = extractMentions(body);
+  for (const handle of mentionHandles) {
+    const mentioned = await sqlOne<{ id: string; mention_policy: string }>(
+      "select id, mention_policy from users where handle = $1 and suspended = false",
+      [handle],
+    );
+    if (!mentioned) continue;
+    if (await blockedEitherWay(opts.author.id, mentioned.id)) {
+      return { error: `You cannot mention @${handle}.`, status: 403 };
+    }
+    if (mentioned.id !== opts.author.id) {
+      if (mentioned.mention_policy === "following" && !(await isFollowing(mentioned.id, opts.author.id))) {
+        return { error: `@${handle} only accepts mentions from people they follow.`, status: 403 };
+      }
+      if (mentioned.mention_policy === "mentioned") {
+        return { error: `@${handle} has limited who can mention them.`, status: 403 };
+      }
+    }
+  }
+
+  const inserted = await sqlOne<{ id: string }>(
+    `insert into posts (author_id, body, reply_to_id, quote_of_id, reply_control, province, media_id, pii_flags)
+     values ($1, $2, $3, $4, $5, $6, $7, $8)
+     returning id`,
+    [
+      opts.author.id,
+      body,
+      opts.replyToId ?? null,
+      opts.quoteOfId ?? null,
+      opts.replyControl,
+      opts.author.province,
+      opts.mediaId ?? null,
+      piiFlags,
+    ],
+  );
+  if (!inserted) return { error: "Could not save the post.", status: 500 };
+
+  for (const tag of extractHashtags(body)) {
+    await sql("insert into hashtags (tag) values ($1) on conflict do nothing", [tag]);
+    await sql("insert into post_hashtags (post_id, tag) values ($1, $2) on conflict do nothing", [inserted.id, tag]);
+  }
+  for (const handle of mentionHandles) {
+    const mentioned = await sqlOne<{ id: string }>("select id from users where handle = $1", [handle]);
+    if (mentioned) {
+      await sql("insert into mentions (post_id, mentioned_user_id) values ($1, $2) on conflict do nothing", [
+        inserted.id,
+        mentioned.id,
+      ]);
+    }
+  }
+
+  const post = await getPost(opts.author, inserted.id);
+  return { post: post ?? undefined, status: 201 };
+}
+
+async function canReply(
+  author: SessionUser,
+  parent: { author_id: string; reply_control: string; body: string },
+): Promise<boolean> {
+  if (author.id === parent.author_id || author.role === "moderator") return true;
+  if (parent.reply_control === "everyone") return true;
+  if (parent.reply_control === "following") return isFollowing(parent.author_id, author.id);
+  const mentions = extractMentions(parent.body);
+  return mentions.includes(author.handle);
+}
+
+export async function toggleRelation(
+  table: "likes" | "boosts" | "bookmarks",
+  userId: string,
+  postId: string,
+): Promise<boolean> {
+  const existing = await sqlOne(`select 1 from ${table} where user_id = $1 and post_id = $2`, [userId, postId]);
+  if (existing) {
+    await sql(`delete from ${table} where user_id = $1 and post_id = $2`, [userId, postId]);
+    return false;
+  }
+  await sql(`insert into ${table} (user_id, post_id) values ($1, $2)`, [userId, postId]);
+  return true;
+}
+
+export async function searchAll(viewer: SessionUser, query: string) {
+  const q = `%${query.toLowerCase()}%`;
+  const people = await sql<{
+    id: string;
+    handle: string;
+    display_name: string;
+    bio: string;
+    province: string | null;
+    avatar_color: string;
+  }>(
+    `select u.id, u.handle, u.display_name, u.bio, u.province, u.avatar_color
+     from users u
+     where u.suspended = false
+       and u.search_indexable = true
+       and (lower(u.handle) like $2 or lower(u.display_name) like $2 or lower(u.bio) like $2)
+       and not exists (
+         select 1 from blocks b
+         where (b.blocker_id = $1 and b.blocked_id = u.id) or (b.blocker_id = u.id and b.blocked_id = $1)
+       )
+     order by u.handle
+     limit 12`,
+    [viewer.id, q],
+  );
+  const posts = await sql<PostRow>(
+    `select ${POST_SELECT}
+     ${POST_JOINS}
+     where p.removed = false and p.hidden = false
+       and u.search_indexable = true
+       and lower(p.body) like $2
+       and ${visibilitySql("$1")}
+       ${safetySql("$1")}
+     order by p.created_at desc
+     limit 30`,
+    [viewer.id, q],
+  );
+  return {
+    people: people.map((p) => ({
+      id: p.id,
+      handle: p.handle,
+      displayName: p.display_name,
+      bio: p.bio,
+      province: p.province,
+      avatarColor: p.avatar_color,
+    })),
+    posts: posts.map((row) => mapPost(row)),
+  };
+}
+
+export async function trending(viewer: SessionUser) {
+  return sql<{ tag: string; uses: string }>(
+    `select ph.tag, count(*)::text as uses
+     from post_hashtags ph
+     join posts p on p.id = ph.post_id
+     join users u on u.id = p.author_id
+     where p.removed = false and p.hidden = false and p.created_at > now() - interval '7 days'
+       and ${visibilitySql("$1")}
+       ${safetySql("$1")}
+     group by ph.tag
+     order by count(*) desc, ph.tag
+     limit 8`,
+    [viewer.id],
+  );
+}

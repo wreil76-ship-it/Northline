@@ -1,0 +1,86 @@
+import { isResponse, requireUser } from "@/lib/guard";
+import { sql, sqlOne } from "@/lib/db";
+import { error, json } from "@/lib/http";
+import { blockedEitherWay, canViewAuthor, getPost } from "@/lib/social";
+import { normalizeHandle } from "@/lib/text";
+
+export async function GET(request: Request, context: { params: Promise<{ handle: string }> }) {
+  const session = await requireUser(request);
+  if (isResponse(session)) return session;
+  const handle = normalizeHandle((await context.params).handle);
+  const user = await sqlOne<{
+    id: string;
+    handle: string;
+    display_name: string;
+    bio: string;
+    province: string | null;
+    role: string;
+    avatar_color: string;
+    visibility: string;
+    hide_follow_lists: boolean;
+    created_at: string;
+    suspended: boolean;
+  }>(
+    `select id, handle, display_name, bio, province, role, avatar_color, visibility, hide_follow_lists, created_at, suspended
+     from users where handle = $1`,
+    [handle],
+  );
+  if (!user || user.suspended) return error("Account not found.", 404);
+  if (await blockedEitherWay(session.user.id, user.id)) return error("Account not found.", 404);
+
+  const canView = await canViewAuthor(session.user, user.id, user.visibility);
+  const following = await sqlOne(
+    "select status from follows where follower_id = $1 and followee_id = $2",
+    [session.user.id, user.id],
+  );
+  const counts = await sqlOne<{ followers: string; following: string; posts: string }>(
+    `select
+       (select count(*) from follows where followee_id = $1 and status = 'accepted')::text as followers,
+       (select count(*) from follows where follower_id = $1 and status = 'accepted')::text as following,
+       (select count(*) from posts where author_id = $1 and removed = false and hidden = false and reply_to_id is null)::text as posts`,
+    [user.id],
+  );
+  const muted = await sqlOne("select 1 from mutes where muter_id = $1 and muted_id = $2", [session.user.id, user.id]);
+  const blocked = await sqlOne("select 1 from blocks where blocker_id = $1 and blocked_id = $2", [
+    session.user.id,
+    user.id,
+  ]);
+
+  let posts: unknown[] = [];
+  if (canView) {
+    const rows = await sql(
+      `select p.id from posts p
+       where p.author_id = $1 and p.removed = false and p.hidden = false and p.reply_to_id is null
+       order by p.created_at desc limit 40`,
+      [user.id],
+    );
+    for (const row of rows as Array<{ id: string }>) {
+      const post = await getPost(session.user, row.id);
+      if (post) posts.push(post);
+    }
+  }
+
+  const hideLists = user.hide_follow_lists && user.id !== session.user.id;
+  return json({
+    profile: {
+      id: user.id,
+      handle: user.handle,
+      displayName: user.display_name,
+      bio: user.bio,
+      province: user.province,
+      role: user.role,
+      avatarColor: user.avatar_color,
+      visibility: user.visibility,
+      createdAt: user.created_at,
+      followers: hideLists ? null : Number(counts?.followers ?? 0),
+      following: hideLists ? null : Number(counts?.following ?? 0),
+      postCount: Number(counts?.posts ?? 0),
+      followStatus: (following as { status?: string } | null)?.status ?? null,
+      muted: Boolean(muted),
+      blocked: Boolean(blocked),
+      isSelf: user.id === session.user.id,
+      canView,
+    },
+    posts,
+  });
+}
