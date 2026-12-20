@@ -38,6 +38,7 @@ export type FeedPost = {
     authorName: string;
     hidden: boolean;
     removed: boolean;
+    unavailable: boolean;
   };
 };
 
@@ -71,6 +72,10 @@ type PostRow = {
   quote_name: string | null;
   quote_hidden: boolean | null;
   quote_removed: boolean | null;
+  quote_author_id: string | null;
+  quote_visibility: string | null;
+  quote_suspended: boolean | null;
+  author_suspended?: boolean;
 };
 
 const POST_SELECT = `
@@ -84,7 +89,8 @@ const POST_SELECT = `
   exists(select 1 from boosts b where b.post_id = p.id and b.user_id = $1) as boosted,
   exists(select 1 from bookmarks bm where bm.post_id = p.id and bm.user_id = $1) as bookmarked,
   qp.body as quote_body, qu.handle as quote_handle, qu.display_name as quote_name,
-  qp.hidden as quote_hidden, qp.removed as quote_removed
+  qp.hidden as quote_hidden, qp.removed as quote_removed,
+  qp.author_id as quote_author_id, qu.visibility as quote_visibility, qu.suspended as quote_suspended
 `;
 
 const POST_JOINS = `
@@ -132,9 +138,51 @@ export function mapPost(row: PostRow, boostedBy: string | null = null): FeedPost
           authorName: row.quote_name ?? "",
           hidden: Boolean(row.quote_hidden),
           removed: Boolean(row.quote_removed),
+          unavailable: false,
         }
       : null,
   };
+}
+
+const UNAVAILABLE_QUOTE = {
+  body: "Quoted post unavailable.",
+  authorHandle: "",
+  authorName: "",
+  hidden: true,
+  removed: false,
+  unavailable: true,
+};
+
+async function canViewQuote(viewer: SessionUser, row: PostRow): Promise<boolean> {
+  if (!row.quote_of_id || !row.quote_author_id) return false;
+  if (row.quote_suspended && viewer.role !== "moderator") return false;
+  if (row.quote_removed && viewer.role !== "moderator" && row.quote_author_id !== viewer.id) return false;
+  if (row.quote_hidden && viewer.role !== "moderator" && row.quote_author_id !== viewer.id) return false;
+  if (await blockedEitherWay(viewer.id, row.quote_author_id)) return false;
+  return canViewAuthor(viewer, row.quote_author_id, row.quote_visibility ?? "approved");
+}
+
+export async function presentPost(
+  viewer: SessionUser,
+  row: PostRow,
+  boostedBy: string | null = null,
+): Promise<FeedPost> {
+  const post = mapPost(row, boostedBy);
+  if (post.quote && !(await canViewQuote(viewer, row))) {
+    post.quote = { id: post.quote.id, ...UNAVAILABLE_QUOTE };
+  }
+  return post;
+}
+
+export async function presentPosts(
+  viewer: SessionUser,
+  rows: Array<PostRow & { boosted_by?: string | null }>,
+): Promise<FeedPost[]> {
+  const posts: FeedPost[] = [];
+  for (const row of rows) {
+    posts.push(await presentPost(viewer, row, row.boosted_by ?? null));
+  }
+  return posts;
 }
 
 export async function blockedEitherWay(a: string, b: string): Promise<boolean> {
@@ -170,6 +218,10 @@ function visibilitySql(viewerParam: string): string {
       where f.follower_id = ${viewerParam} and f.followee_id = p.author_id and f.status = 'accepted'
     )
   )`;
+}
+
+function suspendedSql(viewer: SessionUser): string {
+  return viewer.role === "moderator" ? "" : "and u.suspended = false";
 }
 
 function safetySql(viewerParam: string): string {
@@ -211,6 +263,7 @@ export async function getFeed(opts: {
            )
            and ($2::text is null or p.province = $2)
            and ${visibilitySql("$1")}
+           ${suspendedSql(opts.viewer)}
            ${safetySql("$1")}
          union all
          select ${POST_SELECT}, bu.handle as boosted_by, b.created_at as sort_at
@@ -222,12 +275,14 @@ export async function getFeed(opts: {
            and exists (select 1 from follows f where f.follower_id = $1 and f.followee_id = b.user_id and f.status = 'accepted')
            and ($2::text is null or p.province = $2)
            and ${visibilitySql("$1")}
+           ${suspendedSql(opts.viewer)}
            ${safetySql("$1")}
            and not exists (
              select 1 from blocks bx
              where (bx.blocker_id = $1 and bx.blocked_id = b.user_id)
                 or (bx.blocker_id = b.user_id and bx.blocked_id = $1)
            )
+           ${opts.viewer.role === "moderator" ? "" : "and bu.suspended = false"}
        ) feed
        order by sort_at desc
        limit $3`,
@@ -241,7 +296,7 @@ export async function getFeed(opts: {
       if (seen.has(key)) continue;
       seen.add(row.id);
       seen.add(key);
-      posts.push(mapPost(row, row.boosted_by));
+      posts.push(await presentPost(opts.viewer, row, row.boosted_by));
     }
     return posts;
   }
@@ -252,27 +307,33 @@ export async function getFeed(opts: {
      where p.removed = false and p.hidden = false and p.reply_to_id is null
        and ($2::text is null or p.province = $2)
        and ${visibilitySql("$1")}
+       ${suspendedSql(opts.viewer)}
        ${safetySql("$1")}
      order by p.created_at desc
      limit $3`,
     [opts.viewer.id, province, limit],
   );
-  return rows.map((row) => mapPost(row));
+  return presentPosts(opts.viewer, rows);
 }
 
 export async function getPost(viewer: SessionUser, postId: string): Promise<FeedPost | null> {
-  const row = await sqlOne<PostRow & { visibility: string }>(
-    `select ${POST_SELECT}, u.visibility
+  const row = await sqlOne<PostRow & { visibility: string; author_suspended: boolean }>(
+    `select ${POST_SELECT}, u.visibility, u.suspended as author_suspended
      ${POST_JOINS}
      where p.id = $2`,
     [viewer.id, postId],
   );
   if (!row) return null;
+  if (row.author_suspended && viewer.role !== "moderator") return null;
   if (row.removed && viewer.role !== "moderator" && row.author_id !== viewer.id) return null;
   if (row.hidden && viewer.role !== "moderator" && row.author_id !== viewer.id) return null;
   if (await blockedEitherWay(viewer.id, row.author_id)) return null;
   if (!(await canViewAuthor(viewer, row.author_id, row.visibility))) return null;
-  return mapPost(row);
+  return presentPost(viewer, row);
+}
+
+export async function canViewPost(viewer: SessionUser, postId: string): Promise<boolean> {
+  return Boolean(await getPost(viewer, postId));
 }
 
 export async function getThread(viewer: SessionUser, postId: string): Promise<{ post: FeedPost; replies: FeedPost[] } | null> {
@@ -284,12 +345,13 @@ export async function getThread(viewer: SessionUser, postId: string): Promise<{ 
      where p.reply_to_id = $2 and p.removed = false
        and (p.hidden = false or p.author_id = $1 or $3)
        and ${visibilitySql("$1")}
+       ${suspendedSql(viewer)}
        ${safetySql("$1")}
      order by p.created_at asc
      limit 100`,
     [viewer.id, postId, viewer.role === "moderator"],
   );
-  return { post, replies: rows.map((row) => mapPost(row)) };
+  return { post, replies: await presentPosts(viewer, rows) };
 }
 
 export async function createPost(opts: {
@@ -321,16 +383,17 @@ export async function createPost(opts: {
     if (!media || media.owner_id !== opts.author.id) return { error: "Image not found.", status: 400 };
   }
 
-  let parent: { id: string; author_id: string; reply_control: string; body: string } | null = null;
   if (opts.replyToId) {
-    parent = await sqlOne("select id, author_id, reply_control, body from posts where id = $1 and removed = false", [
-      opts.replyToId,
-    ]);
-    if (!parent) return { error: "That post is no longer available.", status: 404 };
-    if (await blockedEitherWay(opts.author.id, parent.author_id)) {
+    const parentPost = await getPost(opts.author, opts.replyToId);
+    if (!parentPost || parentPost.removed) return { error: "That post is no longer available.", status: 404 };
+    if (await blockedEitherWay(opts.author.id, parentPost.author.id)) {
       return { error: "You cannot reply to this post.", status: 403 };
     }
-    const allowed = await canReply(opts.author, parent);
+    const allowed = await canReply(opts.author, {
+      author_id: parentPost.author.id,
+      reply_control: parentPost.replyControl,
+      body: parentPost.body,
+    });
     if (!allowed) return { error: "The author limited who can reply.", status: 403 };
   }
 
@@ -449,6 +512,7 @@ export async function searchAll(viewer: SessionUser, query: string) {
        and u.search_indexable = true
        and lower(p.body) like $2
        and ${visibilitySql("$1")}
+       ${suspendedSql(viewer)}
        ${safetySql("$1")}
      order by p.created_at desc
      limit 30`,
@@ -463,7 +527,7 @@ export async function searchAll(viewer: SessionUser, query: string) {
       province: p.province,
       avatarColor: p.avatar_color,
     })),
-    posts: posts.map((row) => mapPost(row)),
+    posts: await presentPosts(viewer, posts),
   };
 }
 
@@ -475,6 +539,7 @@ export async function trending(viewer: SessionUser) {
      join users u on u.id = p.author_id
      where p.removed = false and p.hidden = false and p.created_at > now() - interval '7 days'
        and ${visibilitySql("$1")}
+       ${suspendedSql(viewer)}
        ${safetySql("$1")}
      group by ph.tag
      order by count(*) desc, ph.tag

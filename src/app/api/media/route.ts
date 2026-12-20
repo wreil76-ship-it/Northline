@@ -5,6 +5,28 @@ import { error, json } from "@/lib/http";
 import { hitRateLimit } from "@/lib/rate-limit";
 
 const MAX_BYTES = 4 * 1024 * 1024;
+const MAX_BODY_BYTES = MAX_BYTES + 64 * 1024;
+
+async function readBodyLimited(request: Request, maxBytes: number): Promise<Buffer | null> {
+  const declared = Number(request.headers.get("content-length") ?? "");
+  if (Number.isFinite(declared) && declared > maxBytes) return null;
+  if (!request.body) return Buffer.alloc(0);
+
+  const reader = request.body.getReader();
+  const chunks: Buffer[] = [];
+  let total = 0;
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > maxBytes) {
+      await reader.cancel().catch(() => undefined);
+      return null;
+    }
+    chunks.push(Buffer.from(value));
+  }
+  return Buffer.concat(chunks);
+}
 
 export async function POST(request: Request) {
   const session = await requireUser(request, { mutate: true });
@@ -12,10 +34,21 @@ export async function POST(request: Request) {
   if (await hitRateLimit(`media:${session.user.id}`, 10, 60_000)) {
     return error("Too many uploads. Try again shortly.", 429);
   }
-  const form = await request.formData().catch(() => null);
+
+  const raw = await readBodyLimited(request, MAX_BODY_BYTES);
+  if (!raw) return error("Images must be 4 MB or smaller.", 413);
+
+  const contentType = request.headers.get("content-type") ?? "";
+  const form = await new Request(request.url, {
+    method: "POST",
+    headers: { "content-type": contentType },
+    body: new Uint8Array(raw),
+  })
+    .formData()
+    .catch(() => null);
   const file = form?.get("file");
   if (!(file instanceof File)) return error("Choose an image to upload.", 400);
-  if (file.size > MAX_BYTES) return error("Images must be 4 MB or smaller.", 400);
+  if (file.size > MAX_BYTES) return error("Images must be 4 MB or smaller.", 413);
   const input = Buffer.from(await file.arrayBuffer());
   let output: Buffer;
   let width = 0;

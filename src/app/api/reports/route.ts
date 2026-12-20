@@ -2,6 +2,7 @@ import { isResponse, requireUser } from "@/lib/guard";
 import { sql, sqlOne } from "@/lib/db";
 import { error, json, readJson } from "@/lib/http";
 import { hitRateLimit } from "@/lib/rate-limit";
+import { blockedEitherWay, canViewAuthor, canViewPost } from "@/lib/social";
 import { cleanText } from "@/lib/text";
 
 const CATEGORIES = new Set(["doxxing", "harassment", "threats", "impersonation", "spam"]);
@@ -9,9 +10,22 @@ const CATEGORIES = new Set(["doxxing", "harassment", "threats", "impersonation",
 export async function GET(request: Request) {
   const session = await requireUser(request);
   if (isResponse(session)) return session;
-  const rows = await sql(
+  const rows = await sql<{
+    id: string;
+    target_type: string;
+    category: string;
+    details: string;
+    status: string;
+    outcome: string | null;
+    moderator_note: string | null;
+    created_at: string;
+    resolved_at: string | null;
+    post_body: string | null;
+    target_handle: string | null;
+    target_post_id: string | null;
+  }>(
     `select r.id, r.target_type, r.category, r.details, r.status, r.outcome, r.moderator_note, r.created_at, r.resolved_at,
-            p.body as post_body, u.handle as target_handle
+            p.body as post_body, u.handle as target_handle, r.target_post_id
      from reports r
      left join posts p on p.id = r.target_post_id
      left join users u on u.id = r.target_user_id
@@ -20,7 +34,29 @@ export async function GET(request: Request) {
      limit 50`,
     [session.user.id],
   );
-  return json({ reports: rows });
+
+  const reports = [];
+  for (const row of rows) {
+    let postBody = row.post_body;
+    if (row.target_type === "post" && row.target_post_id) {
+      const visible = await canViewPost(session.user, row.target_post_id);
+      if (!visible) postBody = null;
+    }
+    reports.push({
+      id: row.id,
+      target_type: row.target_type,
+      category: row.category,
+      details: row.details,
+      status: row.status,
+      outcome: row.outcome,
+      moderator_note: row.moderator_note,
+      created_at: row.created_at,
+      resolved_at: row.resolved_at,
+      post_body: postBody,
+      target_handle: row.target_handle,
+    });
+  }
+  return json({ reports });
 }
 
 export async function POST(request: Request) {
@@ -39,7 +75,7 @@ export async function POST(request: Request) {
   if (targetType === "post") {
     const postId = typeof body.postId === "string" ? body.postId : "";
     const post = await sqlOne<{ id: string; author_id: string }>("select id, author_id from posts where id = $1", [postId]);
-    if (!post) return error("Post not found.", 404);
+    if (!post || !(await canViewPost(session.user, post.id))) return error("Post not found.", 404);
     if (post.author_id === session.user.id) return error("You cannot report your own post.", 400);
     await sql(
       `insert into reports (reporter_id, target_type, target_post_id, target_user_id, category, details)
@@ -48,8 +84,18 @@ export async function POST(request: Request) {
     );
   } else {
     const handle = cleanText(body.handle, 20).toLowerCase();
-    const user = await sqlOne<{ id: string }>("select id from users where handle = $1", [handle]);
-    if (!user) return error("Account not found.", 404);
+    const user = await sqlOne<{ id: string; visibility: string; suspended: boolean }>(
+      "select id, visibility, suspended from users where handle = $1",
+      [handle],
+    );
+    if (
+      !user ||
+      (user.suspended && session.user.role !== "moderator") ||
+      (await blockedEitherWay(session.user.id, user.id)) ||
+      !(await canViewAuthor(session.user, user.id, user.visibility))
+    ) {
+      return error("Account not found.", 404);
+    }
     if (user.id === session.user.id) return error("You cannot report your own profile.", 400);
     await sql(
       `insert into reports (reporter_id, target_type, target_user_id, category, details)

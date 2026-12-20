@@ -12,6 +12,7 @@ type Report = {
   moderator_note: string | null;
   details: string;
   created_at: string;
+  target_type: string;
   target_handle: string | null;
   post_body: string | null;
 };
@@ -72,7 +73,10 @@ export default function SafetyPage() {
               <b>{report.category}</b>
               <span className="badge">{report.status}</span>
             </div>
-            <p className="small">{report.post_body || `Profile @${report.target_handle}`}</p>
+            <p className="small">
+              {report.post_body ||
+                (report.target_type === "post" ? "Post unavailable." : `Profile @${report.target_handle}`)}
+            </p>
             {report.outcome ? <p className="small">Outcome: {report.outcome}</p> : <p className="small muted">Waiting for a moderator review.</p>}
             {report.moderator_note ? <p className="small muted">Moderator note: {report.moderator_note}</p> : null}
           </div>

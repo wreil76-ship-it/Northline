@@ -24,7 +24,14 @@ export type Post = {
   boosted: boolean;
   bookmarked: boolean;
   boostedBy: string | null;
-  quote: null | { id: string; body: string; authorHandle: string; authorName: string; removed: boolean };
+  quote: null | {
+    id: string;
+    body: string;
+    authorHandle: string;
+    authorName: string;
+    removed: boolean;
+    unavailable?: boolean;
+  };
 };
 
 const CATEGORIES = [
@@ -97,12 +104,18 @@ export function PostCard({
           </div>
         ) : null}
         {post.quote ? (
-          <Link href={`/p/${post.quote.id}`} className="quote">
-            <div className="small muted">
-              {post.quote.authorName} @{post.quote.authorHandle}
+          post.quote.unavailable ? (
+            <div className="quote">
+              <div>Quoted post unavailable.</div>
             </div>
-            <div>{post.quote.removed ? "Quoted post removed" : post.quote.body}</div>
-          </Link>
+          ) : (
+            <Link href={`/p/${post.quote.id}`} className="quote">
+              <div className="small muted">
+                {post.quote.authorName} @{post.quote.authorHandle}
+              </div>
+              <div>{post.quote.removed ? "Quoted post removed" : post.quote.body}</div>
+            </Link>
+          )
         ) : null}
         <div className="actions">
           <button className={post.liked ? "on" : ""} onClick={() => react("like")}>

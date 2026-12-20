@@ -12,8 +12,14 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
   );
   if (!media) return new Response("Not found", { status: 404 });
 
-  const post = await sqlOne<{ author_id: string; hidden: boolean; removed: boolean; visibility: string }>(
-    `select p.author_id, p.hidden, p.removed, u.visibility
+  const post = await sqlOne<{
+    author_id: string;
+    hidden: boolean;
+    removed: boolean;
+    visibility: string;
+    suspended: boolean;
+  }>(
+    `select p.author_id, p.hidden, p.removed, u.visibility, u.suspended
      from posts p join users u on u.id = p.author_id
      where p.media_id = $1
      order by p.created_at desc limit 1`,
@@ -22,6 +28,7 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
 
   if (media.owner_id !== session.user.id) {
     if (!post || post.removed) return new Response("Not found", { status: 404 });
+    if (post.suspended && session.user.role !== "moderator") return new Response("Not found", { status: 404 });
     if (post.hidden && session.user.role !== "moderator" && post.author_id !== session.user.id) {
       return new Response("Not found", { status: 404 });
     }
