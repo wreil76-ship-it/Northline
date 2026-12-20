@@ -1,0 +1,65 @@
+import { isResponse, requireUser } from "@/lib/guard";
+import { sql } from "@/lib/db";
+
+export async function GET(request: Request) {
+  const session = await requireUser(request);
+  if (isResponse(session)) return session;
+  const userId = session.user.id;
+  const [profile] = await sql(
+    `select handle, display_name, email, bio, province, visibility, hide_follow_lists, search_indexable,
+            mention_policy, reply_policy, created_at
+     from users where id = $1`,
+    [userId],
+  );
+  const posts = await sql("select id, body, reply_to_id, quote_of_id, reply_control, created_at from posts where author_id = $1", [
+    userId,
+  ]);
+  const likes = await sql("select post_id, created_at from likes where user_id = $1", [userId]);
+  const boosts = await sql("select post_id, created_at from boosts where user_id = $1", [userId]);
+  const bookmarks = await sql("select post_id, created_at from bookmarks where user_id = $1", [userId]);
+  const following = await sql(
+    `select u.handle, f.status, f.created_at from follows f join users u on u.id = f.followee_id where f.follower_id = $1`,
+    [userId],
+  );
+  const followers = await sql(
+    `select u.handle, f.status, f.created_at from follows f join users u on u.id = f.follower_id where f.followee_id = $1`,
+    [userId],
+  );
+  const blocks = await sql(
+    `select u.handle, b.created_at from blocks b join users u on u.id = b.blocked_id where b.blocker_id = $1`,
+    [userId],
+  );
+  const mutes = await sql(
+    `select u.handle, m.created_at from mutes m join users u on u.id = m.muted_id where m.muter_id = $1`,
+    [userId],
+  );
+  const keywords = await sql("select phrase, created_at from muted_keywords where user_id = $1", [userId]);
+  const reports = await sql(
+    "select target_type, category, details, status, outcome, moderator_note, created_at from reports where reporter_id = $1",
+    [userId],
+  );
+
+  const payload = {
+    exportedAt: new Date().toISOString(),
+    notice: "Privacy-aligned export of the personal data Giv'er holds for this account.",
+    profile,
+    posts,
+    likes,
+    boosts,
+    bookmarks,
+    following,
+    followers,
+    blocks,
+    mutes,
+    keywords,
+    reports,
+  };
+
+  return new Response(JSON.stringify(payload, null, 2), {
+    headers: {
+      "content-type": "application/json; charset=utf-8",
+      "content-disposition": 'attachment; filename="giver-export.json"',
+      "cache-control": "private, no-store",
+    },
+  });
+}

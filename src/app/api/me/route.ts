@@ -1,0 +1,62 @@
+import { getSession, publicUser } from "@/lib/auth";
+import { newToken } from "@/lib/crypto";
+import { sql } from "@/lib/db";
+import { applyCsrfCookie, CSRF_COOKIE, error, json, readCookie, readJson, assertCsrf } from "@/lib/http";
+import { cleanText } from "@/lib/text";
+import { cleanLocation, isValidLocation } from "@/lib/location";
+
+export async function GET(request: Request) {
+  const session = await getSession(request);
+  let csrf = readCookie(request, CSRF_COOKIE);
+  if (!csrf) csrf = newToken();
+  const response = json({ user: session ? publicUser(session.user) : null, csrf });
+  applyCsrfCookie(response, csrf, request);
+  return response;
+}
+
+export async function PATCH(request: Request) {
+  const csrfError = assertCsrf(request);
+  if (csrfError) return error(csrfError, 403);
+  const session = await getSession(request);
+  if (!session) return error("Sign in to continue.", 401);
+  const body = await readJson(request);
+  if (!body) return error("Invalid request.", 400);
+
+  const displayName = body.displayName !== undefined ? cleanText(body.displayName, 50) : session.user.display_name;
+  const bio = body.bio !== undefined ? cleanText(body.bio, 160) : session.user.bio;
+  const provinceRaw =
+    body.location !== undefined || body.province !== undefined
+      ? cleanLocation(body.location ?? body.province)
+      : session.user.province;
+  if (displayName.length < 2) return error("Enter a display name.", 400);
+  if (provinceRaw && !isValidLocation(provinceRaw)) return error("Use a short city, region, or country name.", 400);
+
+  const visibility = body.visibility === "approved" || body.visibility === "public" ? body.visibility : session.user.visibility;
+  const mentionPolicy = policy(body.mentionPolicy) ?? session.user.mention_policy;
+  const replyPolicy = policy(body.replyPolicy) ?? session.user.reply_policy;
+  const hideFollowLists = typeof body.hideFollowLists === "boolean" ? body.hideFollowLists : session.user.hide_follow_lists;
+  const searchIndexable = typeof body.searchIndexable === "boolean" ? body.searchIndexable : session.user.search_indexable;
+
+  await sql(
+    `update users set display_name = $2, bio = $3, province = $4, visibility = $5,
+       hide_follow_lists = $6, search_indexable = $7, mention_policy = $8, reply_policy = $9
+     where id = $1`,
+    [
+      session.user.id,
+      displayName,
+      bio,
+      provinceRaw || null,
+      visibility,
+      hideFollowLists,
+      searchIndexable,
+      mentionPolicy,
+      replyPolicy,
+    ],
+  );
+  return json({ ok: true });
+}
+
+function policy(value: unknown): "everyone" | "following" | "mentioned" | null {
+  if (value === "everyone" || value === "following" || value === "mentioned") return value;
+  return null;
+}

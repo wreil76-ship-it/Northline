@@ -1,1 +1,67 @@
-# Northline
+# Giv'er
+
+Giv'er is a privacy-first microblogging web app built in Canada and open to anyone, anywhere. It is a chronological town square with optional location, safety tools, and no third-party tracking.
+
+## Features
+
+- Chronological home feed with **Latest** and **Following** tabs
+- Optional location on profiles and an Anywhere feed filter
+- Posts, replies, quotes, likes, boosts, and bookmarks
+- Profile pages, follows, mutes, blocks, and muted keywords
+- Search for people, posts, and hashtags
+- Image uploads with metadata stripped on the server
+- Personal information warnings before publishing posts that look like they contain a phone number, ID-like number, or street address
+- Safety Center, reporting, and a moderator queue
+- Account settings, session management, full JSON data export, and account deletion
+- Installable mobile web app support for iPhone and Android, with an offline fallback that never caches private feeds or API responses
+
+## Local development
+
+```bash
+npm install
+env -u DATABASE_URL npm run dev
+```
+
+Open [http://127.0.0.1:3000](http://127.0.0.1:3000) and create an account.
+
+Local data lives in `.pglite/`. Set `DATA_DIR` to keep the embedded database and uploaded images under one persistent directory. When `DATABASE_URL` is set, the app uses Postgres instead.
+
+## Production
+
+```bash
+npm install
+npm run build
+env -u DATABASE_URL npm start
+```
+
+`npm start` binds to `0.0.0.0` and uses `PORT` when it is set, otherwise port 3000. `npm run build` runs the Next.js production build and applies SQL migrations when `DATABASE_URL` is set.
+
+## Fly.io
+
+The included `Dockerfile` and `fly.toml` target the Toronto (`yyz`) region, mount a `giver_data` volume at `/data`, and set `DATA_DIR=/data`. Adjust the `giver-social` app name at deploy time if that slug is taken.
+
+```bash
+fly volumes create giver_data --region yyz
+fly deploy
+```
+
+## Scripts
+
+- `npm run dev` — local development server on port 3000
+- `npm run build` — production build and migrations
+- `npm start` — production server on port 3000
+- `npm run typecheck` — TypeScript check
+- `VERIFY_PASSWORD=... node scripts/verify-security.mjs` — local security checks
+
+## Project layout
+
+- `src/app/` — pages and API routes
+- `src/components/` — UI components
+- `src/lib/` — auth, database, feed, safety, and text helpers
+- `migrations/` — Postgres schema
+- `scripts/migrate.mjs` — applies migrations on published builds
+- `cursor-app.json` — declares the published app’s Postgres database
+
+## Privacy notes
+
+Giv'er stores accounts, posts, and safety data in its own database. Session cookies are HTTP-only. Uploaded images are re-encoded as WebP so EXIF metadata is removed. Search engines are asked not to index the site.

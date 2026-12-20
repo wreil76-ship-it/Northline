@@ -1,0 +1,155 @@
+"use client";
+
+import Link from "next/link";
+import { useState } from "react";
+import { api } from "@/lib/client";
+import { RichText, timeAgo } from "./RichText";
+
+export type Post = {
+  id: string;
+  body: string;
+  createdAt: string;
+  replyControl: string;
+  province: string | null;
+  hidden: boolean;
+  removed: boolean;
+  piiFlags: string[];
+  mediaId: string | null;
+  metadataStripped: boolean;
+  author: { handle: string; displayName: string; avatarColor: string; province: string | null };
+  likeCount: number;
+  boostCount: number;
+  replyCount: number;
+  liked: boolean;
+  boosted: boolean;
+  bookmarked: boolean;
+  boostedBy: string | null;
+  quote: null | {
+    id: string;
+    body: string;
+    authorHandle: string;
+    authorName: string;
+    removed: boolean;
+    unavailable?: boolean;
+  };
+};
+
+const CATEGORIES = [
+  ["doxxing", "Doxxing / Personal Info Exposure"],
+  ["harassment", "Targeted Harassment / Pile-on"],
+  ["threats", "Threats / Violence"],
+  ["impersonation", "Impersonation"],
+  ["spam", "Spam / Bot"],
+] as const;
+
+export function PostCard({
+  post,
+  onChange,
+  onQuote,
+}: {
+  post: Post;
+  onChange?: (post: Post) => void;
+  onQuote?: (post: Post) => void;
+}) {
+  const [reporting, setReporting] = useState(false);
+  const [category, setCategory] = useState("doxxing");
+  const [details, setDetails] = useState("");
+  const [message, setMessage] = useState("");
+
+  async function react(action: "like" | "boost" | "bookmark") {
+    const result = await api<{ post: Post }>(`/api/posts/${post.id}/react`, {
+      method: "POST",
+      body: JSON.stringify({ action }),
+    });
+    onChange?.(result.post);
+  }
+
+  async function submitReport() {
+    await api("/api/reports", {
+      method: "POST",
+      body: JSON.stringify({ targetType: "post", postId: post.id, category, details }),
+    });
+    setReporting(false);
+    setMessage("Report sent. You can follow its status in Safety Center.");
+  }
+
+  return (
+    <article className="post">
+      <div className="avatar" style={{ background: post.author.avatarColor }}>
+        {post.author.displayName.slice(0, 1)}
+      </div>
+      <div>
+        {post.boostedBy ? <div className="small muted">Boosted by @{post.boostedBy}</div> : null}
+        <div className="spread">
+          <div>
+            <Link href={`/u/${post.author.handle}`}>
+              <h2>{post.author.displayName}</h2>
+            </Link>
+            <div className="small muted">
+              @{post.author.handle} · {timeAgo(post.createdAt)}
+              {post.province ? ` · ${post.province}` : ""}
+            </div>
+          </div>
+          <Link href={`/p/${post.id}`} className="small muted">
+            Open
+          </Link>
+        </div>
+        {post.removed ? <p className="muted">This post was removed.</p> : <p><RichText text={post.body} /></p>}
+        {post.piiFlags.length > 0 ? <span className="badge warn">Personal-info safeguard flagged this post</span> : null}
+        {post.hidden ? <span className="badge warn">Hidden by moderation</span> : null}
+        {post.mediaId ? (
+          <div className="media">
+            <img src={`/api/media/${post.mediaId}`} alt="" />
+            {post.metadataStripped ? <div className="small muted" style={{ padding: "6px 10px" }}>Metadata stripped</div> : null}
+          </div>
+        ) : null}
+        {post.quote ? (
+          post.quote.unavailable ? (
+            <div className="quote">
+              <div>Quoted post unavailable.</div>
+            </div>
+          ) : (
+            <Link href={`/p/${post.quote.id}`} className="quote">
+              <div className="small muted">
+                {post.quote.authorName} @{post.quote.authorHandle}
+              </div>
+              <div>{post.quote.removed ? "Quoted post removed" : post.quote.body}</div>
+            </Link>
+          )
+        ) : null}
+        <div className="actions">
+          <button className={post.liked ? "on" : ""} onClick={() => react("like")}>
+            Like {post.likeCount}
+          </button>
+          <button className={post.boosted ? "on" : ""} onClick={() => react("boost")}>
+            Boost {post.boostCount}
+          </button>
+          <Link href={`/p/${post.id}`}>
+            <button>Reply {post.replyCount}</button>
+          </Link>
+          <button onClick={() => onQuote?.(post)}>Quote</button>
+          <button className={post.bookmarked ? "on" : ""} onClick={() => react("bookmark")}>
+            Bookmark
+          </button>
+          <button onClick={() => setReporting((v) => !v)}>Report</button>
+        </div>
+        {reporting ? (
+          <div className="stack" style={{ marginTop: 10 }}>
+            <select className="field" value={category} onChange={(e) => setCategory(e.target.value)}>
+              {CATEGORIES.map(([value, label]) => (
+                <option key={value} value={value}>
+                  {label}
+                </option>
+              ))}
+            </select>
+            <textarea className="field" value={details} onChange={(e) => setDetails(e.target.value)} placeholder="Optional details" />
+            <button className="primary" onClick={submitReport}>
+              Submit report
+            </button>
+          </div>
+        ) : null}
+        {message ? <p className="small ok">{message}</p> : null}
+      </div>
+    </article>
+  );
+}
