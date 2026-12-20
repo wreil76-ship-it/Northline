@@ -13,7 +13,7 @@ Giv'er is a privacy-first microblogging web app built in Canada and open to anyo
 - Personal information warnings before publishing posts that look like they contain a phone number, ID-like number, or street address
 - Safety Center, reporting, and a moderator queue
 - Privacy-safe admin dashboard for signup totals, public member listings, and open reports
-- Account settings, session management, full JSON data export, and account deletion
+- Account settings, session management, recovery codes, password reset, full JSON data export, and account deletion
 - Installable mobile web app support for iPhone and Android, with an offline fallback that never caches private feeds or API responses
 
 ## Local development
@@ -55,6 +55,7 @@ fly deploy
 - `npm start` — production server on port 3000
 - `npm run typecheck` — TypeScript check
 - `VERIFY_PASSWORD=... node scripts/verify-security.mjs` — local security checks
+- `node scripts/verify-recovery.mjs` — recovery code and password reset checks
 - `VERIFY_PASSWORD=... node scripts/verify-admin.mjs` — admin access and dashboard checks
 
 ## Project layout
@@ -68,4 +69,4 @@ fly deploy
 
 ## Privacy notes
 
-Giv'er stores accounts, posts, and safety data in its own database. Session cookies are HTTP-only. Uploaded images are re-encoded as WebP so EXIF metadata is removed. Search engines are asked not to index the site.
+Giv'er stores accounts, posts, and safety data in its own database. Session cookies are HTTP-only. Recovery codes are stored as salted hashes. Password reset works with those codes and does not need an email service. If `RESEND_API_KEY` and a sender address such as `EMAIL_FROM` are added later, email reset links can use the reserved reset-token table. Uploaded images are re-encoded as WebP so EXIF metadata is removed. Search engines are asked not to index the site.
