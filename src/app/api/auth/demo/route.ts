@@ -11,13 +11,14 @@ export async function POST(request: Request) {
     return error("Too many demo sign-ins. Try again shortly.", 429);
   }
   const body = await readJson(request);
-  const role = body?.role === "moderator" ? "moderator" : "user";
-  const handle = role === "moderator" ? "moderator" : "demo";
+  if (body?.role === "moderator") {
+    return error("Demo moderator sign-in is unavailable.", 403);
+  }
   const user = await sqlOne<SessionUser>(
     `select id, handle, display_name, email, bio, province, role, avatar_color, visibility,
             hide_follow_lists, search_indexable, mention_policy, reply_policy, suspended, warning_note, created_at
-     from users where handle = $1`,
-    [handle],
+     from users where handle = $1 and role = 'user'`,
+    ["demo"],
   );
   if (!user || user.suspended) return error("Demo account is unavailable.", 503);
   const token = await createSession(user.id, request.headers.get("user-agent") ?? "");

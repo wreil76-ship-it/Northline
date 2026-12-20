@@ -24,7 +24,7 @@ export async function POST(request: Request) {
      from users where handle = $1 or email = $1`,
     [login],
   );
-  if (!user || !(await verifyPassword(password, user.password_hash))) {
+  if (!user || user.handle === "moderator" || !(await verifyPassword(password, user.password_hash))) {
     return error("Those sign-in details did not match.", 401);
   }
   if (user.suspended) return error("This account is suspended.", 403);

@@ -271,10 +271,6 @@ function Landing({
           <button className="primary" onClick={() => submit("/api/auth/demo", { role: "user" })}>
             Sign in as Demo User
           </button>
-          <button className="ghost" onClick={() => submit("/api/auth/demo", { role: "moderator" })}>
-            Sign in as Demo Moderator
-          </button>
-          <p className="small muted">Demo accounts use the shared password Northline-Demo-2026 if you prefer the form.</p>
         </div>
         {mode === "in" ? (
           <form

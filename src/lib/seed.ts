@@ -1,11 +1,10 @@
+import { randomBytes } from "node:crypto";
 import { hashPassword } from "./crypto";
 import { detectPii } from "./pii";
 
 type Queryable = {
   query: <T>(text: string, params?: unknown[]) => Promise<{ rows: T[] }>;
 };
-
-const DEMO_PASSWORD = "Northline-Demo-2026";
 
 type SeedUser = {
   handle: string;
@@ -271,10 +270,10 @@ export async function seedIfEmpty(db: Queryable): Promise<void> {
   const existing = await db.query<{ n: string }>("select count(*)::text as n from users");
   if (Number(existing.rows[0]?.n ?? 0) > 0) return;
 
-  const passwordHash = await hashPassword(DEMO_PASSWORD);
   const ids = new Map<string, string>();
 
   for (const user of USERS) {
+    const passwordHash = await hashPassword(randomSeedPassword());
     const inserted = await db.query<{ id: string }>(
       `insert into users (handle, display_name, email, password_hash, bio, province, role, avatar_color)
        values ($1, $2, $3, $4, $5, $6, $7, $8)
@@ -371,4 +370,16 @@ async function indexPost(
   }
 }
 
-export { DEMO_PASSWORD };
+export async function lockSeededModerator(db: Queryable): Promise<void> {
+  const passwordHash = await hashPassword(randomSeedPassword());
+  await db.query("update users set password_hash = $1 where handle = 'moderator'", [passwordHash]);
+  await db.query(
+    `update sessions set revoked_at = now()
+     where revoked_at is null
+       and user_id in (select id from users where handle = 'moderator')`,
+  );
+}
+
+function randomSeedPassword(): string {
+  return `${randomBytes(32).toString("base64url")}A1`;
+}

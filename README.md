@@ -13,7 +13,7 @@ Northline is a privacy-first Canadian microblogging web app. It is a chronologic
 - Personal information warnings before publishing posts that look like they contain a phone number, SIN, or street address
 - Safety Center, reporting, and a moderator queue
 - Account settings, session management, PIPEDA-style data export, and account deletion
-- Demo accounts for trying the square without creating a new login
+- A one-click demo user account for trying the square before signing up
 
 ## Local development
 
@@ -24,8 +24,7 @@ env -u DATABASE_URL npm run dev
 
 Open [http://127.0.0.1:3000](http://127.0.0.1:3000).
 
-- **Sign in as Demo User** or **Sign in as Demo Moderator**
-- Shared demo password: `Northline-Demo-2026`
+- **Sign in as Demo User** to try the square, or create your own account
 
 Local data lives in `.pglite/`. Published deployments use Postgres via `DATABASE_URL`.
 
