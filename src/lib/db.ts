@@ -5,10 +5,6 @@ import pg from "pg";
 const databaseUrl = process.env.DATABASE_URL?.trim() ?? "";
 const published = (process.env.CURSOR_APP_ID?.trim() ?? "") !== "";
 
-type Queryable = {
-  query: <T>(text: string, params?: unknown[]) => Promise<{ rows: T[] }>;
-};
-
 const cache = globalThis as unknown as {
   dbPool?: pg.Pool;
   dbLocal?: Promise<PGlite>;
@@ -75,13 +71,7 @@ async function ready(): Promise<void> {
     if (databaseUrl === "") {
       await queryRaw("select 1");
     }
-    const { purgeSeededDemoData } = await import("./seed");
-    const db = {
-      query: async <T,>(text: string, params: unknown[] = []) => ({
-        rows: await queryRaw<T>(text, params),
-      }),
-    } satisfies Queryable;
-    await purgeSeededDemoData(db);
+    await queryRaw("select 1");
   })().catch((error: unknown) => {
     cache.dbReady = undefined;
     throw error;

@@ -3,6 +3,7 @@ import { isResponse, requireUser } from "@/lib/guard";
 import { sqlOne } from "@/lib/db";
 import { error, json } from "@/lib/http";
 import { hitRateLimit } from "@/lib/rate-limit";
+import { MAX_MEDIA_BYTES, MAX_MEDIA_COUNT } from "@/lib/limits";
 
 const MAX_BYTES = 4 * 1024 * 1024;
 const MAX_BODY_BYTES = MAX_BYTES + 64 * 1024;
@@ -68,6 +69,13 @@ export async function POST(request: Request) {
     height = processed.info.height;
   } catch {
     return error("That file could not be read as an image.", 400);
+  }
+
+  const usage = await sqlOne<{ n: string; bytes: string }>(
+    "select count(*)::text as n, coalesce(sum(octet_length(bytes)), 0)::text as bytes from media",
+  );
+  if (Number(usage?.n ?? 0) >= MAX_MEDIA_COUNT || Number(usage?.bytes ?? 0) + output.length > MAX_MEDIA_BYTES) {
+    return error("Image storage is full. Try again later.", 507);
   }
 
   const saved = await sqlOne<{ id: string }>(

@@ -1,6 +1,7 @@
 import { sql, sqlOne } from "./db";
 import { hashToken, newToken } from "./crypto";
 import { applyCsrfCookie, applySessionCookie, json, readCookie, SESSION_COOKIE } from "./http";
+import { SESSION_IDLE_MS, SESSION_MAX_AGE_MS, sessionExpired } from "./limits";
 import { NextResponse } from "next/server";
 
 export type SessionUser = {
@@ -33,23 +34,41 @@ const USER_COLUMNS = `
   u.suspended, u.warning_note, u.created_at
 `;
 
+export async function pruneExpiredSessions(): Promise<void> {
+  const maxAgeSeconds = Math.floor(SESSION_MAX_AGE_MS / 1000);
+  const idleSeconds = Math.floor(SESSION_IDLE_MS / 1000);
+  await sql(
+    `delete from sessions
+     where revoked_at is not null
+        or created_at < now() - ($1 || ' seconds')::interval
+        or last_seen_at < now() - ($2 || ' seconds')::interval`,
+    [String(maxAgeSeconds), String(idleSeconds)],
+  );
+}
+
 export async function getSession(request: Request): Promise<SessionRecord | null> {
   const token = readCookie(request, SESSION_COOKIE);
   if (!token) return null;
-  const row = await sqlOne<SessionUser & { session_id: string }>(
-    `select s.id as session_id, ${USER_COLUMNS}
+  if (Math.random() < 0.05) await pruneExpiredSessions();
+  const row = await sqlOne<SessionUser & { session_id: string; session_created_at: string; last_seen_at: string }>(
+    `select s.id as session_id, s.created_at as session_created_at, s.last_seen_at, ${USER_COLUMNS}
      from sessions s
      join users u on u.id = s.user_id
      where s.token_hash = $1 and s.revoked_at is null`,
     [hashToken(token)],
   );
-  if (!row || row.suspended) return null;
+  if (!row) return null;
+  if (sessionExpired(row.session_created_at, row.last_seen_at) || row.suspended) {
+    await sql("delete from sessions where id = $1", [row.session_id]);
+    return null;
+  }
   await sql("update sessions set last_seen_at = now() where id = $1", [row.session_id]);
-  const { session_id, ...user } = row;
+  const { session_id, session_created_at: _created, last_seen_at: _seen, ...user } = row;
   return { sessionId: session_id, user };
 }
 
 export async function createSession(userId: string, userAgent: string): Promise<string> {
+  await pruneExpiredSessions();
   const token = newToken();
   await sql(
     "insert into sessions (user_id, token_hash, user_agent) values ($1, $2, $3)",

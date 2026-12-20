@@ -2,6 +2,7 @@ import { sql, sqlOne } from "./db";
 import type { SessionUser } from "./auth";
 import { extractHashtags, extractMentions } from "./text";
 import { detectPii } from "./pii";
+import { MAX_POSTS } from "./limits";
 
 export type FeedPost = {
   id: string;
@@ -420,6 +421,11 @@ export async function createPost(opts: {
         return { error: `@${handle} has limited who can mention them.`, status: 403 };
       }
     }
+  }
+
+  const postCount = await sqlOne<{ n: string }>("select count(*)::text as n from posts");
+  if (Number(postCount?.n ?? 0) >= MAX_POSTS) {
+    return { error: "The square is at its post storage limit. Try again later.", status: 507 };
   }
 
   const inserted = await sqlOne<{ id: string }>(

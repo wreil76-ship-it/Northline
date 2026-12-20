@@ -24,7 +24,7 @@ env -u DATABASE_URL npm run dev
 
 Open [http://127.0.0.1:3000](http://127.0.0.1:3000) and create an account.
 
-Local data lives in `.pglite/`. Published deployments use Postgres via `DATABASE_URL`. On startup, previously seeded demo accounts and their sample posts are removed without touching real accounts.
+Local data lives in `.pglite/`. Published deployments use Postgres via `DATABASE_URL`.
 
 ## Production
 
