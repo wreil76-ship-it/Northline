@@ -1,19 +1,18 @@
-# Northline
+# Giv'er
 
-Northline is a privacy-first Canadian microblogging web app. It is a chronological town square with provincial filters, safety tools, and no third-party tracking.
+Giv'er is a privacy-first microblogging web app built in Canada and open to anyone, anywhere. It is a chronological town square with optional location, safety tools, and no third-party tracking.
 
 ## Features
 
 - Chronological home feed with **Latest** and **Following** tabs
-- Provincial and territorial filters across Canada
+- Optional location on profiles and an Anywhere feed filter
 - Posts, replies, quotes, likes, boosts, and bookmarks
 - Profile pages, follows, mutes, blocks, and muted keywords
 - Search for people, posts, and hashtags
 - Image uploads with metadata stripped on the server
-- Personal information warnings before publishing posts that look like they contain a phone number, SIN, or street address
+- Personal information warnings before publishing posts that look like they contain a phone number, ID-like number, or street address
 - Safety Center, reporting, and a moderator queue
-- Account settings, session management, PIPEDA-style data export, and account deletion
-- A one-click demo user account for trying the square before signing up
+- Account settings, session management, full JSON data export, and account deletion
 
 ## Local development
 
@@ -22,11 +21,9 @@ npm install
 env -u DATABASE_URL npm run dev
 ```
 
-Open [http://127.0.0.1:3000](http://127.0.0.1:3000).
+Open [http://127.0.0.1:3000](http://127.0.0.1:3000) and create an account.
 
-- **Sign in as Demo User** to try the square, or create your own account
-
-Local data lives in `.pglite/`. Published deployments use Postgres via `DATABASE_URL`.
+Local data lives in `.pglite/`. Published deployments use Postgres via `DATABASE_URL`. On startup, previously seeded demo accounts and their sample posts are removed without touching real accounts.
 
 ## Production
 
@@ -44,6 +41,7 @@ env -u DATABASE_URL npm start
 - `npm run build` — production build and migrations
 - `npm start` — production server on port 3000
 - `npm run typecheck` — TypeScript check
+- `VERIFY_PASSWORD=... node scripts/verify-security.mjs` — local security checks
 
 ## Project layout
 
@@ -56,4 +54,4 @@ env -u DATABASE_URL npm start
 
 ## Privacy notes
 
-Northline stores accounts, posts, and safety data in its own database. Session cookies are HTTP-only. Uploaded images are re-encoded as WebP so EXIF metadata is removed. Search engines are asked not to index the site.
+Giv'er stores accounts, posts, and safety data in its own database. Session cookies are HTTP-only. Uploaded images are re-encoded as WebP so EXIF metadata is removed. Search engines are asked not to index the site.

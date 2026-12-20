@@ -67,7 +67,7 @@ export function Composer({
         value={body}
         maxLength={2000}
         onChange={(e) => setBody(e.target.value)}
-        placeholder={replyToId ? "Write a reply" : "What is happening in your part of Canada?"}
+        placeholder={replyToId ? "Write a reply" : "What is happening where you are?"}
       />
       {preview ? (
         <div className="media">

@@ -2,7 +2,7 @@ import { createSession, publicUser, sessionResponse, type SessionUser } from "@/
 import { newToken, verifyPassword } from "@/lib/crypto";
 import { sqlOne } from "@/lib/db";
 import { assertSameOrigin, error, readJson } from "@/lib/http";
-import { hitRateLimit } from "@/lib/rate-limit";
+import { clientIp, hitRateLimit } from "@/lib/rate-limit";
 import { cleanText } from "@/lib/text";
 
 export async function POST(request: Request) {
@@ -11,7 +11,10 @@ export async function POST(request: Request) {
   const body = await readJson(request);
   if (!body) return error("Invalid request.", 400);
   const login = cleanText(body.login, 120).toLowerCase();
-  if (await hitRateLimit(`login:${login || "unknown"}`, 10, 60_000)) {
+  if (
+    (await hitRateLimit(`login-ip:${clientIp(request)}`, 20, 60_000)) ||
+    (await hitRateLimit(`login:${login || "unknown"}`, 10, 60_000))
+  ) {
     return error("Too many sign-in attempts. Try again shortly.", 429);
   }
   const password = typeof body.password === "string" ? body.password : "";
@@ -24,7 +27,7 @@ export async function POST(request: Request) {
      from users where handle = $1 or email = $1`,
     [login],
   );
-  if (!user || user.handle === "moderator" || !(await verifyPassword(password, user.password_hash))) {
+  if (!user || !(await verifyPassword(password, user.password_hash))) {
     return error("Those sign-in details did not match.", 401);
   }
   if (user.suspended) return error("This account is suspended.", 403);

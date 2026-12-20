@@ -261,7 +261,7 @@ export async function getFeed(opts: {
              p.author_id = $1
              or exists (select 1 from follows f where f.follower_id = $1 and f.followee_id = p.author_id and f.status = 'accepted')
            )
-           and ($2::text is null or p.province = $2)
+           and ($2::text is null or lower(p.province) = lower($2))
            and ${visibilitySql("$1")}
            ${suspendedSql(opts.viewer)}
            ${safetySql("$1")}
@@ -273,7 +273,7 @@ export async function getFeed(opts: {
          where p.removed = false and p.hidden = false and p.reply_to_id is null
            and b.user_id <> p.author_id
            and exists (select 1 from follows f where f.follower_id = $1 and f.followee_id = b.user_id and f.status = 'accepted')
-           and ($2::text is null or p.province = $2)
+           and ($2::text is null or lower(p.province) = lower($2))
            and ${visibilitySql("$1")}
            ${suspendedSql(opts.viewer)}
            ${safetySql("$1")}
@@ -305,7 +305,7 @@ export async function getFeed(opts: {
     `select ${POST_SELECT}
      ${POST_JOINS}
      where p.removed = false and p.hidden = false and p.reply_to_id is null
-       and ($2::text is null or p.province = $2)
+       and ($2::text is null or lower(p.province) = lower($2))
        and ${visibilitySql("$1")}
        ${suspendedSql(opts.viewer)}
        ${safetySql("$1")}

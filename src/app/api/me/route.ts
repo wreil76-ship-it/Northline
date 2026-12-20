@@ -3,7 +3,7 @@ import { newToken } from "@/lib/crypto";
 import { sql } from "@/lib/db";
 import { applyCsrfCookie, CSRF_COOKIE, error, json, readCookie, readJson, assertCsrf } from "@/lib/http";
 import { cleanText } from "@/lib/text";
-import { isProvinceCode } from "@/lib/provinces";
+import { cleanLocation, isValidLocation } from "@/lib/location";
 
 export async function GET(request: Request) {
   const session = await getSession(request);
@@ -24,9 +24,12 @@ export async function PATCH(request: Request) {
 
   const displayName = body.displayName !== undefined ? cleanText(body.displayName, 50) : session.user.display_name;
   const bio = body.bio !== undefined ? cleanText(body.bio, 160) : session.user.bio;
-  const provinceRaw = body.province !== undefined ? cleanText(body.province, 3) : session.user.province;
+  const provinceRaw =
+    body.location !== undefined || body.province !== undefined
+      ? cleanLocation(body.location ?? body.province)
+      : session.user.province;
   if (displayName.length < 2) return error("Enter a display name.", 400);
-  if (provinceRaw && !isProvinceCode(provinceRaw)) return error("Choose a valid province or territory.", 400);
+  if (provinceRaw && !isValidLocation(provinceRaw)) return error("Use a short city, region, or country name.", 400);
 
   const visibility = body.visibility === "approved" || body.visibility === "public" ? body.visibility : session.user.visibility;
   const mentionPolicy = policy(body.mentionPolicy) ?? session.user.mention_policy;

@@ -3,7 +3,6 @@
 import { useEffect, useState } from "react";
 import { useMe } from "@/components/AppFrame";
 import { api } from "@/lib/client";
-import { PROVINCES } from "@/lib/provinces";
 
 type SessionRow = { id: string; userAgent: string; lastSeenAt: string; current: boolean };
 
@@ -17,7 +16,7 @@ export default function SettingsPage() {
   const [form, setForm] = useState({
     displayName: "",
     bio: "",
-    province: "ON",
+    province: "",
     visibility: "public",
     hideFollowLists: false,
     searchIndexable: true,
@@ -30,7 +29,7 @@ export default function SettingsPage() {
     setForm({
       displayName: me.displayName,
       bio: me.bio,
-      province: me.province || "ON",
+      province: me.province || "",
       visibility: me.visibility,
       hideFollowLists: me.hideFollowLists,
       searchIndexable: me.searchIndexable,
@@ -59,10 +58,13 @@ export default function SettingsPage() {
       <div className="panel stack">
         <label>Display name<input className="field" value={form.displayName} onChange={(e) => setForm({ ...form, displayName: e.target.value })} /></label>
         <label>Bio<textarea className="field" value={form.bio} onChange={(e) => setForm({ ...form, bio: e.target.value })} /></label>
-        <label>Province or territory
-          <select className="field" value={form.province} onChange={(e) => setForm({ ...form, province: e.target.value })}>
-            {PROVINCES.filter((p) => p.code !== "ALL").map((p) => <option key={p.code} value={p.code}>{p.name}</option>)}
-          </select>
+        <label>Location, optional
+          <input
+            className="field"
+            value={form.province}
+            onChange={(e) => setForm({ ...form, province: e.target.value })}
+            placeholder="City, region, or country"
+          />
         </label>
         <label>Account visibility
           <select className="field" value={form.visibility} onChange={(e) => setForm({ ...form, visibility: e.target.value })}>

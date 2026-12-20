@@ -75,14 +75,13 @@ async function ready(): Promise<void> {
     if (databaseUrl === "") {
       await queryRaw("select 1");
     }
-    const { lockSeededModerator, seedIfEmpty } = await import("./seed");
+    const { purgeSeededDemoData } = await import("./seed");
     const db = {
       query: async <T,>(text: string, params: unknown[] = []) => ({
         rows: await queryRaw<T>(text, params),
       }),
     } satisfies Queryable;
-    await seedIfEmpty(db);
-    await lockSeededModerator(db);
+    await purgeSeededDemoData(db);
   })().catch((error: unknown) => {
     cache.dbReady = undefined;
     throw error;

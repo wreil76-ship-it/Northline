@@ -1,6 +1,6 @@
 import { isResponse, requireUser } from "@/lib/guard";
 import { error, json } from "@/lib/http";
-import { isProvinceCode } from "@/lib/provinces";
+import { cleanLocation, isValidLocation } from "@/lib/location";
 import { getFeed } from "@/lib/social";
 
 export async function GET(request: Request) {
@@ -8,8 +8,8 @@ export async function GET(request: Request) {
   if (isResponse(session)) return session;
   const url = new URL(request.url);
   const tab = url.searchParams.get("tab") === "following" ? "following" : "latest";
-  const province = url.searchParams.get("province") ?? "ALL";
-  if (province !== "ALL" && !isProvinceCode(province)) return error("Unknown province filter.", 400);
-  const posts = await getFeed({ viewer: session.user, tab, province });
+  const location = cleanLocation(url.searchParams.get("location") ?? url.searchParams.get("province") ?? "");
+  if (location && location !== "ALL" && !isValidLocation(location)) return error("Unknown location filter.", 400);
+  const posts = await getFeed({ viewer: session.user, tab, province: location || "ALL" });
   return json({ posts });
 }

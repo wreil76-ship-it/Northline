@@ -4,7 +4,6 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { createContext, useContext, useEffect, useMemo, useState } from "react";
 import { api, ensureCsrf } from "@/lib/client";
-import { PROVINCES } from "@/lib/provinces";
 import { Logo } from "./Logo";
 
 export type Me = {
@@ -81,7 +80,7 @@ export function AppFrame({ children }: { children: React.ReactNode }) {
     router.push("/");
   }
 
-  if (!ready) return <div className="empty">Opening Northline…</div>;
+  if (!ready) return <div className="empty">Opening Giv'er…</div>;
 
   if (!me && !publicPage) {
     return (
@@ -98,7 +97,7 @@ export function AppFrame({ children }: { children: React.ReactNode }) {
           <div className="spread">
             <Link href="/" className="brand">
               <Logo />
-              <strong>Northline</strong>
+              <strong>Giv'er</strong>
             </Link>
             <button className="ghost" onClick={toggleTheme}>
               {theme === "dark" ? "Light mode" : "Dark mode"}
@@ -130,8 +129,8 @@ export function AppFrame({ children }: { children: React.ReactNode }) {
           <Link href="/" className="brand">
             <Logo />
             <div>
-              <strong>Northline</strong>
-              <span>Canada’s town square</span>
+              <strong>Giv'er</strong>
+              <span>A quieter town square</span>
             </div>
           </Link>
           <nav className="nav">
@@ -186,14 +185,18 @@ export function AppFrame({ children }: { children: React.ReactNode }) {
             ))}
           </div>
           <div className="card">
-            <h2>Across Canada</h2>
-            <div className="chips">
-              {PROVINCES.map((province) => (
-                <Link key={province.code} href={`/?province=${province.code}`}>
-                  <button type="button">{province.code === "ALL" ? "All" : province.code}</button>
-                </Link>
-              ))}
-            </div>
+            <h2>Location</h2>
+            <p className="small muted">Optional. Filter the home feed by a city, region, or country.</p>
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                const value = new FormData(e.currentTarget).get("location");
+                const location = typeof value === "string" ? value.trim() : "";
+                router.push(location ? `/?location=${encodeURIComponent(location)}` : "/");
+              }}
+            >
+              <input className="field" name="location" placeholder="Anywhere" />
+            </form>
           </div>
         </aside>
       </div>
@@ -224,7 +227,7 @@ function Landing({
     handle: "",
     displayName: "",
     email: "",
-    province: "ON",
+    location: "",
   });
 
   async function submit(path: string, body: unknown) {
@@ -242,35 +245,31 @@ function Landing({
     <div className="landing">
       <section className="hero">
         <div className="brand">
-          <Logo size={36} />
+          <Logo size={44} />
           <div>
-            <strong>Northline</strong>
-            <span>Canada’s privacy-first town square</span>
+            <strong>Giv'er</strong>
+            <span>Privacy-first, built in Canada, open to everyone</span>
           </div>
         </div>
-        <h1>A quieter square for a loud country.</h1>
+        <h1>A quieter square for a loud internet.</h1>
         <p>
-          Chronological posts, provincial filters, and safety tools that actually do something.
+          Chronological posts, optional location, and safety tools that actually do something.
           No ads, no tracking pixels, and no engagement machine deciding what you should be angry about.
+          Anyone, anywhere, can join.
         </p>
         <div className="pillars">
-          <div><b>Privacy by default.</b> Session control, data export, and account deletion that cascades.</div>
+          <div><b>Privacy by default.</b> Session control, full JSON export, and account deletion that cascades.</div>
           <div><b>Safety with receipts.</b> Block, mute, report, and see the real moderation outcome.</div>
-          <div><b>Built for Canada.</b> Provinces, territories, and local conversation without the outrage feed.</div>
+          <div><b>Built in Canada.</b> Warm, plain-spoken, and strict about privacy, with no outrage feed.</div>
         </div>
         <p style={{ marginTop: 24 }}>
-          <Link href="/charter">Read the Canadian Privacy & Safety Charter</Link>
+          <Link href="/charter">Read the Privacy & Safety Charter</Link>
         </p>
       </section>
       <section className="auth">
         <div className="spread">
           <h2>{mode === "in" ? "Sign in" : "Create an account"}</h2>
           <button className="ghost" onClick={onToggleTheme}>{theme === "dark" ? "Light" : "Dark"}</button>
-        </div>
-        <div className="stack">
-          <button className="primary" onClick={() => submit("/api/auth/demo", { role: "user" })}>
-            Sign in as Demo User
-          </button>
         </div>
         {mode === "in" ? (
           <form
@@ -294,11 +293,7 @@ function Landing({
             <input className="field" placeholder="Handle" value={form.handle} onChange={(e) => setForm({ ...form, handle: e.target.value })} />
             <input className="field" placeholder="Email" value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} />
             <input className="field" type="password" placeholder="Password, 10+ characters with a letter and number" value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} />
-            <select className="field" value={form.province} onChange={(e) => setForm({ ...form, province: e.target.value })}>
-              {PROVINCES.filter((p) => p.code !== "ALL").map((p) => (
-                <option key={p.code} value={p.code}>{p.name}</option>
-              ))}
-            </select>
+            <input className="field" placeholder="Location, optional" value={form.location} onChange={(e) => setForm({ ...form, location: e.target.value })} />
             <button className="primary" type="submit">Sign up</button>
           </form>
         )}

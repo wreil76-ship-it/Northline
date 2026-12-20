@@ -6,20 +6,20 @@ import { Composer } from "@/components/Composer";
 import { PostCard, type Post } from "@/components/PostCard";
 import { useMe } from "@/components/AppFrame";
 import { api } from "@/lib/client";
-import { PROVINCES } from "@/lib/provinces";
 
 function HomeInner() {
   const { me } = useMe();
   const params = useSearchParams();
   const [tab, setTab] = useState<"latest" | "following">("latest");
-  const [province, setProvince] = useState(params.get("province") || "ALL");
+  const [location, setLocation] = useState(params.get("location") || params.get("province") || "");
   const [posts, setPosts] = useState<Post[]>([]);
   const [quote, setQuote] = useState<Post | null>(null);
   const [error, setError] = useState("");
 
-  async function load(nextTab = tab, nextProvince = province) {
+  async function load(nextTab = tab, nextLocation = location) {
     try {
-      const data = await api<{ posts: Post[] }>(`/api/feed?tab=${nextTab}&province=${nextProvince}`);
+      const query = nextLocation ? `&location=${encodeURIComponent(nextLocation)}` : "";
+      const data = await api<{ posts: Post[] }>(`/api/feed?tab=${nextTab}${query}`);
       setPosts(data.posts);
       setError("");
     } catch (err) {
@@ -28,8 +28,8 @@ function HomeInner() {
   }
 
   useEffect(() => {
-    const next = params.get("province") || "ALL";
-    setProvince(next);
+    const next = params.get("location") || params.get("province") || "";
+    setLocation(next);
     if (me) load(tab, next);
   }, [me, params, tab]);
 
@@ -46,18 +46,16 @@ function HomeInner() {
       </div>
       <div className="panel">
         <div className="chips">
-          {PROVINCES.map((item) => (
-            <button
-              key={item.code}
-              className={province === item.code ? "active" : ""}
-              onClick={() => {
-                setProvince(item.code);
-                load(tab, item.code);
-              }}
-            >
-              {item.code === "ALL" ? "All Canada" : item.code}
-            </button>
-          ))}
+          <button
+            className={!location ? "active" : ""}
+            onClick={() => {
+              setLocation("");
+              load(tab, "");
+            }}
+          >
+            Anywhere
+          </button>
+          {location ? <button className="active">{location}</button> : null}
         </div>
       </div>
       <Composer
@@ -69,7 +67,13 @@ function HomeInner() {
         }}
       />
       {error ? <p className="panel error">{error}</p> : null}
-      {posts.length === 0 ? <div className="empty">No posts in this view yet.</div> : null}
+      {posts.length === 0 ? (
+        <div className="empty">
+          {location
+            ? "No posts from this location yet."
+            : "The feed is quiet. Write the first post on Giv'er."}
+        </div>
+      ) : null}
       {posts.map((post) => (
         <PostCard
           key={`${post.id}-${post.boostedBy ?? "orig"}`}

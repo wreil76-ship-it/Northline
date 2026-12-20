@@ -5,7 +5,7 @@ import { useEffect, useState } from "react";
 import { PostCard, type Post } from "@/components/PostCard";
 import { useMe } from "@/components/AppFrame";
 import { api } from "@/lib/client";
-import { provinceName } from "@/lib/provinces";
+import { locationLabel } from "@/lib/location";
 
 type Profile = {
   handle: string;
@@ -63,7 +63,10 @@ export default function ProfilePage() {
             <div className="avatar" style={{ background: profile.avatarColor }}>{profile.displayName.slice(0, 1)}</div>
             <div>
               <h2 style={{ margin: 0 }}>{profile.displayName}</h2>
-              <div className="muted">@{profile.handle} · {provinceName(profile.province)}</div>
+              <div className="muted">
+                @{profile.handle}
+                {locationLabel(profile.province) ? ` · ${locationLabel(profile.province)}` : ""}
+              </div>
             </div>
           </div>
           <p>{profile.bio}</p>

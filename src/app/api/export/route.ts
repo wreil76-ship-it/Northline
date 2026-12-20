@@ -41,7 +41,7 @@ export async function GET(request: Request) {
 
   const payload = {
     exportedAt: new Date().toISOString(),
-    notice: "PIPEDA-aligned export of the personal data Northline holds for this account.",
+    notice: "Privacy-aligned export of the personal data Giv'er holds for this account.",
     profile,
     posts,
     likes,
@@ -58,7 +58,7 @@ export async function GET(request: Request) {
   return new Response(JSON.stringify(payload, null, 2), {
     headers: {
       "content-type": "application/json; charset=utf-8",
-      "content-disposition": 'attachment; filename="northline-export.json"',
+      "content-disposition": 'attachment; filename="giver-export.json"',
       "cache-control": "private, no-store",
     },
   });

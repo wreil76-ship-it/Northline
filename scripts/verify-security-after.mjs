@@ -1,5 +1,7 @@
 const BASE = process.env.BASE_URL ?? "http://127.0.0.1:3000";
 const state = JSON.parse(process.env.VERIFY_STATE ?? "{}");
+const PASSWORD = process.env.VERIFY_PASSWORD || state.password;
+if (!PASSWORD) throw new Error("VERIFY_PASSWORD or state.password is required");
 
 function jar() {
   const cookies = new Map();
@@ -40,7 +42,7 @@ async function login(handle) {
   const result = await request(session, "/api/auth/login", {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ login: handle, password: "VerifyPass1" }),
+    body: JSON.stringify({ login: handle, password: PASSWORD }),
   });
   if (result.status !== 200) throw new Error(`login ${handle} failed`);
   await request(session, "/api/me");

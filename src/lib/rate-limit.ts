@@ -1,5 +1,8 @@
 import { sql } from "./db";
 
+const IPV4 = /^(?:\d{1,3}\.){3}\d{1,3}$/;
+const IPV6 = /^[0-9a-f:]+$/i;
+
 export async function hitRateLimit(bucket: string, limit: number, windowMs: number): Promise<boolean> {
   const since = new Date(Date.now() - windowMs).toISOString();
   const rows = await sql<{ n: string }>(
@@ -13,4 +16,23 @@ export async function hitRateLimit(bucket: string, limit: number, windowMs: numb
     await sql("delete from rate_events where created_at < now() - interval '1 day'");
   }
   return false;
+}
+
+function usableIp(value: string): boolean {
+  return value.length > 0 && value.length <= 45 && (IPV4.test(value) || IPV6.test(value));
+}
+
+export function clientIp(request: Request): string {
+  // Only the published host is trusted to set proxy headers. Use the last
+  // forwarded hop so a client-supplied prefix cannot choose the bucket.
+  const published = (process.env.CURSOR_APP_ID?.trim() ?? "") !== "";
+  if (published) {
+    const hops = (request.headers.get("x-forwarded-for") ?? "")
+      .split(",")
+      .map((part) => part.trim())
+      .filter(Boolean);
+    const candidate = hops.at(-1) || request.headers.get("x-real-ip")?.trim() || "";
+    if (usableIp(candidate)) return candidate;
+  }
+  return "local";
 }

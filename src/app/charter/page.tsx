@@ -1,13 +1,13 @@
 export default function CharterPage() {
   return (
     <article>
-      <h1>Canadian Privacy & Safety Charter</h1>
+      <h1>Privacy & Safety Charter</h1>
       <p>
-        Northline is a chronological town square for people in Canada. The product is built around privacy,
-        safety, and a refusal to sell attention. This charter describes the commitments the platform makes
-        to the people who use it.
+        Giv'er is a chronological town square built in Canada and open to anyone, anywhere. The product is
+        built around privacy, safety, and a refusal to sell attention. This charter describes the commitments
+        the platform makes to the people who use it.
       </p>
-      <h2>PIPEDA-aligned privacy</h2>
+      <h2>Privacy by default</h2>
       <ul>
         <li>We collect only what the service needs: account details, posts, safety actions, and session records.</li>
         <li>You can export your data as JSON from the Privacy & Security Center.</li>
@@ -17,12 +17,12 @@ export default function CharterPage() {
       </ul>
       <h2>Zero tracking</h2>
       <p>
-        Northline does not load third-party analytics, advertising pixels, or external tracking scripts.
+        Giv'er does not load third-party analytics, advertising pixels, or external tracking scripts.
         There is no ad-revenue incentive to amplify outrage. The Latest feed is chronological.
       </p>
       <h2>Anti-doxxing and anti-harassment</h2>
       <ul>
-        <li>Posting personal phone numbers, SIN-like numbers, or street addresses is against the rules.</li>
+        <li>Posting personal phone numbers, government ID-like numbers, or street addresses is against the rules.</li>
         <li>The composer warns when a post looks like it contains that information.</li>
         <li>Image uploads are re-encoded on the server so EXIF and GPS metadata are stripped before storage.</li>
         <li>Hard block, mute, and keyword mute are available to every account.</li>

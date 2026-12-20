@@ -1,4 +1,7 @@
+import { randomBytes } from "node:crypto";
+
 const BASE = process.env.BASE_URL ?? "http://127.0.0.1:3000";
+const PASSWORD = process.env.VERIFY_PASSWORD || `${randomBytes(9).toString("base64url")}A1`;
 
 function jar() {
   const cookies = new Map();
@@ -53,9 +56,9 @@ async function signup(handle) {
     body: JSON.stringify({
       handle,
       displayName: handle,
-      email: `${handle}@northline.test`,
-      password: "VerifyPass1",
-      province: "ON",
+      email: `${handle}@giver.test`,
+      password: PASSWORD,
+      location: "Lisbon",
     }),
   });
   if (result.status !== 200) throw new Error(`signup ${handle} failed: ${JSON.stringify(result.data)}`);
@@ -205,6 +208,7 @@ console.log(
     quotePostId,
     secret,
     tag,
+    password: PASSWORD,
   }),
 );
 console.log("verify-security: quote, report, and upload checks passed");
