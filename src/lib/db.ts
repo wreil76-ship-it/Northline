@@ -12,6 +12,8 @@ const cache = globalThis as unknown as {
   dbReady?: Promise<void>;
 };
 
+export type SqlQuery = <T = Record<string, unknown>>(text: string, params?: unknown[]) => Promise<T[]>;
+
 async function queryRaw<T>(text: string, params: unknown[] = []): Promise<T[]> {
   if (databaseUrl !== "") {
     cache.dbPool ??= new pg.Pool({ connectionString: databaseUrl, max: 5 });
@@ -66,6 +68,35 @@ export async function sqlOne<T = Record<string, unknown>>(
 ): Promise<T | null> {
   const rows = await sql<T>(text, params);
   return rows[0] ?? null;
+}
+
+export async function withTransaction<T>(fn: (query: SqlQuery) => Promise<T>): Promise<T> {
+  await ready();
+  if (databaseUrl !== "") {
+    cache.dbPool ??= new pg.Pool({ connectionString: databaseUrl, max: 5 });
+    const client = await cache.dbPool.connect();
+    try {
+      await client.query("begin");
+      const query: SqlQuery = async (text, params = []) => (await client.query(text, params)).rows;
+      const result = await fn(query);
+      await client.query("commit");
+      return result;
+    } catch (error) {
+      await client.query("rollback").catch(() => undefined);
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+  cache.dbLocal ??= startLocal().catch((error: unknown) => {
+    cache.dbLocal = undefined;
+    throw error;
+  });
+  const db = await cache.dbLocal;
+  return db.transaction(async (tx) => {
+    const query: SqlQuery = async (text, params = []) => (await tx.query(text, params)).rows as never;
+    return fn(query);
+  });
 }
 
 async function ready(): Promise<void> {

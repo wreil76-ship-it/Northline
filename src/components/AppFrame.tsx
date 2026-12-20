@@ -2,10 +2,11 @@
 
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { createContext, useContext, useEffect, useMemo, useState } from "react";
+import { createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { api, ensureCsrf } from "@/lib/client";
 import { Logo } from "./Logo";
 import { PwaSupport } from "./PwaSupport";
+import { RecoveryCodesPanel } from "./RecoveryCodes";
 
 export type Me = {
   id: string;
@@ -243,8 +244,11 @@ function Landing({
   theme: string;
   onToggleTheme: () => void;
 }) {
-  const [mode, setMode] = useState<"in" | "up">("in");
+  const [mode, setMode] = useState<"in" | "up" | "reset" | "codes">("in");
   const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [recoveryCodes, setRecoveryCodes] = useState<string[]>([]);
+  const authRef = useRef<HTMLElement>(null);
   const [form, setForm] = useState({
     login: "",
     password: "",
@@ -252,14 +256,59 @@ function Landing({
     displayName: "",
     email: "",
     location: "",
+    recoveryCode: "",
+    newPassword: "",
   });
+
+  useEffect(() => {
+    if (mode === "in") return;
+    authRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+  }, [mode]);
 
   async function submit(path: string, body: unknown) {
     setError("");
+    setNotice("");
     try {
       await ensureCsrf();
       await api(path, { method: "POST", body: JSON.stringify(body) });
       await onAuthed();
+    } catch (err) {
+      setError((err as Error).message);
+    }
+  }
+
+  async function signup() {
+    setError("");
+    setNotice("");
+    try {
+      await ensureCsrf();
+      const data = await api<{ recoveryCodes: string[] }>("/api/auth/signup", {
+        method: "POST",
+        body: JSON.stringify(form),
+      });
+      setRecoveryCodes(data.recoveryCodes ?? []);
+      setMode("codes");
+    } catch (err) {
+      setError((err as Error).message);
+    }
+  }
+
+  async function resetPassword() {
+    setError("");
+    setNotice("");
+    try {
+      await ensureCsrf();
+      const data = await api<{ message?: string }>("/api/auth/reset", {
+        method: "POST",
+        body: JSON.stringify({
+          login: form.login,
+          recoveryCode: form.recoveryCode,
+          password: form.newPassword,
+        }),
+      });
+      setForm({ ...form, password: "", recoveryCode: "", newPassword: "" });
+      setMode("in");
+      setNotice(data.message || "Your password is updated. Sign in with the new password.");
     } catch (err) {
       setError((err as Error).message);
     }
@@ -290,9 +339,17 @@ function Landing({
           <Link href="/charter">Read the Privacy & Safety Charter</Link>
         </p>
       </section>
-      <section className="auth">
+      <section className="auth" ref={authRef}>
         <div className="spread">
-          <h2>{mode === "in" ? "Sign in" : "Create an account"}</h2>
+          <h2>
+            {mode === "in"
+              ? "Sign in"
+              : mode === "up"
+                ? "Create an account"
+                : mode === "reset"
+                  ? "Reset your password"
+                  : "Save your recovery codes"}
+          </h2>
           <button className="ghost" onClick={onToggleTheme}>{theme === "dark" ? "Light" : "Dark"}</button>
         </div>
         {mode === "in" ? (
@@ -306,11 +363,12 @@ function Landing({
             <input className="field" type="password" placeholder="Password" value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} />
             <button className="primary" type="submit">Sign in</button>
           </form>
-        ) : (
+        ) : null}
+        {mode === "up" ? (
           <form
             onSubmit={(e) => {
               e.preventDefault();
-              submit("/api/auth/signup", form);
+              signup();
             }}
           >
             <input className="field" placeholder="Display name" value={form.displayName} onChange={(e) => setForm({ ...form, displayName: e.target.value })} />
@@ -320,11 +378,51 @@ function Landing({
             <input className="field" placeholder="Location, optional" value={form.location} onChange={(e) => setForm({ ...form, location: e.target.value })} />
             <button className="primary" type="submit">Sign up</button>
           </form>
-        )}
+        ) : null}
+        {mode === "reset" ? (
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              resetPassword();
+            }}
+          >
+            <p className="small muted">
+              Enter your handle or email, one unused recovery code, and a new password. Use at least 10 characters, with a letter and a number.
+            </p>
+            <input className="field" placeholder="Handle or email" value={form.login} onChange={(e) => setForm({ ...form, login: e.target.value })} />
+            <input className="field" placeholder="Recovery code" value={form.recoveryCode} onChange={(e) => setForm({ ...form, recoveryCode: e.target.value })} />
+            <input className="field" type="password" placeholder="New password" value={form.newPassword} onChange={(e) => setForm({ ...form, newPassword: e.target.value })} />
+            <button className="primary" type="submit">Update password</button>
+          </form>
+        ) : null}
+        {mode === "codes" ? (
+          <RecoveryCodesPanel
+            codes={recoveryCodes}
+            onContinue={() => {
+              onAuthed();
+            }}
+          />
+        ) : null}
+        {notice ? <p className="ok">{notice}</p> : null}
         {error ? <p className="error">{error}</p> : null}
-        <button className="ghost" onClick={() => setMode(mode === "in" ? "up" : "in")}>
-          {mode === "in" ? "Need an account? Sign up" : "Already have an account? Sign in"}
-        </button>
+        {mode === "in" ? (
+          <button className="ghost" type="button" onClick={() => { setError(""); setNotice(""); setMode("reset"); }}>
+            Forgot password?
+          </button>
+        ) : null}
+        {mode !== "codes" ? (
+          <button
+            className="ghost"
+            type="button"
+            onClick={() => {
+              setError("");
+              setNotice("");
+              setMode(mode === "up" ? "in" : mode === "reset" ? "in" : "up");
+            }}
+          >
+            {mode === "in" ? "Need an account? Sign up" : "Already have an account? Sign in"}
+          </button>
+        ) : null}
       </section>
     </div>
   );

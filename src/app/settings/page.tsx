@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { useMe } from "@/components/AppFrame";
+import { RecoveryCodesPanel } from "@/components/RecoveryCodes";
 import { api } from "@/lib/client";
 
 type SessionRow = { id: string; userAgent: string; lastSeenAt: string; current: boolean };
@@ -13,6 +14,11 @@ export default function SettingsPage() {
   const [sessions, setSessions] = useState<SessionRow[]>([]);
   const [requests, setRequests] = useState<Array<{ handle: string; displayName: string }>>([]);
   const [confirm, setConfirm] = useState("");
+  const [unusedCodes, setUnusedCodes] = useState<number | null>(null);
+  const [currentPassword, setCurrentPassword] = useState("");
+  const [freshCodes, setFreshCodes] = useState<string[]>([]);
+  const [recoveryMessage, setRecoveryMessage] = useState("");
+  const [recoveryError, setRecoveryError] = useState("");
   const [form, setForm] = useState({
     displayName: "",
     bio: "",
@@ -38,6 +44,7 @@ export default function SettingsPage() {
     });
     api<{ sessions: SessionRow[] }>("/api/sessions").then((data) => setSessions(data.sessions));
     api<{ requests: Array<{ handle: string; displayName: string }> }>("/api/requests").then((data) => setRequests(data.requests));
+    api<{ unused: number }>("/api/recovery-codes").then((data) => setUnusedCodes(data.unused));
   }, [me]);
 
   async function save() {
@@ -116,6 +123,66 @@ export default function SettingsPage() {
           ))}
         </div>
       ) : null}
+
+      <div className="panel stack">
+        <h2>Recovery codes</h2>
+        <p className="muted">
+          {unusedCodes === null
+            ? "Checking how many unused recovery codes you have."
+            : unusedCodes === 0
+              ? "You have no unused recovery codes. Generate a set so you can reset your password later."
+              : unusedCodes === 1
+                ? "You have 1 unused recovery code left."
+                : `You have ${unusedCodes} unused recovery codes left.`}
+        </p>
+        {recoveryMessage ? <p className="ok">{recoveryMessage}</p> : null}
+        {recoveryError ? <p className="error">{recoveryError}</p> : null}
+        {freshCodes.length > 0 ? (
+          <RecoveryCodesPanel
+            codes={freshCodes}
+            continueLabel="I saved these new codes"
+            onContinue={() => {
+              setFreshCodes([]);
+              setRecoveryMessage("");
+            }}
+          />
+        ) : (
+          <>
+            <p className="muted">
+              Generating a new set asks for your current password and turns off every older code.
+            </p>
+            <input
+              className="field"
+              type="password"
+              placeholder="Current password"
+              value={currentPassword}
+              onChange={(e) => setCurrentPassword(e.target.value)}
+            />
+            <button
+              className="primary"
+              type="button"
+              onClick={async () => {
+                setRecoveryError("");
+                setRecoveryMessage("");
+                try {
+                  const data = await api<{ recoveryCodes: string[]; unused: number }>("/api/recovery-codes", {
+                    method: "POST",
+                    body: JSON.stringify({ password: currentPassword }),
+                  });
+                  setFreshCodes(data.recoveryCodes);
+                  setUnusedCodes(data.unused);
+                  setCurrentPassword("");
+                  setRecoveryMessage("New recovery codes are ready. Save them before you leave this page.");
+                } catch (err) {
+                  setRecoveryError((err as Error).message);
+                }
+              }}
+            >
+              {unusedCodes === 0 ? "Generate recovery codes" : "Generate a new set"}
+            </button>
+          </>
+        )}
+      </div>
 
       <div className="panel stack">
         <h2>Active sessions</h2>

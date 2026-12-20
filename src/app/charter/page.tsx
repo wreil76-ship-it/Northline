@@ -13,6 +13,7 @@ export default function CharterPage() {
         <li>You can export your data as JSON from the Privacy & Security Center.</li>
         <li>You can delete your account and the data tied to it. Deletion cascades through posts, sessions, and related records.</li>
         <li>Passwords are stored with scrypt. Sessions use HttpOnly cookies. We do not keep plaintext credentials.</li>
+        <li>New accounts receive one-time recovery codes for password reset. Only salted hashes of those codes are stored.</li>
         <li>You can limit account visibility, hide follow lists, and opt out of search indexing.</li>
       </ul>
       <h2>Zero tracking</h2>
