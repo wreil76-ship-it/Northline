@@ -1,5 +1,9 @@
-app = "giver-social"
-primary_region = "yyz"
+# fly.toml app configuration for the northline Fly app.
+# Fly Launch generated a branch that set internal_port to 8080 while this
+# app listens on PORT 3000; keep those two values in sync.
+
+app = "northline"
+primary_region = "iad"
 
 [build]
 
@@ -7,6 +11,7 @@ primary_region = "yyz"
   NODE_ENV = "production"
   DATA_DIR = "/data"
   PORT = "3000"
+  HOSTNAME = "0.0.0.0"
 
 [http_service]
   internal_port = 3000
@@ -16,12 +21,17 @@ primary_region = "yyz"
   min_machines_running = 1
 
   [[http_service.checks]]
-    grace_period = "20s"
+    grace_period = "60s"
     interval = "15s"
+    timeout = "10s"
     method = "GET"
     path = "/api/health"
-    timeout = "5s"
 
 [[mounts]]
   source = "giver_data"
   destination = "/data"
+
+[[vm]]
+  memory = "1gb"
+  cpu_kind = "shared"
+  cpus = 1

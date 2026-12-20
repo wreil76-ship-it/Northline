@@ -38,10 +38,10 @@ env -u DATABASE_URL npm start
 
 ## Fly.io
 
-The included `Dockerfile` and `fly.toml` target the Toronto (`yyz`) region, mount a `giver_data` volume at `/data`, and set `DATA_DIR=/data`. Adjust the `giver-social` app name at deploy time if that slug is taken.
+The included `Dockerfile` and `fly.toml` target the `northline` Fly app, mount a `giver_data` volume at `/data`, and set `DATA_DIR=/data`. The Node server listens on `0.0.0.0:3000`, matching `internal_port`. The VM is sized at 1 GB so the embedded PGlite database can start reliably. Adjust the app name or region at deploy time if needed.
 
 ```bash
-fly volumes create giver_data --region yyz
+fly volumes create giver_data --region iad
 fly deploy
 ```
 
