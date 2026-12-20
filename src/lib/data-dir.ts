@@ -2,7 +2,10 @@ import { mkdir } from "node:fs/promises";
 import path from "node:path";
 
 export function configuredDataDir(): string {
-  return process.env.DATA_DIR?.trim() ?? "";
+  const configured = process.env.DATA_DIR?.trim() ?? "";
+  if (configured) return configured;
+  if ((process.env.FLY_APP_NAME?.trim() ?? "") !== "") return "/data";
+  return "";
 }
 
 export function databasePath(): string | undefined {
