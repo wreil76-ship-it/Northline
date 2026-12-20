@@ -10,6 +10,7 @@ Giv'er is a privacy-first microblogging web app built in Canada and open to anyo
 - Profile pages, follows, mutes, blocks, and muted keywords
 - Search for people, posts, and hashtags
 - Image uploads with metadata stripped on the server
+- Privacy-safe GIPHY GIF search for posts and replies, proxied on the server so browsers never talk to GIPHY
 - Personal information warnings before publishing posts that look like they contain a phone number, ID-like number, or street address
 - Safety Center, reporting, and a moderator queue
 - Privacy-safe admin dashboard for signup totals, public member listings, and open reports
@@ -26,6 +27,8 @@ env -u DATABASE_URL npm run dev
 Open [http://127.0.0.1:3000](http://127.0.0.1:3000) and create an account.
 
 Local data lives in `.pglite/`. Set `DATA_DIR` to keep the embedded database and uploaded images under one persistent directory. When `DATABASE_URL` is set, the app uses Postgres instead.
+
+Set `GIPHY_API_KEY` on the server to enable GIF search. The key stays on the server. If it is missing, the GIF picker explains that search is off and image uploads still work. On Fly.io, set it with `fly secrets set GIPHY_API_KEY=...`.
 
 Admin access is controlled with `ADMIN_HANDLES`, a comma-separated list of handles. Matching is case-insensitive and a leading `@` is optional. If `ADMIN_HANDLES` is unset or empty, the earliest created account is the admin. Accounts with the existing moderator role can also open the admin dashboard in that fallback mode.
 
@@ -57,6 +60,7 @@ fly deploy
 - `VERIFY_PASSWORD=... node scripts/verify-security.mjs` — local security checks
 - `node scripts/verify-recovery.mjs` — recovery code and password reset checks
 - `VERIFY_PASSWORD=... node scripts/verify-admin.mjs` — admin access and dashboard checks
+- `node scripts/verify-giphy.mjs` — GIPHY proxy, SSRF allowlist, and GIF attach checks
 
 ## Project layout
 
@@ -69,4 +73,4 @@ fly deploy
 
 ## Privacy notes
 
-Giv'er stores accounts, posts, and safety data in its own database. Session cookies are HTTP-only. Recovery codes are stored as salted hashes. Password reset works with those codes and does not need an email service. If `RESEND_API_KEY` and a sender address such as `EMAIL_FROM` are added later, email reset links can use the reserved reset-token table. Uploaded images are re-encoded as WebP so EXIF metadata is removed. Search engines are asked not to index the site.
+Giv'er stores accounts, posts, and safety data in its own database. Session cookies are HTTP-only. Recovery codes are stored as salted hashes. Password reset works with those codes and does not need an email service. If `RESEND_API_KEY` and a sender address such as `EMAIL_FROM` are added later, email reset links can use the reserved reset-token table. Uploaded images are re-encoded as WebP so EXIF metadata is removed. GIF search is proxied through Giv'er, and attached GIFs are saved in Giv'er media storage so browsers only load images from this site. Search engines are asked not to index the site.
