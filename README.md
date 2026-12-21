@@ -14,6 +14,8 @@ Giv'er is a privacy-first microblogging web app built in Canada and open to anyo
 - GIPHY Web SDK search and GIF attachments for posts and replies, with silent in-feed autoplay and reduced-motion support
 - Personal information warnings before publishing posts that look like they contain a phone number, ID-like number, or street address
 - Safety Center, reporting, and a moderator queue
+- Context Notes on public original posts: members suggest factual context with a public HTTPS source, and a moderator or owner must review it before publication. Notes do not expose the contributor’s identity publicly. Notes authored by blocked or muted accounts are hidden from that viewer. Members can track or withdraw their own notes in Safety Center.
+- Administrators listed in `ADMIN_HANDLES` can appoint or revoke a moderator in Admin → Moderator access using the exact member handle. Moderators can review reports and notes, but cannot appoint other moderators or grant owner access.
 - Privacy-safe admin dashboard for signup totals, public member listings, and open reports
 - Account settings, session management, recovery codes, password reset, full JSON data export, and account deletion
 - Installable mobile web app support for iPhone and Android, with an offline fallback that never caches private feeds or API responses
@@ -65,6 +67,8 @@ fly deploy
 - `VERIFY_PASSWORD=... node scripts/verify-admin.mjs` — admin access and dashboard checks
 - `node scripts/verify-giphy.mjs` — direct GIF attachment and configuration checks
 - `VERIFY_PASSWORD=... node scripts/verify-avatars.mjs` — profile picture upload, replace, and remove checks
+
+Run `node scripts/verify-context-notes.mjs` against an isolated empty local server started with `ADMIN_HANDLES=noteowner`. It creates local test accounts and posts; do not reuse a production database.
 
 ## Project layout
 

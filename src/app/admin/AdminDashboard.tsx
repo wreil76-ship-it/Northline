@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 import { Avatar } from "@/components/Avatar";
+import { ModeratorAccess } from "@/components/ModeratorAccess";
 import { api } from "@/lib/client";
 
 type Stats = {
@@ -155,6 +156,7 @@ export function AdminDashboard() {
         </>
       ) : null}
 
+      <ModeratorAccess />
       <div className="panel stack">
         <h2>Recent members</h2>
         <form

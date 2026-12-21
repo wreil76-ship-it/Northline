@@ -143,6 +143,7 @@ export function AppFrame({ children }: { children: React.ReactNode }) {
     ["/charter", "Charter"],
   ];
   if (me?.role === "moderator") links.push(["/moderation", "Moderation"]);
+  if (me?.role === "moderator" || me?.isAdmin) links.push(["/context-review", "Context reviews"]);
   if (me?.isAdmin) links.push(["/admin", "Admin"]);
 
   return (

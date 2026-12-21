@@ -8,6 +8,8 @@ import { Avatar } from "./Avatar";
 import type { Reaction, ReactionCounts } from "@/lib/reactions";
 import { ReactionButton } from "./ReactionButton";
 import { RichText, timeAgo } from "./RichText";
+import { ContextNoteCard, SuggestContextNote } from "./ContextNote";
+import type { PublicContextNote } from "@/lib/context-note-policy";
 
 export type Post = {
   id: string;
@@ -18,6 +20,8 @@ export type Post = {
   hidden: boolean;
   removed: boolean;
   piiFlags: string[];
+  contextNote?: PublicContextNote | null;
+  canSuggestNote?: boolean;
   mediaId: string | null;
   giphyId?: string | null;
   metadataStripped: boolean;
@@ -151,6 +155,7 @@ export function PostCard({
             </Link>
           )
         ) : null}
+        {post.contextNote && !post.hidden && !post.removed ? <ContextNoteCard note={post.contextNote} /> : null}
         <div className="actions">
           {!post.removed ? (
             <ReactionButton
@@ -172,6 +177,7 @@ export function PostCard({
           </button>
           <button onClick={() => setReporting((v) => !v)}>Report</button>
         </div>
+        {post.canSuggestNote && !post.hidden && !post.removed ? <SuggestContextNote key={post.id} postId={post.id} /> : null}
         {reporting ? (
           <div className="stack" style={{ marginTop: 10 }}>
             <select className="field" value={category} onChange={(e) => setCategory(e.target.value)}>

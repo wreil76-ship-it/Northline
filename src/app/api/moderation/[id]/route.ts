@@ -2,6 +2,7 @@ import { isResponse, requireUser } from "@/lib/guard";
 import { sql, sqlOne } from "@/lib/db";
 import { error, json, readJson } from "@/lib/http";
 import { cleanText } from "@/lib/text";
+import { parseAdminHandles } from "@/lib/admin";
 
 const ACTIONS = new Set(["remove", "hide", "warn", "suspend", "dismiss", "review"]);
 
@@ -40,6 +41,10 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
     await sql("update users set warning_note = $2 where id = $1", [report.target_user_id, note]);
   }
   if (action === "suspend" && report.target_user_id) {
+    const target = await sqlOne<{ handle: string }>("select handle from users where id = $1", [report.target_user_id]);
+    if (target && parseAdminHandles().includes(target.handle.toLowerCase())) {
+      return error("Configured owners cannot be suspended from the moderation queue.", 403);
+    }
     await sql("update users set suspended = true, warning_note = $2 where id = $1", [report.target_user_id, note]);
     await sql("update sessions set revoked_at = now() where user_id = $1 and revoked_at is null", [report.target_user_id]);
   }

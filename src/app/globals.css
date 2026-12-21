@@ -590,3 +590,14 @@ img { max-width: 100%; display: block; }
 .follow-list-person > span { min-width: 0; overflow-wrap: anywhere; }
 .follow-list-person > span > span { display: block; }
 .follow-list-pages { justify-content: center; padding: 12px; }
+
+.context-note {
+  margin-block: 12px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-inline-start: 4px solid var(--accent, #557caa);
+  border-radius: 10px;
+  overflow-wrap: anywhere;
+}
+.context-note p { white-space: pre-wrap; margin-block: 6px; }
+.context-note a { text-decoration: underline; }
