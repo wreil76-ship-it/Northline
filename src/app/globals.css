@@ -565,3 +565,16 @@ img { max-width: 100%; display: block; }
 .actions .reaction-picker button { min-width: 36px; min-height: 36px; padding: 4px; font-size: 1.05rem; }
 .post-reactions button:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
 .reaction-error { position: absolute; top: 100%; z-index: 10; width: max-content; max-width: 210px; padding: 4px; background: var(--bg-elev); }
+
+.giphy-media { position: relative; margin-block: 8px; }
+.giphy-media video, .giphy-media > img:not(.giphy-attribution) {
+  display: block;
+  max-width: 100%;
+  width: auto;
+  max-height: 360px;
+  background: var(--bg-soft);
+  border-radius: 8px;
+}
+.giphy-placeholder { display: grid; place-items: center; min-height: 76px; }
+.giphy-attribution { width: 136px; height: auto; margin-block: 6px; background: #111; border-radius: 4px; }
+.giphy-play { margin-block: 4px; }

@@ -11,7 +11,7 @@ export async function GET(request: Request) {
      from users where id = $1`,
     [userId],
   );
-  const posts = await sql("select id, body, reply_to_id, quote_of_id, reply_control, created_at from posts where author_id = $1", [
+  const posts = await sql("select id, body, reply_to_id, quote_of_id, reply_control, giphy_id, created_at from posts where author_id = $1", [
     userId,
   ]);
   const likes = await sql("select post_id, reaction, created_at from likes where user_id = $1", [userId]);

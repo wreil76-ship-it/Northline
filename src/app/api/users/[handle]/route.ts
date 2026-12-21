@@ -13,7 +13,7 @@ export async function GET(request: Request, context: { params: Promise<{ handle:
   const filter = {
     posts: "p.reply_to_id is null",
     replies: "p.reply_to_id is not null",
-    media: "p.media_id is not null",
+    media: "(p.media_id is not null or p.giphy_id is not null)",
   };
   if (tab !== "posts" && tab !== "replies" && tab !== "media") return error("Unknown profile tab.", 400);
   const handle = normalizeHandle((await context.params).handle);

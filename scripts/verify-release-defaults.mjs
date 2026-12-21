@@ -34,7 +34,7 @@ assert.equal((await request("/api/auth/signup", {
 const me = await (await request("/api/me")).json();
 assert.equal(Boolean(me.user?.isAdmin), expectAdmin);
 assert.equal((await request("/admin")).status, expectAdmin ? 200 : 403);
-const gifs = await request("/api/giphy/trending");
+const gifs = await request("/api/giphy/config");
 assert.equal(gifs.status, 200);
-assert.equal((await gifs.json()).configured, false);
+assert.equal((await gifs.json()).key, null);
 console.log(`Production admin ${expectAdmin ? "explicitly allowed" : "disabled by default"}; GIF integration remains off.`);

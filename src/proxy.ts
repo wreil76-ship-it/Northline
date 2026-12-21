@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
 import { isAdminUser } from "./lib/admin";
+import { GIPHY_MEDIA_CSP } from "./lib/giphy-id";
 import { getSession } from "./lib/auth";
 
 const SESSION_COOKIE = "nl_session";
@@ -74,13 +75,15 @@ function deny(api: boolean, message: string, status: number) {
 
 function applySecurityHeaders(response: NextResponse, nonce: string) {
   const dev = process.env.NODE_ENV !== "production";
+  const giphy = Boolean(process.env.GIPHY_WEB_KEY?.trim());
   const csp = [
     "default-src 'self'",
     `script-src 'self' 'nonce-${nonce}' 'strict-dynamic'${dev ? " 'unsafe-eval'" : ""}`,
     "style-src 'self' 'unsafe-inline'",
-    "img-src 'self' blob: data:",
+    `img-src 'self' blob: data:${giphy ? " " + GIPHY_MEDIA_CSP : ""}`,
+    `media-src 'self'${giphy ? " " + GIPHY_MEDIA_CSP : ""}`,
     "font-src 'self'",
-    "connect-src 'self'",
+    `connect-src 'self'${giphy ? " https://api.giphy.com" : ""}`,
     "worker-src 'self'",
     "manifest-src 'self'",
     "object-src 'none'",

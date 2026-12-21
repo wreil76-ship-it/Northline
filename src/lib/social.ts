@@ -3,6 +3,7 @@ import type { SessionUser } from "./auth";
 import { extractHashtags, extractMentions } from "./text";
 import { detectPii } from "./pii";
 import { MAX_POSTS } from "./limits";
+import { isGiphyId } from "./giphy-id";
 import { avatarUrl } from "./avatar-url";
 import type { Reaction, ReactionCounts } from "./reactions";
 
@@ -18,6 +19,7 @@ export type FeedPost = {
   replyToId: string | null;
   quoteOfId: string | null;
   mediaId: string | null;
+  giphyId: string | null;
   metadataStripped: boolean;
   author: {
     id: string;
@@ -49,6 +51,7 @@ export type FeedPost = {
     removed: boolean;
     unavailable: boolean;
     mediaId: string | null;
+    giphyId: string | null;
   };
 };
 
@@ -64,6 +67,7 @@ type PostRow = {
   reply_to_id: string | null;
   quote_of_id: string | null;
   media_id: string | null;
+  giphy_id: string | null;
   metadata_stripped: boolean | null;
   author_id: string;
   handle: string;
@@ -90,12 +94,13 @@ type PostRow = {
   quote_visibility: string | null;
   quote_suspended: boolean | null;
   quote_media_id: string | null;
+  quote_giphy_id: string | null;
   author_suspended?: boolean;
 };
 
 const POST_SELECT = `
   p.id, p.body, p.created_at, p.reply_control, p.province, p.hidden, p.removed, p.pii_flags,
-  p.reply_to_id, p.quote_of_id, p.media_id, m.metadata_stripped,
+  p.reply_to_id, p.quote_of_id, p.media_id, p.giphy_id, m.metadata_stripped,
   u.id as author_id, u.handle, u.display_name, u.avatar_color, u.avatar_id, u.province as author_province, u.role,
   reaction_summary.total::text as like_count,
   reaction_summary.counts as reaction_counts,
@@ -106,7 +111,7 @@ const POST_SELECT = `
   exists(select 1 from bookmarks bm where bm.post_id = p.id and bm.user_id = $1) as bookmarked,
   qp.body as quote_body, qu.handle as quote_handle, qu.display_name as quote_name,
   qu.avatar_color as quote_avatar_color, qu.avatar_id as quote_avatar_id,
-  qp.hidden as quote_hidden, qp.removed as quote_removed, qp.media_id as quote_media_id,
+  qp.hidden as quote_hidden, qp.removed as quote_removed, qp.media_id as quote_media_id, qp.giphy_id as quote_giphy_id,
   qp.author_id as quote_author_id, qu.visibility as quote_visibility, qu.suspended as quote_suspended
 `;
 
@@ -137,6 +142,7 @@ export function mapPost(row: PostRow, boostedBy: string | null = null): FeedPost
     replyToId: row.reply_to_id,
     quoteOfId: row.quote_of_id,
     mediaId: row.removed ? null : row.media_id,
+    giphyId: row.removed || row.hidden ? null : row.giphy_id,
     metadataStripped: Boolean(row.metadata_stripped),
     author: {
       id: row.author_id,
@@ -169,6 +175,7 @@ export function mapPost(row: PostRow, boostedBy: string | null = null): FeedPost
           removed: Boolean(row.quote_removed),
           unavailable: false,
           mediaId: row.quote_removed ? null : row.quote_media_id,
+          giphyId: row.quote_removed || row.quote_hidden ? null : row.quote_giphy_id,
         }
       : null,
   };
@@ -184,6 +191,7 @@ const UNAVAILABLE_QUOTE = {
   removed: false,
   unavailable: true,
   mediaId: null,
+  giphyId: null,
 };
 
 async function canViewQuote(viewer: SessionUser, row: PostRow): Promise<boolean> {
@@ -394,10 +402,17 @@ export async function createPost(opts: {
   quoteOfId?: string | null;
   replyControl: "everyone" | "following" | "mentioned";
   mediaId?: string | null;
+  giphyId?: unknown;
   confirmPii?: boolean;
 }): Promise<{ post?: FeedPost; error?: string; piiFlags?: string[]; status: number }> {
   const body = opts.body;
-  if (!body && !opts.mediaId && !opts.quoteOfId) {
+  if (opts.giphyId != null && (!isGiphyId(opts.giphyId) || opts.mediaId)) {
+    return { error: "Choose one valid GIF or upload one image.", status: 400 };
+  }
+  if (opts.giphyId && !process.env.GIPHY_WEB_KEY?.trim()) {
+    return { error: "GIF search is unavailable right now.", status: 503 };
+  }
+  if (!body && !opts.mediaId && !opts.giphyId && !opts.quoteOfId) {
     return { error: "Write something before posting.", status: 400 };
   }
   if (body.length > 2000) return { error: "Posts can be up to 2,000 characters.", status: 400 };
@@ -463,8 +478,8 @@ export async function createPost(opts: {
   }
 
   const inserted = await sqlOne<{ id: string }>(
-    `insert into posts (author_id, body, reply_to_id, quote_of_id, reply_control, province, media_id, pii_flags)
-     values ($1, $2, $3, $4, $5, $6, $7, $8)
+    `insert into posts (author_id, body, reply_to_id, quote_of_id, reply_control, province, media_id, pii_flags, giphy_id)
+     values ($1, $2, $3, $4, $5, $6, $7, $8, $9)
      returning id`,
     [
       opts.author.id,
@@ -475,6 +490,7 @@ export async function createPost(opts: {
       opts.author.province,
       opts.mediaId ?? null,
       piiFlags,
+      opts.giphyId ?? null,
     ],
   );
   if (!inserted) return { error: "Could not save the post.", status: 500 };
