@@ -23,6 +23,7 @@ export type FeedPost = {
   replyToId: string | null;
   quoteOfId: string | null;
   mediaId: string | null;
+  mediaKind: "video" | "image" | null;
   giphyId: string | null;
   metadataStripped: boolean;
   author: {
@@ -56,6 +57,7 @@ export type FeedPost = {
     removed: boolean;
     unavailable: boolean;
     mediaId: string | null;
+    mediaKind: "video" | "image" | null;
     giphyId: string | null;
   };
 };
@@ -76,6 +78,7 @@ type PostRow = {
   reply_to_id: string | null;
   quote_of_id: string | null;
   media_id: string | null;
+  media_mime: string | null;
   giphy_id: string | null;
   metadata_stripped: boolean | null;
   author_id: string;
@@ -103,6 +106,7 @@ type PostRow = {
   quote_visibility: string | null;
   quote_suspended: boolean | null;
   quote_media_id: string | null;
+  quote_media_mime: string | null;
   quote_giphy_id: string | null;
   author_suspended?: boolean;
   author_follow_status: "accepted" | "pending" | null;
@@ -112,7 +116,7 @@ const POST_SELECT = `
   p.id, p.body, p.created_at, p.reply_control, p.province, p.hidden, p.removed, p.pii_flags,
   context_note.id as context_note_id, context_note.body as context_note_body, context_note.source_url as context_note_source,
   (p.author_id <> $1 and ${NOTE_ELIGIBLE}) as can_suggest_note,
-  p.reply_to_id, p.quote_of_id, p.media_id, p.giphy_id, m.metadata_stripped,
+  p.reply_to_id, p.quote_of_id, p.media_id, m.mime as media_mime, p.giphy_id, m.metadata_stripped,
   u.id as author_id, u.handle, u.display_name, u.avatar_color, u.avatar_id, u.province as author_province, u.role,
   (select f.status from follows f where f.follower_id = $1 and f.followee_id = p.author_id) as author_follow_status,
   reaction_summary.total::text as like_count,
@@ -124,7 +128,7 @@ const POST_SELECT = `
   exists(select 1 from bookmarks bm where bm.post_id = p.id and bm.user_id = $1) as bookmarked,
   qp.body as quote_body, qu.handle as quote_handle, qu.display_name as quote_name,
   qu.avatar_color as quote_avatar_color, qu.avatar_id as quote_avatar_id,
-  qp.hidden as quote_hidden, qp.removed as quote_removed, qp.media_id as quote_media_id, qp.giphy_id as quote_giphy_id,
+  qp.hidden as quote_hidden, qp.removed as quote_removed, qp.media_id as quote_media_id, qm.mime as quote_media_mime, qp.giphy_id as quote_giphy_id,
   qp.author_id as quote_author_id, qu.visibility as quote_visibility, qu.suspended as quote_suspended
 `;
 
@@ -149,6 +153,7 @@ const POST_JOINS = `
   left join media m on m.id = p.media_id
   left join posts qp on qp.id = p.quote_of_id
   left join users qu on qu.id = qp.author_id
+  left join media qm on qm.id = qp.media_id
 `;
 
 export function mapPost(row: PostRow, boostedBy: string | null = null): FeedPost {
@@ -169,6 +174,7 @@ export function mapPost(row: PostRow, boostedBy: string | null = null): FeedPost
     replyToId: row.reply_to_id,
     quoteOfId: row.quote_of_id,
     mediaId: row.removed ? null : row.media_id,
+    mediaKind: row.removed || !row.media_id ? null : row.media_mime === "video/mp4" ? "video" : "image",
     giphyId: row.removed || row.hidden ? null : row.giphy_id,
     metadataStripped: Boolean(row.metadata_stripped),
     author: {
@@ -203,6 +209,7 @@ export function mapPost(row: PostRow, boostedBy: string | null = null): FeedPost
           removed: Boolean(row.quote_removed),
           unavailable: false,
           mediaId: row.quote_removed ? null : row.quote_media_id,
+          mediaKind: row.quote_removed || !row.quote_media_id ? null : row.quote_media_mime === "video/mp4" ? "video" : "image",
           giphyId: row.quote_removed || row.quote_hidden ? null : row.quote_giphy_id,
         }
       : null,
@@ -219,6 +226,7 @@ const UNAVAILABLE_QUOTE = {
   removed: false,
   unavailable: true,
   mediaId: null,
+  mediaKind: null,
   giphyId: null,
 };
 
@@ -440,7 +448,7 @@ export async function createPost(opts: {
 }): Promise<{ post?: FeedPost; error?: string; piiFlags?: string[]; status: number }> {
   const body = opts.body;
   if (opts.giphyId != null && (!isGiphyId(opts.giphyId) || opts.mediaId)) {
-    return { error: "Choose one valid GIF or upload one image.", status: 400 };
+    return { error: "Choose one GIF or upload one photo or video.", status: 400 };
   }
   if (opts.giphyId && !process.env.GIPHY_WEB_KEY?.trim()) {
     return { error: "GIF search is unavailable right now.", status: 503 };
@@ -461,9 +469,9 @@ export async function createPost(opts: {
 
   if (opts.mediaId) {
     const media = await sqlOne<{ owner_id: string }>("select owner_id from media where id = $1", [opts.mediaId]);
-    if (!media || media.owner_id !== opts.author.id) return { error: "Image not found.", status: 400 };
+    if (!media || media.owner_id !== opts.author.id) return { error: "Attachment not found.", status: 400 };
     const avatarUse = await sqlOne("select 1 from users where avatar_id = $1", [opts.mediaId]);
-    if (avatarUse) return { error: "Image not found.", status: 400 };
+    if (avatarUse) return { error: "Attachment not found.", status: 400 };
   }
 
   if (opts.replyToId) {

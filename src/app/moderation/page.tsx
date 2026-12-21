@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useMe } from "@/components/AppFrame";
 import { api } from "@/lib/client";
+import { PostAttachment } from "@/components/PostCard";
 
 type QueueItem = {
   id: string;
@@ -14,6 +15,9 @@ type QueueItem = {
   target_handle: string | null;
   post_body: string | null;
   post_id: string | null;
+  post_removed: boolean | null;
+  media_id: string | null;
+  media_mime: string | null;
   message_evidence: string | null;
   post_hidden: boolean | null;
   pii_flags: string[] | null;
@@ -72,7 +76,8 @@ export default function ModerationPage() {
             <span className="badge">{report.status}</span>
           </div>
           <p className="small muted">Reported by @{report.reporter_handle} · target @{report.target_handle}</p>
-          <p>{report.message_evidence ? "Reported direct message" : report.post_body || "Profile report"}</p>
+          <p>{report.message_evidence ? "Reported direct message" : report.post_body || (report.post_id ? "Reported post" : "Profile report")}</p>
+          {report.media_id && !report.post_removed ? <div className="media"><PostAttachment id={report.media_id} kind={report.media_mime === "video/mp4" ? "video" : "image"} /></div> : null}
           {report.message_evidence ? <p className="dm-body">{report.message_evidence}</p> : null}
           {report.pii_flags && report.pii_flags.length > 0 ? <span className="badge warn">PII flags: {report.pii_flags.join(", ")}</span> : null}
           {report.details ? <p className="small">{report.details}</p> : null}

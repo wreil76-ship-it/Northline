@@ -9,14 +9,15 @@ import { api } from "@/lib/client";
 
 export default function ThreadPage() {
   const { me } = useMe();
-  const params = useParams<{ id: string }>();
+  const id = useParams<{ id: string }>()?.id;
   const [post, setPost] = useState<Post | null>(null);
   const [replies, setReplies] = useState<Post[]>([]);
   const [error, setError] = useState("");
 
   async function load() {
+    if (!id) return;
     try {
-      const data = await api<{ post: Post; replies: Post[] }>(`/api/posts/${params.id}`);
+      const data = await api<{ post: Post; replies: Post[] }>(`/api/posts/${encodeURIComponent(id)}`);
       setPost(data.post);
       setReplies(data.replies);
     } catch (err) {
@@ -26,7 +27,7 @@ export default function ThreadPage() {
 
   useEffect(() => {
     if (me) load();
-  }, [me, params.id]);
+  }, [me, id]);
 
   if (!me) return null;
   return (

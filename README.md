@@ -113,3 +113,18 @@ retain the default noindex metadata; the proxy also sends noindex on private
 routes. The robots allowlist and sitemap use `src/lib/public-pages.ts`. Do not
 add member, post, account, or message URLs to the sitemap. Sign-in, not
 robots.txt, is what protects member data.
+
+## Photo and video posts
+
+Use **Add a photo or video** in the web composer. Each post may include one
+uploaded attachment or a GIPHY GIF. JPEG, PNG, WebP and GIF image uploads
+are limited to 4 MB and re-encoded without file metadata.
+
+Video uploads accept MP4, MOV and WebM clips up to 30 seconds, 20 MB and 1080p
+portrait or landscape. The Docker image installs FFmpeg from Debian; local
+development needs `ffmpeg` and `ffprobe` available in `/usr/bin` or `/bin`.
+Videos are re-encoded as H.264/AAC MP4 without original file metadata. A clip
+plays only when a viewer chooses to play it, and byte ranges are authorized the
+same way as a full playback request. The one-machine install processes one clip
+at a time and shares the existing media storage cap. Larger uploads or high
+traffic will need a separate conversion worker and storage plan.

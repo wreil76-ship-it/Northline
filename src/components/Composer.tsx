@@ -1,11 +1,12 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api } from "@/lib/client";
 import { GiphyMedia } from "./GiphyMedia";
 import type { GiphyGif } from "@/lib/giphy-client";
 import { GifPicker } from "./GifPicker";
 import type { Post } from "./PostCard";
+import { MAX_VIDEO_BYTES, VIDEO_ACCEPT } from "@/lib/video-limits";
 
 export function Composer({
   replyToId,
@@ -22,6 +23,10 @@ export function Composer({
   const [replyControl, setReplyControl] = useState(defaultReplyControl || "everyone");
   const [mediaId, setMediaId] = useState<string | null>(null);
   const [preview, setPreview] = useState<string | null>(null);
+  const [selected, setSelected] = useState<{ file: File; video: boolean } | null>(null);
+  const [uploading, setUploading] = useState(false);
+  const locked = useRef(false);
+  useEffect(() => () => { if (preview) URL.revokeObjectURL(preview); }, [preview]);
   const [gif, setGif] = useState<GiphyGif | null>(null);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [error, setError] = useState("");
@@ -29,20 +34,34 @@ export function Composer({
   const [busy, setBusy] = useState(false);
 
   function clearMedia() {
-    if (preview?.startsWith("blob:")) URL.revokeObjectURL(preview);
+    setSelected(null);
     setMediaId(null);
     setPreview(null);
     setGif(null);
   }
 
-  async function upload(file: File) {
+  function choose(file: File) {
+    const video = file.type.startsWith("video/") || /\.(mp4|mov|webm)$/i.test(file.name);
+    const limit = video ? MAX_VIDEO_BYTES : 4 * 1024 * 1024;
+    if (file.size > limit) {
+      setError(video ? "Videos must be 20 MB or smaller." : "Photos must be 4 MB or smaller.");
+      return;
+    }
+    clearMedia();
+    setError("");
+    setSelected({ file, video });
+    setPreview(URL.createObjectURL(file));
+  }
+
+  async function upload(file: File, video: boolean) {
+    if (video) {
+      return api<{ id: string }>("/api/videos", {
+        method: "POST", headers: { "content-type": "application/octet-stream" }, body: file,
+      });
+    }
     const form = new FormData();
     form.set("file", file);
-    const result = await api<{ id: string }>("/api/media", { method: "POST", body: form });
-    if (preview?.startsWith("blob:")) URL.revokeObjectURL(preview);
-    setMediaId(result.id);
-    setPreview(URL.createObjectURL(file));
-    setGif(null);
+    return api<{ id: string }>("/api/media", { method: "POST", body: form });
   }
 
   function attachGif(selection: GiphyGif) {
@@ -53,9 +72,18 @@ export function Composer({
   }
 
   async function submit(confirmPii = false) {
+    if (locked.current) return;
+    locked.current = true;
     setBusy(true);
     setError("");
     try {
+      let attachment = mediaId;
+      if (selected && !attachment) {
+        setUploading(true);
+        attachment = (await upload(selected.file, selected.video)).id;
+        setMediaId(attachment);
+        setUploading(false);
+      }
       const result = await api<{ post: Post }>("/api/posts", {
         method: "POST",
         body: JSON.stringify({
@@ -63,7 +91,7 @@ export function Composer({
           replyToId,
           quoteOfId: quote?.id,
           replyControl,
-          mediaId,
+          mediaId: attachment,
           giphyId: gif?.id ?? null,
           confirmPii,
         }),
@@ -77,6 +105,8 @@ export function Composer({
       if (failure.piiFlags?.length) setPii(failure.piiFlags);
       setError(failure.message);
     } finally {
+      locked.current = false;
+      setUploading(false);
       setBusy(false);
     }
   }
@@ -85,6 +115,7 @@ export function Composer({
     <div className="composer">
       {quote ? <div className="quote small">Quoting @{quote.author.handle}: {quote.body.slice(0, 140)}</div> : null}
       <textarea
+        disabled={busy}
         value={body}
         maxLength={2000}
         onChange={(e) => setBody(e.target.value)}
@@ -92,10 +123,12 @@ export function Composer({
       />
       {preview || gif ? (
         <div className="media">
-          {gif ? <GiphyMedia key={String(gif.id)} id={String(gif.id)} selected={gif} /> : <img src={preview ?? undefined} alt="Upload preview" />}
+          {gif ? <GiphyMedia key={String(gif.id)} id={String(gif.id)} selected={gif} /> : selected?.video
+            ? <video className="post-video" src={preview ?? undefined} controls playsInline preload="metadata" aria-label="Video preview" />
+            : <img src={preview ?? undefined} alt="Photo preview" />}
           <div className="spread" style={{ padding: "6px 10px" }}>
-            <div className="small muted">{gif ? "GIF attachment" : "Metadata stripped on upload"}</div>
-            <button className="ghost" type="button" onClick={clearMedia}>
+            <div className="small muted">{gif ? "GIF attachment" : selected?.video ? "Video • File metadata is removed on upload" : "Photo • File metadata is removed on upload"}</div>
+            <button className="ghost" type="button" disabled={busy} onClick={clearMedia}>
               Remove
             </button>
           </div>
@@ -106,30 +139,31 @@ export function Composer({
           This may include personal information ({pii.join(", ")}). Publishing it can put someone at risk.
         </p>
       ) : null}
-      {error ? <p className="small error">{error}</p> : null}
+      {error ? <p className="small error" role="alert">{error}</p> : null}
+      {uploading ? <p className="small muted" role="status">{selected?.video ? "Uploading and processing video… Keep this page open." : "Uploading photo…"}</p> : null}
+      <label className="composer-file small">
+        Add a photo or video
+        <input type="file" disabled={busy} accept={`image/jpeg,image/png,image/webp,image/gif,${VIDEO_ACCEPT}`}
+          aria-describedby={replyToId ? "reply-media-hint" : "post-media-hint"}
+          onChange={(event) => {
+            const file = event.currentTarget.files?.[0];
+            event.currentTarget.value = "";
+            if (file) choose(file);
+          }} />
+      </label>
+      <p className="small muted" id={replyToId ? "reply-media-hint" : "post-media-hint"}>One attachment. Photos up to 4 MB. Videos up to 30 seconds, 20 MB and 1080p.</p>
       <div className="spread" style={{ marginTop: 10 }}>
         <div className="row">
-          <label className="ghost" style={{ padding: "7px 12px", borderRadius: 999, border: "1px solid var(--line)" }}>
-            Image
-            <input
-              type="file"
-              accept="image/jpeg,image/png,image/webp,image/gif"
-              hidden
-              onChange={(e) => {
-                const file = e.target.files?.[0];
-                if (file) upload(file).catch((err: Error) => setError(err.message));
-              }}
-            />
-          </label>
           <button
             className="ghost"
             type="button"
             style={{ padding: "7px 12px", borderRadius: 999, border: "1px solid var(--line)" }}
+            disabled={busy}
             onClick={() => setPickerOpen(true)}
           >
             GIF
           </button>
-          <select className="field" style={{ width: "auto" }} value={replyControl} onChange={(e) => setReplyControl(e.target.value)}>
+          <select disabled={busy} className="field" style={{ width: "auto" }} value={replyControl} onChange={(e) => setReplyControl(e.target.value)}>
             <option value="everyone">Replies: Everyone</option>
             <option value="following">Replies: People I follow</option>
             <option value="mentioned">Replies: Mentioned only</option>
@@ -142,7 +176,7 @@ export function Composer({
           </button>
         ) : (
           <button className="primary" disabled={busy} onClick={() => submit(false)}>
-            {replyToId ? "Reply" : "Full Send"}
+            {busy ? "Posting…" : replyToId ? "Reply" : "Full Send"}
           </button>
         )}
       </div>
