@@ -14,7 +14,7 @@ export async function POST(request: Request) {
   const session = await requireGiphyUser(request, { mutate: true, bucket: "attach", userLimit: 10, ipLimit: 20 });
   if (isResponse(session)) return session;
   if (!giphyConfigured()) {
-    return error("GIF search will turn on once GIPHY_API_KEY is set on the server.", 503);
+    return error("GIF search is not available right now.", 503);
   }
   const body = await readJson(request);
   const id = sanitizeGifId(body?.id);

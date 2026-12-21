@@ -4,6 +4,7 @@ import { extractHashtags, extractMentions } from "./text";
 import { detectPii } from "./pii";
 import { MAX_POSTS } from "./limits";
 import { avatarUrl } from "./avatar-url";
+import type { Reaction, ReactionCounts } from "./reactions";
 
 export type FeedPost = {
   id: string;
@@ -29,6 +30,8 @@ export type FeedPost = {
     role: string;
   };
   likeCount: number;
+  reaction: Reaction | null;
+  reactionCounts: ReactionCounts;
   boostCount: number;
   replyCount: number;
   liked: boolean;
@@ -70,9 +73,10 @@ type PostRow = {
   author_province: string | null;
   role: string;
   like_count: string;
+  reaction: Reaction | null;
+  reaction_counts: ReactionCounts;
   boost_count: string;
   reply_count: string;
-  liked: boolean;
   boosted: boolean;
   bookmarked: boolean;
   quote_body: string | null;
@@ -93,10 +97,11 @@ const POST_SELECT = `
   p.id, p.body, p.created_at, p.reply_control, p.province, p.hidden, p.removed, p.pii_flags,
   p.reply_to_id, p.quote_of_id, p.media_id, m.metadata_stripped,
   u.id as author_id, u.handle, u.display_name, u.avatar_color, u.avatar_id, u.province as author_province, u.role,
-  (select count(*) from likes l where l.post_id = p.id)::text as like_count,
+  reaction_summary.total::text as like_count,
+  reaction_summary.counts as reaction_counts,
+  (select l.reaction from likes l where l.post_id = p.id and l.user_id = $1) as reaction,
   (select count(*) from boosts b where b.post_id = p.id)::text as boost_count,
   (select count(*) from posts r where r.reply_to_id = p.id and r.removed = false)::text as reply_count,
-  exists(select 1 from likes l where l.post_id = p.id and l.user_id = $1) as liked,
   exists(select 1 from boosts b where b.post_id = p.id and b.user_id = $1) as boosted,
   exists(select 1 from bookmarks bm where bm.post_id = p.id and bm.user_id = $1) as bookmarked,
   qp.body as quote_body, qu.handle as quote_handle, qu.display_name as quote_name,
@@ -108,6 +113,12 @@ const POST_SELECT = `
 const POST_JOINS = `
   from posts p
   join users u on u.id = p.author_id
+  left join lateral (
+    select coalesce(sum(c.total), 0) as total,
+           coalesce(jsonb_object_agg(c.reaction, c.total), '{}'::jsonb) as counts
+    from (select l.reaction, count(*) as total
+          from likes l where l.post_id = p.id group by l.reaction) c
+  ) reaction_summary on true
   left join media m on m.id = p.media_id
   left join posts qp on qp.id = p.quote_of_id
   left join users qu on qu.id = qp.author_id
@@ -138,9 +149,11 @@ export function mapPost(row: PostRow, boostedBy: string | null = null): FeedPost
       role: row.role,
     },
     likeCount: Number(row.like_count),
+    reaction: row.reaction,
+    reactionCounts: row.reaction_counts,
     boostCount: Number(row.boost_count),
     replyCount: Number(row.reply_count),
-    liked: row.liked,
+    liked: row.reaction !== null,
     boosted: row.boosted,
     bookmarked: row.bookmarked,
     boostedBy,
@@ -493,6 +506,19 @@ async function canReply(
   if (parent.reply_control === "following") return isFollowing(parent.author_id, author.id);
   const mentions = extractMentions(parent.body);
   return mentions.includes(author.handle);
+}
+
+export async function setPostReaction(userId: string, postId: string, reaction: Reaction | null): Promise<void> {
+  if (reaction === null) {
+    await sql("delete from likes where user_id = $1 and post_id = $2", [userId, postId]);
+    return;
+  }
+  await sql(
+    `insert into likes (user_id, post_id, reaction) values ($1, $2, $3)
+     on conflict (user_id, post_id) do update set reaction = excluded.reaction
+     where likes.reaction is distinct from excluded.reaction`,
+    [userId, postId, reaction],
+  );
 }
 
 export async function toggleRelation(

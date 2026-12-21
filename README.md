@@ -29,9 +29,9 @@ Open [http://127.0.0.1:3000](http://127.0.0.1:3000) and create an account.
 
 Local data lives in `.pglite/`. Set `DATA_DIR` to keep the embedded database and uploaded images under one persistent directory. When `DATABASE_URL` is set, the app uses Postgres instead.
 
-Set `GIPHY_API_KEY` on the server to enable GIF search. The key stays on the server. If it is missing, the GIF picker explains that search is off and image uploads still work. On Fly.io, set it with `fly secrets set GIPHY_API_KEY=...`.
+GIF search is disabled on live deployments. The existing GIPHY proxy and copy-on-attach design is restricted to local mock testing because [GIPHY’s published integration guidance](https://developers.giphy.com/docs/api/best-practices/) does not allow proxying or storing copies. Normal image and GIF uploads still work.
 
-Admin access is controlled with `ADMIN_HANDLES`, a comma-separated list of handles. Matching is case-insensitive and a leading `@` is optional. If `ADMIN_HANDLES` is unset or empty, the earliest created account is the admin. Accounts with the existing moderator role can also open the admin dashboard in that fallback mode.
+Admin access is controlled with `ADMIN_HANDLES`, a comma-separated list of handles. Matching is case-insensitive and a leading `@` is optional. In production, the dashboard is disabled until `ADMIN_HANDLES` explicitly names the owner. The first-account and moderator fallbacks remain available for local development only.
 
 ## Production
 
@@ -75,4 +75,4 @@ fly deploy
 
 ## Privacy notes
 
-Giv'er stores accounts, posts, and safety data in its own database. Session cookies are HTTP-only. Recovery codes are stored as salted hashes. Password reset works with those codes and does not need an email service. If `RESEND_API_KEY` and a sender address such as `EMAIL_FROM` are added later, email reset links can use the reserved reset-token table. Uploaded images and profile pictures are re-encoded as WebP so EXIF metadata is removed. GIF search is proxied through Giv'er, and attached GIFs are saved in Giv'er media storage so browsers only load images from this site. Search engines are asked not to index the site.
+Giv'er stores accounts, posts, and safety data in its own database. Session cookies are HTTP-only. Recovery codes are stored as salted hashes. Password reset works with those codes and does not need an email service. If `RESEND_API_KEY` and a sender address such as `EMAIL_FROM` are added later, email reset links can use the reserved reset-token table. Uploaded images and profile pictures are re-encoded as WebP so EXIF metadata is removed. Live GIF search is off pending a GIPHY-compliant integration that fits Giv’er’s privacy design. Search engines are asked not to index the site.

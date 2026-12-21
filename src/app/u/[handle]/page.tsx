@@ -1,12 +1,20 @@
 "use client";
 
+import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useEffect, useState } from "react";
-import { PostCard, type Post } from "@/components/PostCard";
 import { Avatar } from "@/components/Avatar";
+import { PostCard, type Post } from "@/components/PostCard";
 import { useMe } from "@/components/AppFrame";
 import { api } from "@/lib/client";
 import { locationLabel } from "@/lib/location";
+
+const SECTIONS = [
+  { id: "posts", label: "Posts", empty: "No posts yet." },
+  { id: "replies", label: "Replies", empty: "No visible replies yet." },
+  { id: "media", label: "Media", empty: "No visible posts with media yet." },
+] as const;
+type Section = (typeof SECTIONS)[number]["id"];
 
 type Profile = {
   handle: string;
@@ -15,109 +23,184 @@ type Profile = {
   province: string | null;
   avatarColor: string;
   avatarUrl: string | null;
+  createdAt: string;
+  visibility: string;
   followers: number | null;
   following: number | null;
-  postCount: number;
+  postCount: number | null;
   followStatus: string | null;
   muted: boolean;
   blocked: boolean;
   isSelf: boolean;
   canView: boolean;
-  role: string;
 };
 
 export default function ProfilePage() {
   const { me } = useMe();
-  const params = useParams<{ handle: string }>();
+  const { handle } = useParams<{ handle: string }>();
+  if (!me) return null;
+  return <ProfileView key={`${me.handle}:${handle}`} handle={handle} />;
+}
+
+function ProfileView({ handle }: { handle: string }) {
   const [profile, setProfile] = useState<Profile | null>(null);
-  const [posts, setPosts] = useState<Post[]>([]);
-  const [error, setError] = useState("");
+  const [results, setResults] = useState<{ tab: Section; posts: Post[] } | null>(null);
+  const [tab, setTab] = useState<Section>("posts");
+  const [reload, setReload] = useState(0);
+  const [loadError, setLoadError] = useState("");
+  const [actionError, setActionError] = useState("");
+  const [busy, setBusy] = useState(false);
   const [reportOpen, setReportOpen] = useState(false);
   const [category, setCategory] = useState("impersonation");
+  const path = `/api/users/${encodeURIComponent(handle)}`;
 
-  async function load() {
+  useEffect(() => {
+    const controller = new AbortController();
+    api<{ profile: Profile; posts: Post[] }>(`${path}?tab=${tab}`, { signal: controller.signal })
+      .then((data) => {
+        if (controller.signal.aborted) return;
+        setProfile(data.profile);
+        setResults({ tab, posts: data.posts });
+        setLoadError("");
+      })
+      .catch((err: Error) => {
+        if (controller.signal.aborted) return;
+        setProfile(null);
+        setResults(null);
+        setLoadError(err.message);
+      });
+    return () => controller.abort();
+  }, [path, tab, reload]);
+
+  async function runAction(action: () => Promise<unknown>, refresh = false) {
+    setBusy(true);
+    setActionError("");
     try {
-      const data = await api<{ profile: Profile; posts: Post[] }>(`/api/users/${params.handle}`);
-      setProfile(data.profile);
-      setPosts(data.posts);
+      await action();
+      if (refresh) {
+        setResults(null);
+        setReload((value) => value + 1);
+      }
     } catch (err) {
-      setError((err as Error).message);
+      setActionError((err as Error).message);
+    } finally {
+      setBusy(false);
     }
   }
 
-  useEffect(() => {
-    if (me) load();
-  }, [me, params.handle]);
-
-  async function relate(action: string) {
-    await api(`/api/users/${params.handle}/relate`, { method: "POST", body: JSON.stringify({ action }) });
-    await load();
+  function relate(action: string) {
+    return runAction(() => api(`${path}/relate`, { method: "POST", body: JSON.stringify({ action }) }), true);
   }
 
-  if (!me) return null;
+  const joinDate = profile ? new Date(profile.createdAt) : null;
+  const joined = joinDate && Number.isFinite(joinDate.getTime())
+    ? new Intl.DateTimeFormat("en-CA", { month: "long", year: "numeric", timeZone: "UTC" }).format(joinDate)
+    : null;
+  const location = profile ? locationLabel(profile.province) : "";
+  const current = results?.tab === tab ? results : null;
+
   return (
     <>
-      <div className="topbar"><h1>Profile</h1></div>
-      {error ? <p className="panel error">{error}</p> : null}
-      {profile ? (
-        <div className="panel">
-          <div className="row">
-            <Avatar
-              name={profile.displayName}
-              color={profile.avatarColor}
-              src={profile.avatarUrl}
-              size={72}
-              className="avatar-lg"
-            />
-            <div>
-              <h2 style={{ margin: 0 }}>{profile.displayName}</h2>
-              <div className="muted">
-                @{profile.handle}
-                {locationLabel(profile.province) ? ` · ${locationLabel(profile.province)}` : ""}
-              </div>
-            </div>
+      <div className="topbar">
+        <div className="profile-topbar">
+          <Link href="/" className="ghost profile-back" aria-label="Back to home feed">←</Link>
+          <div>
+            <h1>{profile?.displayName ?? "Profile"}</h1>
+            {profile?.postCount != null ? (
+              <div className="small muted">{profile.postCount} {profile.postCount === 1 ? "post" : "posts"}</div>
+            ) : null}
           </div>
-          <p>{profile.bio}</p>
-          <p className="small muted">
-            {profile.postCount} posts
-            {profile.followers === null ? " · Follow lists hidden" : ` · ${profile.followers} followers · ${profile.following} following`}
-          </p>
-          {!profile.isSelf ? (
-            <div className="row">
-              <button className="primary" onClick={() => relate(profile.followStatus ? "unfollow" : "follow")}>
-                {profile.followStatus === "pending" ? "Requested" : profile.followStatus ? "Following" : "Follow"}
-              </button>
-              <button className="ghost" onClick={() => relate(profile.muted ? "unmute" : "mute")}>{profile.muted ? "Unmute" : "Mute"}</button>
-              <button className="danger" onClick={() => relate(profile.blocked ? "unblock" : "block")}>{profile.blocked ? "Unblock" : "Hard block"}</button>
-              <button className="ghost" onClick={() => setReportOpen((v) => !v)}>Report</button>
+        </div>
+      </div>
+      {loadError ? <p className="panel error" role="alert">{loadError} <button className="ghost" onClick={() => {
+        setLoadError("");
+        setReload((value) => value + 1);
+      }}>Try again</button></p> : null}
+      {!profile && !loadError ? <div className="empty" role="status">Loading profile…</div> : null}
+      {profile ? (
+        <section className="profile-header" aria-label={`About @${profile.handle}`}>
+          <div className="profile-cover" aria-hidden="true" />
+          <div className="profile-body">
+            <div className="profile-actions">
+              <Avatar name={profile.displayName} color={profile.avatarColor} src={profile.avatarUrl} size={84} className="profile-avatar" />
+              {profile.isSelf ? (
+                <Link className="ghost profile-edit" href="/settings">Edit profile</Link>
+              ) : (
+                <div className="row profile-controls">
+                  <button className={profile.followStatus ? "ghost" : "primary"} disabled={busy || profile.blocked} onClick={() => relate(profile.followStatus ? "unfollow" : "follow")}>
+                    {profile.followStatus === "pending" ? "Requested" : profile.followStatus ? "Following" : "Follow"}
+                  </button>
+                  <button className="ghost" disabled={busy} onClick={() => relate(profile.muted ? "unmute" : "mute")}>{profile.muted ? "Unmute" : "Mute"}</button>
+                  <button className="danger" disabled={busy} onClick={() => relate(profile.blocked ? "unblock" : "block")}>{profile.blocked ? "Unblock" : "Hard block"}</button>
+                  <button className="ghost" disabled={busy} aria-expanded={reportOpen} aria-controls="profile-report" onClick={() => setReportOpen((value) => !value)}>Report</button>
+                </div>
+              )}
             </div>
-          ) : null}
-          {reportOpen ? (
-            <div className="stack" style={{ marginTop: 12 }}>
-              <select className="field" value={category} onChange={(e) => setCategory(e.target.value)}>
-                <option value="doxxing">Doxxing / Personal Info Exposure</option>
-                <option value="harassment">Targeted Harassment / Pile-on</option>
-                <option value="threats">Threats / Violence</option>
-                <option value="impersonation">Impersonation</option>
-                <option value="spam">Spam / Bot</option>
-              </select>
-              <button
-                className="primary"
-                onClick={async () => {
+            <h2 className="profile-name">{profile.displayName}</h2>
+            <div className="row muted">
+              <span>@{profile.handle}</span>
+              {profile.visibility !== "public" ? <span className="badge">Approved followers only</span> : null}
+            </div>
+            {profile.bio ? <p className="profile-bio">{profile.bio}</p> : null}
+            {location || joined ? (
+              <div className="row small muted profile-meta">
+                {location ? <span>{location}</span> : null}
+                {joined && joinDate ? <time dateTime={joinDate.toISOString()}>Joined {joined}</time> : null}
+              </div>
+            ) : null}
+            <div className="row small muted profile-meta">
+              {profile.followers === null ? <span>Follow lists hidden</span> : (
+                <>
+                  <span><strong>{profile.following}</strong> following</span>
+                  <span><strong>{profile.followers}</strong> {profile.followers === 1 ? "follower" : "followers"}</span>
+                </>
+              )}
+            </div>
+            {actionError ? <p className="error" role="alert">{actionError}</p> : null}
+            {reportOpen ? (
+              <div className="stack profile-meta" id="profile-report">
+                <label htmlFor="profile-report-reason">Reason for reporting</label>
+                <select className="field" id="profile-report-reason" value={category} onChange={(event) => setCategory(event.target.value)}>
+                  <option value="doxxing">Doxxing / Personal Info Exposure</option>
+                  <option value="harassment">Targeted Harassment / Pile-on</option>
+                  <option value="threats">Threats / Violence</option>
+                  <option value="impersonation">Impersonation</option>
+                  <option value="spam">Spam / Bot</option>
+                </select>
+                <button className="primary" disabled={busy} onClick={() => runAction(async () => {
                   await api("/api/reports", { method: "POST", body: JSON.stringify({ targetType: "profile", handle: profile.handle, category }) });
                   setReportOpen(false);
-                }}
-              >
-                Submit profile report
-              </button>
-            </div>
-          ) : null}
-        </div>
+                })}>
+                  Submit profile report
+                </button>
+              </div>
+            ) : null}
+          </div>
+        </section>
       ) : null}
       {profile && !profile.canView ? <div className="empty">This account is visible to approved followers only.</div> : null}
-      {posts.map((post) => (
-        <PostCard key={post.id} post={post} onChange={(next) => setPosts((current) => current.map((item) => (item.id === next.id ? next : item)))} />
-      ))}
+      {profile?.canView ? (
+        <>
+          <div className="profile-tabs" role="group" aria-label="Profile activity">
+            {SECTIONS.map((section) => (
+              <button key={section.id} type="button" aria-pressed={tab === section.id} aria-controls="profile-activity" onClick={() => setTab(section.id)}>
+                {section.label}
+              </button>
+            ))}
+          </div>
+          <section id="profile-activity" aria-label={SECTIONS.find((section) => section.id === tab)?.label} aria-busy={!current}>
+            {!current ? <div className="empty" role="status">Loading activity…</div> : null}
+            {current?.posts.length === 0 ? <div className="empty">{SECTIONS.find((section) => section.id === tab)?.empty}</div> : null}
+            {current?.posts.map((post) => (
+              <PostCard key={post.id} post={post} onChange={(next) => setResults((value) =>
+                value?.tab === tab
+                  ? { ...value, posts: value.posts.map((item) => item.id === next.id ? next : item).filter((item) => !item.removed) }
+                  : value,
+              )} />
+            ))}
+          </section>
+        </>
+      ) : null}
     </>
   );
 }

@@ -4,6 +4,8 @@ import Link from "next/link";
 import { useState } from "react";
 import { api } from "@/lib/client";
 import { Avatar } from "./Avatar";
+import type { Reaction, ReactionCounts } from "@/lib/reactions";
+import { ReactionButton } from "./ReactionButton";
 import { RichText, timeAgo } from "./RichText";
 
 export type Post = {
@@ -25,6 +27,8 @@ export type Post = {
     province: string | null;
   };
   likeCount: number;
+  reaction: Reaction | null;
+  reactionCounts: ReactionCounts;
   boostCount: number;
   replyCount: number;
   liked: boolean;
@@ -66,10 +70,10 @@ export function PostCard({
   const [details, setDetails] = useState("");
   const [message, setMessage] = useState("");
 
-  async function react(action: "like" | "boost" | "bookmark") {
+  async function react(action: "reaction" | "boost" | "bookmark", reaction?: Reaction | null) {
     const result = await api<{ post: Post }>(`/api/posts/${post.id}/react`, {
       method: "POST",
-      body: JSON.stringify({ action }),
+      body: JSON.stringify({ action, reaction }),
     });
     onChange?.(result.post);
   }
@@ -143,9 +147,14 @@ export function PostCard({
           )
         ) : null}
         <div className="actions">
-          <button className={post.liked ? "on" : ""} onClick={() => react("like")}>
-            Like {post.likeCount}
-          </button>
+          {!post.removed ? (
+            <ReactionButton
+              current={post.reaction}
+              total={post.likeCount}
+              counts={post.reactionCounts}
+              onReact={(reaction) => react("reaction", reaction)}
+            />
+          ) : null}
           <button className={post.boosted ? "on" : ""} onClick={() => react("boost")}>
             Boost {post.boostCount}
           </button>

@@ -96,7 +96,7 @@ export function GifPicker({
         {!configured ? (
           <p className="privacy-note">
             {message ||
-              "GIF search will turn on once GIPHY_API_KEY is set on the server. You can still upload images and GIFs."}
+              "GIF search is not available right now. You can still upload images and GIFs."}
           </p>
         ) : null}
         {configured && !query.trim() ? <p className="small muted">Trending</p> : null}

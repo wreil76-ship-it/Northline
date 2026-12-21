@@ -50,14 +50,15 @@ export function giphyApiKey(): string {
 }
 
 export function giphyConfigured(): boolean {
-  return giphyApiKey() !== "";
+  // The current proxy and media storage are for local mock testing only.
+  return process.env.NODE_ENV !== "production" && mockApiOrigin() !== null && giphyApiKey() !== "";
 }
 
 export function unconfiguredPayload() {
   return {
     configured: false,
     gifs: [] as GiphyGif[],
-    message: "GIF search will turn on once GIPHY_API_KEY is set on the server. You can still upload images and GIFs.",
+    message: "GIF search is not available right now. You can still upload images and GIFs.",
   };
 }
 

@@ -1,13 +1,21 @@
 import { isResponse, requireUser } from "@/lib/guard";
 import { sql, sqlOne } from "@/lib/db";
 import { error, json } from "@/lib/http";
-import { blockedEitherWay, canViewAuthor, getPost } from "@/lib/social";
+import { blockedEitherWay, canViewAuthor, getPost, type FeedPost } from "@/lib/social";
 import { normalizeHandle } from "@/lib/text";
 import { avatarUrl } from "@/lib/avatar-url";
 
 export async function GET(request: Request, context: { params: Promise<{ handle: string }> }) {
   const session = await requireUser(request);
   if (isResponse(session)) return session;
+  const viewer = session.user;
+  const tab = new URL(request.url).searchParams.get("tab") ?? "posts";
+  const filter = {
+    posts: "p.reply_to_id is null",
+    replies: "p.reply_to_id is not null",
+    media: "p.media_id is not null",
+  };
+  if (tab !== "posts" && tab !== "replies" && tab !== "media") return error("Unknown profile tab.", 400);
   const handle = normalizeHandle((await context.params).handle);
   const user = await sqlOne<{
     id: string;
@@ -48,17 +56,35 @@ export async function GET(request: Request, context: { params: Promise<{ handle:
     user.id,
   ]);
 
-  let posts: unknown[] = [];
+  const posts: FeedPost[] = [];
   if (canView) {
-    const rows = await sql(
+    const rows = await sql<{ id: string }>(
       `select p.id from posts p
-       where p.author_id = $1 and p.removed = false and p.hidden = false and p.reply_to_id is null
-       order by p.created_at desc limit 40`,
+       where p.author_id = $1 and p.removed = false and p.hidden = false and ${filter[tab]}
+       order by p.created_at desc, p.id desc limit 40`,
       [user.id],
     );
-    for (const row of rows as Array<{ id: string }>) {
-      const post = await getPost(session.user, row.id);
-      if (post) posts.push(post);
+    const postCache = new Map<string, FeedPost | null>();
+    async function visiblePost(id: string) {
+      if (!postCache.has(id)) {
+        const post = await getPost(viewer, id);
+        postCache.set(id, post && !post.hidden && !post.removed ? post : null);
+      }
+      return postCache.get(id) ?? null;
+    }
+    for (const row of rows) {
+      const post = await visiblePost(row.id);
+      if (!post) continue;
+      // A public reply must not surface a conversation that this viewer cannot read.
+      let ancestorId = post.replyToId;
+      const visited = new Set([post.id]);
+      while (ancestorId && visited.size < 64 && !visited.has(ancestorId)) {
+        visited.add(ancestorId);
+        const ancestor = await visiblePost(ancestorId);
+        if (!ancestor) break;
+        ancestorId = ancestor.replyToId;
+      }
+      if (!ancestorId) posts.push(post);
     }
   }
 
@@ -78,13 +104,14 @@ export async function GET(request: Request, context: { params: Promise<{ handle:
       createdAt: user.created_at,
       followers: hideLists ? null : Number(counts?.followers ?? 0),
       following: hideLists ? null : Number(counts?.following ?? 0),
-      postCount: Number(counts?.posts ?? 0),
+      postCount: canView ? Number(counts?.posts ?? 0) : null,
       followStatus: (following as { status?: string } | null)?.status ?? null,
       muted: Boolean(muted),
       blocked: Boolean(blocked),
       isSelf: user.id === session.user.id,
       canView,
     },
+    tab,
     posts,
   });
 }
