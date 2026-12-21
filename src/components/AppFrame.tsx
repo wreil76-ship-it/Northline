@@ -4,6 +4,7 @@ import Link from "next/link";
 import { canReviewContext, mobileModeratorLink } from "@/lib/staff-navigation";
 import { usePathname, useRouter } from "next/navigation";
 import { createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { DM_READ_EVENT } from "@/lib/dm-notifications";
 import type { DmPolicy } from "@/lib/dm-types";
 import { api, ensureCsrf } from "@/lib/client";
 import { Avatar } from "./Avatar";
@@ -49,6 +50,9 @@ export function AppFrame({ children }: { children: React.ReactNode }) {
   const [theme, setTheme] = useState<"dark" | "light">("dark");
   const [query, setQuery] = useState("");
   const [tags, setTags] = useState<Array<{ tag: string; uses: number }>>([]);
+  const accountId = me?.id;
+  const [dmUnread, setDmUnread] = useState<{ accountId: string; count: number } | null>(null);
+  const unreadCount = dmUnread && dmUnread.accountId === accountId ? dmUnread.count : 0;
   const publicPage = pathname === "/charter";
   const adminPage = pathname === "/admin";
 
@@ -75,6 +79,38 @@ export function AppFrame({ children }: { children: React.ReactNode }) {
       .catch(() => undefined);
   }, [me, pathname]);
 
+  useEffect(() => {
+    if (!accountId) return;
+    const id = accountId;
+    let current: AbortController | undefined;
+    function poll() {
+      if (document.hidden || current) return;
+      const request = new AbortController();
+      current = request;
+      void api<{ unreadConversations: number }>("/api/dm-unread", { cache: "no-store", signal: request.signal })
+        .then(({ unreadConversations }) => {
+          if (!request.signal.aborted) setDmUnread({ accountId: id, count: unreadConversations });
+        })
+        .catch(() => undefined)
+        .finally(() => { if (current === request) current = undefined; });
+    }
+    function onRead() {
+      current?.abort();
+      current = undefined;
+      poll();
+    }
+    poll();
+    const timer = window.setInterval(poll, 12000);
+    document.addEventListener("visibilitychange", poll);
+    window.addEventListener(DM_READ_EVENT, onRead);
+    return () => {
+      current?.abort();
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", poll);
+      window.removeEventListener(DM_READ_EVENT, onRead);
+    };
+  }, [accountId]);
+
   const value = useMemo(() => ({ me, refresh }), [me]);
 
   function toggleTheme() {
@@ -87,6 +123,7 @@ export function AppFrame({ children }: { children: React.ReactNode }) {
   async function logout() {
     await api("/api/auth/logout", { method: "POST" });
     setMe(null);
+    setDmUnread(null);
     router.push("/");
   }
 
@@ -151,6 +188,8 @@ export function AppFrame({ children }: { children: React.ReactNode }) {
   if (canReviewContext(me)) links.push(["/context-review", "Context reviews"]);
   if (me?.isAdmin) links.push(["/admin", "Admin"]);
   const modLink = mobileModeratorLink(me);
+  const dmLabel = unreadCount ? `Messages, ${unreadCount} unread ${unreadCount === 1 ? "conversation" : "conversations"}` : undefined;
+  const dmBadge = unreadCount ? <span className="dm-badge" aria-hidden="true">{unreadCount > 99 ? "99+" : unreadCount}</span> : null;
 
   return (
     <MeContext.Provider value={value}>
@@ -186,8 +225,8 @@ export function AppFrame({ children }: { children: React.ReactNode }) {
           </Link>
           <nav className="nav">
             {links.map(([href, label]) => (
-              <Link key={href} href={href} className={pathname === href || (href === "/messages" && pathname.startsWith("/messages/")) ? "active" : ""}>
-                <span>{label}</span>
+              <Link key={href} href={href} aria-label={href === "/messages" ? dmLabel : undefined} className={pathname === href || (href === "/messages" && pathname.startsWith("/messages/")) ? "active" : ""}>
+                <span>{label}{href === "/messages" ? dmBadge : null}</span>
               </Link>
             ))}
             <button className="linkish" onClick={toggleTheme}>
@@ -257,7 +296,7 @@ export function AppFrame({ children }: { children: React.ReactNode }) {
       <nav className="mobile-nav">
         <Link href="/" className={pathname === "/" ? "active" : ""}>Home</Link>
         <Link href="/search" className={pathname === "/search" ? "active" : ""}>Search</Link>
-        <Link href="/messages" className={pathname.startsWith("/messages") ? "active" : ""}>Messages</Link>
+        <Link href="/messages" aria-label={dmLabel} className={pathname.startsWith("/messages") ? "active" : ""}><span>Messages{dmBadge}</span></Link>
         <Link href="/bookmarks" className={pathname === "/bookmarks" ? "active" : ""}>Saved</Link>
         <Link href="/safety" className={pathname === "/safety" ? "active" : ""}>Safety</Link>
         <Link href="/settings" className={pathname === "/settings" ? "active" : ""}>Privacy</Link>

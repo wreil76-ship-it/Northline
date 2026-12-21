@@ -7,6 +7,7 @@ import { Avatar } from "@/components/Avatar";
 import { useMe } from "@/components/AppFrame";
 import { api } from "@/lib/client";
 import { canTranslateOnDevice, translateOnDevice } from "@/lib/dm-browser";
+import { DM_READ_EVENT } from "@/lib/dm-notifications";
 import { DM_LANGUAGES, DM_MAX, isDmLanguage, type DirectMessage, type DmLanguage, type DmPerson } from "@/lib/dm-types";
 
 type Thread = { messages: DirectMessage[]; person: DmPerson; canSend: boolean; older: boolean; serverTranslation: boolean };
@@ -67,6 +68,39 @@ function ThreadView({ handle, incomingOff }: { handle: string; incomingOff: bool
     document.addEventListener("visibilitychange", poll);
     return () => { mounted.current = false; requestVersion.current++; clearInterval(timer); document.removeEventListener("visibilitychange", poll); };
   }, [endpoint]);
+
+  const readThrough = useRef("");
+  const latestIncoming = (thread?.messages.findLast((message) => message.unread)
+    ?? previous.findLast((message) => message.unread))?.id;
+  const [readRetry, setReadRetry] = useState(0);
+  useEffect(() => {
+    if (!latestIncoming || readThrough.current === latestIncoming) return;
+    const through = latestIncoming;
+    const controller = new AbortController();
+    let timer: number | undefined;
+    let pending = false;
+    function markRead() {
+      if (document.hidden || pending || readThrough.current === through) return;
+      pending = true;
+      void api(endpoint, { method: "PATCH", body: JSON.stringify({ through }), signal: controller.signal })
+        .then(() => {
+          if (controller.signal.aborted) return;
+          readThrough.current = through;
+          window.dispatchEvent(new Event(DM_READ_EVENT));
+        })
+        .catch(() => {
+          if (!controller.signal.aborted) timer = window.setTimeout(() => setReadRetry((n) => n + 1), 12000);
+        })
+        .finally(() => { pending = false; });
+    }
+    markRead();
+    document.addEventListener("visibilitychange", markRead);
+    return () => {
+      controller.abort();
+      clearTimeout(timer);
+      document.removeEventListener("visibilitychange", markRead);
+    };
+  }, [endpoint, latestIncoming, readRetry]);
 
   const messages = [...new Map([...previous, ...(thread?.messages ?? [])].map((message) => [message.id, message])).values()];
   async function loadEarlier() {
@@ -137,6 +171,7 @@ function ThreadView({ handle, incomingOff }: { handle: string; incomingOff: bool
       setThread((current) => current ? { ...current, canSend: false } : current);
       setBlockConfirm(false);
       setStatus("Account blocked.");
+      window.dispatchEvent(new Event(DM_READ_EVENT));
       void refresh(true);
     } catch (err) { setError((err as Error).message); }
     finally { setBlockBusy(false); }

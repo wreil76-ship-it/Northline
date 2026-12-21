@@ -71,6 +71,15 @@ try {
   assert.equal((await owner("/api/admin/moderator", "POST", { handle: "tester", role: "moderator" })).status, 200);
 
   assert.equal((await request("/api/messages")).status, 401);
+  assert.equal((await request("/api/dm-unread")).status, 401);
+  const unread = async (who) => {
+    const result = await who("/api/dm-unread");
+    assert.equal(result.status, 200);
+    assert.match(result.cache, /private, no-store/);
+    return result.data.unreadConversations;
+  };
+  const opened = (who, handle, through, csrf = true) => who(`/api/messages/${handle}`, "PATCH", { through }, csrf);
+  assert.equal(await unread(bob), 0);
   assert.equal((await alice("/api/me")).data.user.dmPolicy, "following");
   assert.equal((await send(alice, "bob")).status, 403);
   assert.equal((await bob("/api/users/alice/relate", "POST", { action: "follow" })).status, 200);
@@ -88,12 +97,36 @@ try {
   assert.equal((await other("/api/messages/alice")).data.messages.length, 0);
   assert.equal((await mod("/api/messages/bob")).data.messages.length, 0);
 
+  assert.equal(inbox.data.conversations[0].unread, true);
+  assert.equal(await unread(bob), 1);
+  assert.equal(await unread(alice), 0);
+  assert.equal((await alice("/api/messages/bob")).data.messages[0].unread, false);
+  assert.equal((await bob("/api/messages/alice")).data.messages[0].unread, true);
+  assert.equal(await unread(other), 0);
+  assert.equal((await opened(bob, "alice", id, false)).status, 403);
+  await opened(other, "alice", id);
+  await opened(alice, "bob", id);
+  assert.equal(await unread(bob), 1);
+  const newer = await send(alice, "bob", "A second unread message");
+  assert.equal(newer.status, 201);
+  assert.equal(await unread(bob), 1, "Count conversations, not individual messages");
+  assert.equal((await opened(bob, "alice", id)).status, 200);
+  assert.equal(await unread(bob), 1, "Opening an earlier message must not clear a newer one");
+  assert.equal((await opened(bob, "alice", newer.data.message.id)).status, 200);
+  assert.equal(await unread(bob), 0);
+  assert.equal((await bob("/api/messages")).data.conversations[0].unread, false);
+  assert.equal((await send(alice, "bob", "Badge should hide after a block")).status, 201);
+  assert.equal(await unread(bob), 1);
+
   assert.equal((await configure(bob, "off")).status, 200);
   assert.equal((await send(alice, "bob")).status, 403);
-  assert.equal((await bob("/api/messages/alice")).data.messages.length, 1);
+  assert.equal((await bob("/api/messages/alice")).data.messages.length, 3);
   assert.equal((await configure(bob, "everyone")).status, 200);
   assert.equal((await send(other, "bob", "Allowed with Everyone")).status, 201);
+  assert.equal(await unread(bob), 2);
   assert.equal((await bob("/api/users/alice/relate", "POST", { action: "block" })).status, 200);
+  assert.equal(await unread(bob), 1);
+  assert.equal((await bob("/api/messages")).data.conversations.find((item) => item.handle === "alice").unread, false);
   assert.equal((await configure(alice, "everyone")).status, 200);
   assert.equal((await send(alice, "bob")).status, 403);
   assert.equal((await send(bob, "alice")).status, 403);
@@ -118,7 +151,7 @@ try {
   assert.equal((await bob("/api/reports")).data.reports[0].outcome, "Dismissed");
 
   const exported = await bob("/api/export");
-  assert.equal(exported.data.directMessages.length, 2);
+  assert.equal(exported.data.directMessages.length, 4);
   assert.equal((await alice("/api/account", "DELETE", { confirm: "alice" })).status, 200);
   assert.equal((await bob("/api/export")).data.directMessages.length, 1);
   assert.equal((await bob("/api/messages/alice")).status, 404);

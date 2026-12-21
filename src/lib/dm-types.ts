@@ -1,7 +1,7 @@
 export type DmPolicy = "following" | "everyone" | "off";
-export type DirectMessage = { id: string; body: string; outgoing: boolean; createdAt: string };
+export type DirectMessage = { id: string; body: string; outgoing: boolean; unread?: boolean; createdAt: string };
 export type DmPerson = { handle: string; displayName: string; avatarUrl: string | null; avatarColor: string };
-export type DmInboxEntry = DmPerson & { updatedAt: string };
+export type DmInboxEntry = DmPerson & { updatedAt: string; unread: boolean };
 export const DM_MAX = 2000;
 export const DM_LANGUAGES = {
   en: "English", fr: "French", es: "Spanish", ar: "Arabic", de: "German", hi: "Hindi",
