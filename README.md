@@ -8,6 +8,7 @@ Giv'er is a privacy-first microblogging web app built in Canada and open to anyo
 - Optional location on profiles and an Anywhere feed filter
 - Posts, replies, quotes, likes, boosts, and bookmarks
 - Profile pages, follows, mutes, blocks, and muted keywords
+- Profile pictures that can be uploaded, replaced, or removed
 - Search for people, posts, and hashtags
 - Image uploads with metadata stripped on the server
 - Privacy-safe GIPHY GIF search for posts and replies, proxied on the server so browsers never talk to GIPHY
@@ -61,6 +62,7 @@ fly deploy
 - `node scripts/verify-recovery.mjs` — recovery code and password reset checks
 - `VERIFY_PASSWORD=... node scripts/verify-admin.mjs` — admin access and dashboard checks
 - `node scripts/verify-giphy.mjs` — GIPHY proxy, SSRF allowlist, and GIF attach checks
+- `VERIFY_PASSWORD=... node scripts/verify-avatars.mjs` — profile picture upload, replace, and remove checks
 
 ## Project layout
 
@@ -73,4 +75,4 @@ fly deploy
 
 ## Privacy notes
 
-Giv'er stores accounts, posts, and safety data in its own database. Session cookies are HTTP-only. Recovery codes are stored as salted hashes. Password reset works with those codes and does not need an email service. If `RESEND_API_KEY` and a sender address such as `EMAIL_FROM` are added later, email reset links can use the reserved reset-token table. Uploaded images are re-encoded as WebP so EXIF metadata is removed. GIF search is proxied through Giv'er, and attached GIFs are saved in Giv'er media storage so browsers only load images from this site. Search engines are asked not to index the site.
+Giv'er stores accounts, posts, and safety data in its own database. Session cookies are HTTP-only. Recovery codes are stored as salted hashes. Password reset works with those codes and does not need an email service. If `RESEND_API_KEY` and a sender address such as `EMAIL_FROM` are added later, email reset links can use the reserved reset-token table. Uploaded images and profile pictures are re-encoded as WebP so EXIF metadata is removed. GIF search is proxied through Giv'er, and attached GIFs are saved in Giv'er media storage so browsers only load images from this site. Search engines are asked not to index the site.

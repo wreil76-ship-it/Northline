@@ -3,6 +3,7 @@ import type { SessionUser } from "./auth";
 import { extractHashtags, extractMentions } from "./text";
 import { detectPii } from "./pii";
 import { MAX_POSTS } from "./limits";
+import { avatarUrl } from "./avatar-url";
 
 export type FeedPost = {
   id: string;
@@ -22,6 +23,8 @@ export type FeedPost = {
     handle: string;
     displayName: string;
     avatarColor: string;
+    avatarId: string | null;
+    avatarUrl: string | null;
     province: string | null;
     role: string;
   };
@@ -37,6 +40,8 @@ export type FeedPost = {
     body: string;
     authorHandle: string;
     authorName: string;
+    authorAvatarColor: string;
+    authorAvatarUrl: string | null;
     hidden: boolean;
     removed: boolean;
     unavailable: boolean;
@@ -61,6 +66,7 @@ type PostRow = {
   handle: string;
   display_name: string;
   avatar_color: string;
+  avatar_id: string | null;
   author_province: string | null;
   role: string;
   like_count: string;
@@ -72,6 +78,8 @@ type PostRow = {
   quote_body: string | null;
   quote_handle: string | null;
   quote_name: string | null;
+  quote_avatar_color: string | null;
+  quote_avatar_id: string | null;
   quote_hidden: boolean | null;
   quote_removed: boolean | null;
   quote_author_id: string | null;
@@ -84,7 +92,7 @@ type PostRow = {
 const POST_SELECT = `
   p.id, p.body, p.created_at, p.reply_control, p.province, p.hidden, p.removed, p.pii_flags,
   p.reply_to_id, p.quote_of_id, p.media_id, m.metadata_stripped,
-  u.id as author_id, u.handle, u.display_name, u.avatar_color, u.province as author_province, u.role,
+  u.id as author_id, u.handle, u.display_name, u.avatar_color, u.avatar_id, u.province as author_province, u.role,
   (select count(*) from likes l where l.post_id = p.id)::text as like_count,
   (select count(*) from boosts b where b.post_id = p.id)::text as boost_count,
   (select count(*) from posts r where r.reply_to_id = p.id and r.removed = false)::text as reply_count,
@@ -92,6 +100,7 @@ const POST_SELECT = `
   exists(select 1 from boosts b where b.post_id = p.id and b.user_id = $1) as boosted,
   exists(select 1 from bookmarks bm where bm.post_id = p.id and bm.user_id = $1) as bookmarked,
   qp.body as quote_body, qu.handle as quote_handle, qu.display_name as quote_name,
+  qu.avatar_color as quote_avatar_color, qu.avatar_id as quote_avatar_id,
   qp.hidden as quote_hidden, qp.removed as quote_removed, qp.media_id as quote_media_id,
   qp.author_id as quote_author_id, qu.visibility as quote_visibility, qu.suspended as quote_suspended
 `;
@@ -123,6 +132,8 @@ export function mapPost(row: PostRow, boostedBy: string | null = null): FeedPost
       handle: row.handle,
       displayName: row.display_name,
       avatarColor: row.avatar_color,
+      avatarId: row.avatar_id,
+      avatarUrl: avatarUrl(row.handle, row.avatar_id),
       province: row.author_province,
       role: row.role,
     },
@@ -139,6 +150,8 @@ export function mapPost(row: PostRow, boostedBy: string | null = null): FeedPost
           body: row.quote_removed ? "" : (row.quote_body ?? ""),
           authorHandle: row.quote_handle ?? "",
           authorName: row.quote_name ?? "",
+          authorAvatarColor: row.quote_avatar_color ?? "#3d4a5c",
+          authorAvatarUrl: avatarUrl(row.quote_handle ?? "", row.quote_avatar_id),
           hidden: Boolean(row.quote_hidden),
           removed: Boolean(row.quote_removed),
           unavailable: false,
@@ -152,6 +165,8 @@ const UNAVAILABLE_QUOTE = {
   body: "Quoted post unavailable.",
   authorHandle: "",
   authorName: "",
+  authorAvatarColor: "#3d4a5c",
+  authorAvatarUrl: null,
   hidden: true,
   removed: false,
   unavailable: true,
@@ -386,6 +401,8 @@ export async function createPost(opts: {
   if (opts.mediaId) {
     const media = await sqlOne<{ owner_id: string }>("select owner_id from media where id = $1", [opts.mediaId]);
     if (!media || media.owner_id !== opts.author.id) return { error: "Image not found.", status: 400 };
+    const avatarUse = await sqlOne("select 1 from users where avatar_id = $1", [opts.mediaId]);
+    if (avatarUse) return { error: "Image not found.", status: 400 };
   }
 
   if (opts.replyToId) {
@@ -501,8 +518,9 @@ export async function searchAll(viewer: SessionUser, query: string) {
     bio: string;
     province: string | null;
     avatar_color: string;
+    avatar_id: string | null;
   }>(
-    `select u.id, u.handle, u.display_name, u.bio, u.province, u.avatar_color
+    `select u.id, u.handle, u.display_name, u.bio, u.province, u.avatar_color, u.avatar_id
      from users u
      where u.suspended = false
        and u.search_indexable = true
@@ -536,6 +554,8 @@ export async function searchAll(viewer: SessionUser, query: string) {
       bio: p.bio,
       province: p.province,
       avatarColor: p.avatar_color,
+      avatarId: p.avatar_id,
+      avatarUrl: avatarUrl(p.handle, p.avatar_id),
     })),
     posts: await presentPosts(viewer, posts),
   };

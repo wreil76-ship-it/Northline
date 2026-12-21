@@ -3,6 +3,7 @@
 import { useParams } from "next/navigation";
 import { useEffect, useState } from "react";
 import { PostCard, type Post } from "@/components/PostCard";
+import { Avatar } from "@/components/Avatar";
 import { useMe } from "@/components/AppFrame";
 import { api } from "@/lib/client";
 import { locationLabel } from "@/lib/location";
@@ -13,6 +14,7 @@ type Profile = {
   bio: string;
   province: string | null;
   avatarColor: string;
+  avatarUrl: string | null;
   followers: number | null;
   following: number | null;
   postCount: number;
@@ -60,7 +62,13 @@ export default function ProfilePage() {
       {profile ? (
         <div className="panel">
           <div className="row">
-            <div className="avatar" style={{ background: profile.avatarColor }}>{profile.displayName.slice(0, 1)}</div>
+            <Avatar
+              name={profile.displayName}
+              color={profile.avatarColor}
+              src={profile.avatarUrl}
+              size={72}
+              className="avatar-lg"
+            />
             <div>
               <h2 style={{ margin: 0 }}>{profile.displayName}</h2>
               <div className="muted">

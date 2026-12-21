@@ -3,6 +3,7 @@ import { sql, sqlOne } from "@/lib/db";
 import { error, json } from "@/lib/http";
 import { blockedEitherWay, canViewAuthor, getPost } from "@/lib/social";
 import { normalizeHandle } from "@/lib/text";
+import { avatarUrl } from "@/lib/avatar-url";
 
 export async function GET(request: Request, context: { params: Promise<{ handle: string }> }) {
   const session = await requireUser(request);
@@ -16,12 +17,13 @@ export async function GET(request: Request, context: { params: Promise<{ handle:
     province: string | null;
     role: string;
     avatar_color: string;
+    avatar_id: string | null;
     visibility: string;
     hide_follow_lists: boolean;
     created_at: string;
     suspended: boolean;
   }>(
-    `select id, handle, display_name, bio, province, role, avatar_color, visibility, hide_follow_lists, created_at, suspended
+    `select id, handle, display_name, bio, province, role, avatar_color, avatar_id, visibility, hide_follow_lists, created_at, suspended
      from users where handle = $1`,
     [handle],
   );
@@ -70,6 +72,8 @@ export async function GET(request: Request, context: { params: Promise<{ handle:
       province: user.province,
       role: user.role,
       avatarColor: user.avatar_color,
+      avatarId: user.avatar_id,
+      avatarUrl: avatarUrl(user.handle, user.avatar_id),
       visibility: user.visibility,
       createdAt: user.created_at,
       followers: hideLists ? null : Number(counts?.followers ?? 0),

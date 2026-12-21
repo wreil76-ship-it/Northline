@@ -43,7 +43,7 @@ export async function POST(request: Request) {
       const rows = await query<SessionUser>(
         `insert into users (handle, display_name, email, password_hash, province, avatar_color)
          values ($1, $2, $3, $4, $5, $6)
-         returning id, handle, display_name, email, bio, province, role, avatar_color, visibility,
+         returning id, handle, display_name, email, bio, province, role, avatar_color, avatar_id, visibility,
            hide_follow_lists, search_indexable, mention_policy, reply_policy, suspended, warning_note, created_at`,
         [handle, displayName, email, passwordHash, province || null, COLORS[Math.floor(Math.random() * COLORS.length)]],
       );

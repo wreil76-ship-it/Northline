@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
+import { Avatar } from "@/components/Avatar";
 import { api } from "@/lib/client";
 
 type Stats = {
@@ -18,6 +19,8 @@ type DailySignup = { day: string; signups: number };
 type Member = {
   handle: string;
   displayName: string;
+  avatarColor: string;
+  avatarUrl: string | null;
   joinedAt: string;
   postCount: number;
   status: "active" | "suspended";
@@ -194,9 +197,12 @@ export function AdminDashboard() {
             {members.members.map((member) => (
               <div key={member.handle} className="member-card">
                 <div className="spread">
-                  <div>
-                    <Link href={`/u/${member.handle}`}>@{member.handle}</Link>
-                    <div>{member.displayName}</div>
+                  <div className="row">
+                    <Avatar name={member.displayName} color={member.avatarColor} src={member.avatarUrl} />
+                    <div>
+                      <Link href={`/u/${member.handle}`}>@{member.handle}</Link>
+                      <div>{member.displayName}</div>
+                    </div>
                   </div>
                   <span className="badge">{member.status === "suspended" ? "Suspended" : "Active"}</span>
                 </div>
@@ -227,7 +233,7 @@ export function AdminDashboard() {
             <table className="admin-table">
               <thead>
                 <tr>
-                  <th>Handle</th>
+                  <th>Member</th>
                   <th>Display name</th>
                   <th>Joined</th>
                   <th>Posts</th>
@@ -239,7 +245,10 @@ export function AdminDashboard() {
                 {members.members.map((member) => (
                   <tr key={member.handle}>
                     <td>
-                      <Link href={`/u/${member.handle}`}>@{member.handle}</Link>
+                      <div className="row">
+                        <Avatar name={member.displayName} color={member.avatarColor} src={member.avatarUrl} size={32} />
+                        <Link href={`/u/${member.handle}`}>@{member.handle}</Link>
+                      </div>
                     </td>
                     <td>{member.displayName}</td>
                     <td>{formatJoined(member.joinedAt)}</td>

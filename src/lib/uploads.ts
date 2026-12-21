@@ -1,4 +1,4 @@
-import { readFile, writeFile } from "node:fs/promises";
+import { readFile, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { ensureDataDirs, uploadsPath } from "./data-dir";
 
@@ -16,5 +16,13 @@ export async function readUpload(id: string): Promise<Buffer | null> {
     return await readFile(uploadFile(id));
   } catch {
     return null;
+  }
+}
+
+export async function deleteUpload(id: string): Promise<void> {
+  try {
+    await unlink(uploadFile(id));
+  } catch {
+    // Missing files are already cleaned up.
   }
 }

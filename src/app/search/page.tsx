@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useState } from "react";
 import { PostCard, type Post } from "@/components/PostCard";
+import { Avatar } from "@/components/Avatar";
 import { useMe } from "@/components/AppFrame";
 import { api } from "@/lib/client";
 
@@ -12,7 +13,7 @@ function SearchInner() {
   const params = useSearchParams();
   const initial = params.get("q") ?? "";
   const [q, setQ] = useState(initial);
-  const [people, setPeople] = useState<Array<{ handle: string; displayName: string; bio: string; avatarColor: string }>>([]);
+  const [people, setPeople] = useState<Array<{ handle: string; displayName: string; bio: string; avatarColor: string; avatarUrl: string | null }>>([]);
   const [posts, setPosts] = useState<Post[]>([]);
 
   async function run(value: string) {
@@ -46,7 +47,7 @@ function SearchInner() {
       </div>
       {people.map((person) => (
         <Link key={person.handle} href={`/u/${person.handle}`} className="panel row">
-          <div className="avatar" style={{ background: person.avatarColor }}>{person.displayName.slice(0, 1)}</div>
+          <Avatar name={person.displayName} color={person.avatarColor} src={person.avatarUrl} />
           <div>
             <b>{person.displayName}</b>
             <div className="small muted">@{person.handle}</div>

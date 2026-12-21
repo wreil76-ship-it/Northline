@@ -21,7 +21,7 @@ export async function POST(request: Request) {
   if (!login || !password) return error("Enter your handle or email and password.", 400);
 
   const user = await sqlOne<SessionUser & { password_hash: string }>(
-    `select id, handle, display_name, email, bio, province, role, avatar_color, visibility,
+    `select id, handle, display_name, email, bio, province, role, avatar_color, avatar_id, visibility,
             hide_follow_lists, search_indexable, mention_policy, reply_policy, suspended, warning_note,
             created_at, password_hash
      from users where handle = $1 or email = $1`,

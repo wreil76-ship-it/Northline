@@ -118,9 +118,13 @@ img { max-width: 100%; display: block; }
   border: 1px solid var(--line);
   border-radius: 14px;
   background: var(--bg-elev);
+  display: flex;
+  align-items: center;
+  gap: 10px;
 }
 .mechip b { display: block; }
 .mechip small { color: var(--muted); }
+.mobile-account { display: grid; place-items: center; }
 
 .main {
   background: var(--bg-elev);
@@ -183,13 +187,17 @@ img { max-width: 100%; display: block; }
 .avatar {
   width: 42px;
   height: 42px;
-  border-radius: 14px;
+  border-radius: 50%;
   display: grid;
   place-items: center;
   color: white;
   font-weight: 600;
   flex: none;
+  object-fit: cover;
+  overflow: hidden;
+  background: var(--bg-soft);
 }
+.avatar-lg { font-size: 1.45rem; }
 .post { display: grid; grid-template-columns: 42px 1fr; gap: 12px; }
 .post:hover { background: color-mix(in srgb, var(--bg-soft) 55%, transparent); }
 .post h2 { margin: 0; font-size: 0.98rem; }
