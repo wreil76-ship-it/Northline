@@ -8,12 +8,11 @@ export async function prepareAvatar(file: File): Promise<File> {
   const url = URL.createObjectURL(file);
   try {
     const image = new Image();
-    image.src = url;
-    try {
-      await image.decode();
-    } catch {
-      throw new Error("Your browser couldn’t read that photo. Choose a JPEG, PNG, WebP, or GIF.");
-    }
+    await new Promise<void>((resolve, reject) => {
+      image.onload = () => resolve();
+      image.onerror = () => reject(new Error("Your browser couldn’t read that photo. Choose a JPEG, PNG, WebP, or GIF."));
+      image.src = url;
+    });
 
     const side = Math.min(image.naturalWidth, image.naturalHeight);
     if (side <= 0) throw new Error("That photo has no image data.");
