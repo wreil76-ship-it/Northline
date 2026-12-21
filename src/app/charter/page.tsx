@@ -1,3 +1,12 @@
+import type { Metadata } from "next";
+
+export const metadata: Metadata = {
+  title: "Privacy & Safety Charter | Giv’er",
+  description: "Learn how Giv’er handles privacy, direct messages, harassment reports, and account control.",
+  robots: { index: true, follow: true },
+  alternates: { canonical: "/charter" },
+};
+
 export default function CharterPage() {
   return (
     <article>

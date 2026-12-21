@@ -90,11 +90,12 @@ export function AppFrame({ children }: { children: React.ReactNode }) {
     router.push("/");
   }
 
-  if (!ready) {
+  if (!ready && !publicPage) {
     return (
       <>
         <PwaSupport />
-        <div className="empty">Opening Giv'er…</div>
+        {pathname === "/" ? <div className="landing"><LandingHero /><div className="empty" role="status">Opening Giv’er…</div></div>
+          : <div className="empty" role="status">Opening Giv’er…</div>}
       </>
     );
   }
@@ -350,29 +351,7 @@ function Landing({
 
   return (
     <div className="landing">
-      <section className="hero">
-        <div className="brand">
-          <Logo size={44} />
-          <div>
-            <strong>Giv'er</strong>
-            <span>Privacy-first, built in Canada, open to everyone</span>
-          </div>
-        </div>
-        <h1>A quieter square for a loud internet.</h1>
-        <p>
-          Chronological posts, optional location, and safety tools that actually do something.
-          No ads, no tracking pixels, and no engagement machine deciding what you should be angry about.
-          Anyone, anywhere, can join.
-        </p>
-        <div className="pillars">
-          <div><b>Privacy by default.</b> Session control, full JSON export, and account deletion that cascades.</div>
-          <div><b>Safety with receipts.</b> Block, mute, report, and see the real moderation outcome.</div>
-          <div><b>Built in Canada.</b> Warm, plain-spoken, and strict about privacy, with no outrage feed.</div>
-        </div>
-        <p style={{ marginTop: 24 }}>
-          <Link href="/charter">Read the Privacy & Safety Charter</Link>
-        </p>
-      </section>
+      <LandingHero />
       <section className="auth" ref={authRef}>
         <div className="spread">
           <h2>
@@ -459,5 +438,33 @@ function Landing({
         ) : null}
       </section>
     </div>
+  );
+}
+
+function LandingHero() {
+  return (
+    <section className="hero">
+      <div className="brand">
+        <Logo size={44} />
+        <div>
+          <strong>Giv'er</strong>
+          <span>Privacy-first, built in Canada, open to everyone</span>
+        </div>
+      </div>
+      <h1>Giv’er, a Canadian social network</h1>
+      <p>
+        Chronological posts, optional location, and safety tools that actually do something.
+        No ads, no tracking pixels, and no engagement machine deciding what you should be angry about.
+        Anyone, anywhere, can join.
+      </p>
+      <div className="pillars">
+        <div><b>Privacy by default.</b> Session control, full JSON export, and account deletion that cascades.</div>
+        <div><b>Safety with receipts.</b> Block, mute, report, and see the real moderation outcome.</div>
+        <div><b>Built in Canada.</b> Warm, plain-spoken, and strict about privacy, with no outrage feed.</div>
+      </div>
+      <p style={{ marginTop: 24 }}>
+        <Link href="/charter">Read the Privacy & Safety Charter</Link>
+      </p>
+    </section>
   );
 }

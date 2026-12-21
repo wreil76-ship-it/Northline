@@ -1,9 +1,11 @@
 import type { Metadata, Viewport } from "next";
 import { headers } from "next/headers";
 import { AppFrame } from "@/components/AppFrame";
+import { SITE_ORIGIN } from "@/lib/public-pages";
 import "./globals.css";
 
 export const metadata: Metadata = {
+  metadataBase: new URL(SITE_ORIGIN),
   title: "Giv'er — a privacy-first town square",
   description: "A chronological microblogging square built in Canada, open to anyone, with privacy, safety, and no tracking.",
   applicationName: "Giv'er",
