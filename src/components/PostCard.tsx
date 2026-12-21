@@ -7,6 +7,7 @@ import { GiphyMedia } from "./GiphyMedia";
 import { Avatar } from "./Avatar";
 import type { Reaction, ReactionCounts } from "@/lib/reactions";
 import { ReactionButton } from "./ReactionButton";
+import { PostPhoto } from "./PostPhoto";
 import { RichText, timeAgo } from "./RichText";
 import { ContextNoteCard, SuggestContextNote } from "./ContextNote";
 import type { PublicContextNote } from "@/lib/context-note-policy";
@@ -211,5 +212,5 @@ export function PostAttachment({ id, kind, quoted }: { id: string; kind?: string
   const src = `/api/media/${encodeURIComponent(id)}`;
   return kind === "video"
     ? <video className="post-video" src={src} controls playsInline preload="none" aria-label={quoted ? "Quoted post video" : "Post video"} />
-    : <img src={src} alt={quoted ? "Quoted post image" : "Post image"} loading="lazy" />;
+    : <PostPhoto key={id} src={src} quoted={quoted} />;
 }
