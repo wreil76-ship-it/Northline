@@ -202,6 +202,8 @@ img { max-width: 100%; display: block; }
 .post:hover { background: color-mix(in srgb, var(--bg-soft) 55%, transparent); }
 .post h2 { margin: 0; font-size: 0.98rem; }
 .post p { margin: 8px 0 10px; white-space: pre-wrap; line-height: 1.5; }
+.post-external-link { text-decoration: underline; text-underline-offset: 0.15em; overflow-wrap: anywhere; }
+.quote-body { white-space: pre-wrap; }
 .actions { display: flex; gap: 6px; flex-wrap: wrap; }
 .actions button {
   background: transparent;

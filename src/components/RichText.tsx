@@ -1,28 +1,79 @@
 import Link from "next/link";
+import type { ReactNode } from "react";
+
+// Consume URLs before mentions and hashtags so URL queries and fragments stay intact.
+const TOKEN = /(?<![\p{L}\p{N}\p{M}_@./:+%=-])(?:https?:\/\/|www\.|(?:(?:m|music)\.)?youtube\.com(?=[/?#])|youtu\.be(?=\/))[^\s<>"'“”‘’\\]+|[#@][\p{L}\p{N}._]{1,40}/giu;
+const CLOSING_PAIRS: Readonly<Record<string, string>> = { ")": "(", "]": "[", "}": "{" };
+
+function splitUrl(value: string): [string, string] {
+  let end = value.length;
+  while (end > 0) {
+    const last = value[end - 1];
+    const open = CLOSING_PAIRS[last];
+    if (open) {
+      let balance = 0;
+      for (let i = 0; i < end; i++) {
+        if (value[i] === open) balance++;
+        if (value[i] === last) balance--;
+      }
+      if (balance >= 0) break;
+    } else if (!/[.,!?;:…]/u.test(last)) {
+      break;
+    }
+    end--;
+  }
+  return [value.slice(0, end), value.slice(end)];
+}
+
+function webAddress(value: string): string | null {
+  try {
+    const url = new URL(/^https?:\/\//i.test(value) ? value : "https://" + value);
+    if (!["http:", "https:"].includes(url.protocol) || !url.hostname || url.username || url.password) {
+      return null;
+    }
+    return url.href;
+  } catch {
+    return null;
+  }
+}
 
 export function RichText({ text }: { text: string }) {
-  const parts = text.split(/([#@][\p{L}\p{N}._]{1,40})/gu);
-  return (
-    <>
-      {parts.map((part, index) => {
-        if (part.startsWith("#") && part.length > 1) {
-          return (
-            <Link key={index} href={`/search?q=${encodeURIComponent(part)}`} className="muted">
-              {part}
-            </Link>
-          );
-        }
-        if (part.startsWith("@") && part.length > 1) {
-          return (
-            <Link key={index} href={`/u/${part.slice(1).toLowerCase()}`}>
-              {part}
-            </Link>
-          );
-        }
-        return <span key={index}>{part}</span>;
-      })}
-    </>
-  );
+  const parts: ReactNode[] = [];
+  let offset = 0;
+  for (const match of text.matchAll(TOKEN)) {
+    const index = match.index;
+    const token = match[0];
+    parts.push(text.slice(offset, index));
+    offset = index + token.length;
+    if (token.startsWith("#")) {
+      parts.push(
+        <Link key={index} href={"/search?q=" + encodeURIComponent(token)} className="muted">
+          {token}
+        </Link>,
+      );
+    } else if (token.startsWith("@")) {
+      parts.push(
+        <Link key={index} href={"/u/" + token.slice(1).toLowerCase()}>
+          {token}
+        </Link>,
+      );
+    } else {
+      const [label, suffix] = splitUrl(token);
+      const href = webAddress(label);
+      if (href) {
+        parts.push(
+          <a key={index} className="post-external-link" href={href} target="_blank" rel="noopener noreferrer ugc nofollow">
+            {label}
+          </a>,
+          suffix,
+        );
+      } else {
+        parts.push(token);
+      }
+    }
+  }
+  parts.push(text.slice(offset));
+  return <>{parts}</>;
 }
 
 export function timeAgo(value: string): string {

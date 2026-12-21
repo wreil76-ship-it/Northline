@@ -141,8 +141,8 @@ export function PostCard({
               <div>Quoted post unavailable.</div>
             </div>
           ) : (
-            <Link href={`/p/${post.quote.id}`} className="quote">
-              <div className="row">
+            <div className="quote">
+              <Link href={`/p/${post.quote.id}`} className="row">
                 <Avatar
                   name={post.quote.authorName || post.quote.authorHandle}
                   color={post.quote.authorAvatarColor || "#3d4a5c"}
@@ -152,15 +152,15 @@ export function PostCard({
                 <div className="small muted">
                   {post.quote.authorName} @{post.quote.authorHandle}
                 </div>
-              </div>
-              <div>{post.quote.removed ? "Quoted post removed" : post.quote.body}</div>
+              </Link>
+              <div className="quote-body">{post.quote.removed ? "Quoted post removed" : <RichText text={post.quote.body} />}</div>
               {post.quote.giphyId && !post.quote.removed ? <GiphyMedia key={post.quote.giphyId} id={post.quote.giphyId} /> : null}
               {post.quote.mediaId && !post.quote.removed ? (
                 <div className="media">
                   <PostAttachment id={post.quote.mediaId} kind={post.quote.mediaKind} quoted />
                 </div>
               ) : null}
-            </Link>
+            </div>
           )
         ) : null}
         {post.contextNote && !post.hidden && !post.removed ? <ContextNoteCard note={post.contextNote} /> : null}
