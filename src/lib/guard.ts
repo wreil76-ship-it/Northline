@@ -5,7 +5,7 @@ import { NextResponse } from "next/server";
 
 export async function requireUser(
   request: Request,
-  opts?: { mutate?: boolean; moderator?: boolean; admin?: boolean },
+  opts?: { mutate?: boolean; reportReviewer?: boolean; admin?: boolean },
 ): Promise<SessionRecord | NextResponse> {
   if (opts?.mutate) {
     const csrfError = assertCsrf(request);
@@ -13,7 +13,7 @@ export async function requireUser(
   }
   const session = await getSession(request);
   if (!session) return error("Sign in to continue.", 401);
-  if (opts?.moderator && session.user.role !== "moderator") {
+  if (opts?.reportReviewer && session.user.role !== "moderator" && !(await isAdminUser(session.user))) {
     return error("Moderator access required.", 403);
   }
   if (opts?.admin && !(await isAdminUser(session.user))) {

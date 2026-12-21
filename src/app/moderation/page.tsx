@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useMe } from "@/components/AppFrame";
+import { canReviewReports } from "@/lib/staff-navigation";
 import { api } from "@/lib/client";
 import { PostAttachment } from "@/components/PostCard";
 
@@ -26,6 +27,7 @@ type QueueItem = {
 
 export default function ModerationPage() {
   const { me } = useMe();
+  const canReview = canReviewReports(me);
   const [reports, setReports] = useState<QueueItem[]>([]);
   const [notes, setNotes] = useState<Record<string, string>>({});
   const [error, setError] = useState("");
@@ -43,8 +45,9 @@ export default function ModerationPage() {
   }
 
   useEffect(() => {
-    if (me) load();
-  }, [me]);
+    if (canReview) void load();
+    else { setReports([]); setNotes({}); setLoaded(false); }
+  }, [canReview, me?.id]);
 
   async function act(id: string, action: string) {
     setError("");
@@ -57,14 +60,14 @@ export default function ModerationPage() {
   }
 
   if (!me) return null;
-  if (me.role !== "moderator") return <div className="empty">Moderator access required.</div>;
+  if (!canReview) return <div className="empty">Moderator access required.</div>;
 
   return (
     <>
       <div className="topbar"><h1>Moderation queue</h1></div>
       <nav className="panel row" aria-label="Moderator tools">
         <Link href="/moderation" aria-current="page" className="ghost">Reports</Link>
-        <Link href="/context-review" className="ghost">Context reviews</Link>
+        <Link href="/context-review" className="ghost">Context Notes</Link>
       </nav>
       {error ? <p className="panel error">{error}</p> : null}
       {!loaded ? <div className="empty">Loading reports…</div> : null}
@@ -77,7 +80,7 @@ export default function ModerationPage() {
           </div>
           <p className="small muted">Reported by @{report.reporter_handle} · target @{report.target_handle}</p>
           <p>{report.message_evidence ? "Reported direct message" : report.post_body || (report.post_id ? "Reported post" : "Profile report")}</p>
-          {report.media_id && !report.post_removed ? <div className="media"><PostAttachment id={report.media_id} kind={report.media_mime === "video/mp4" ? "video" : "image"} /></div> : null}
+          {report.media_id && !report.post_removed ? <div className="media"><PostAttachment id={report.media_id} reportId={report.id} kind={report.media_mime === "video/mp4" ? "video" : "image"} /></div> : null}
           {report.message_evidence ? <p className="dm-body">{report.message_evidence}</p> : null}
           {report.pii_flags && report.pii_flags.length > 0 ? <span className="badge warn">PII flags: {report.pii_flags.join(", ")}</span> : null}
           {report.details ? <p className="small">{report.details}</p> : null}

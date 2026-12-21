@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useEffect, useState } from "react";
 import { useMe } from "@/components/AppFrame";
 import { api } from "@/lib/client";
+import { canReviewContext } from "@/lib/staff-navigation";
 import { normalizeContextSource } from "@/lib/context-note-policy";
 
 type ReviewNote = {
@@ -13,7 +14,7 @@ type ReviewNote = {
 
 export default function ContextReviewPage() {
   const { me } = useMe();
-  const canReview = Boolean(me?.isAdmin || me?.role === "moderator");
+  const canReview = canReviewContext(me);
   const [status, setStatus] = useState<"pending" | "published">("pending");
   const [page, setPage] = useState(1);
   const [hasMore, setHasMore] = useState(false);
@@ -54,10 +55,10 @@ export default function ContextReviewPage() {
   if (!canReview) return <div className="empty">Moderator access required.</div>;
   return <>
     <div className="topbar"><h1>Context Notes review</h1></div>
-    {me.role === "moderator" ? <nav className="panel row" aria-label="Moderator tools">
+    <nav className="panel row" aria-label="Moderator tools">
       <Link href="/moderation" className="ghost">Reports</Link>
-      <Link href="/context-review" aria-current="page" className="ghost">Context reviews</Link>
-    </nav> : null}
+      <Link href="/context-review" aria-current="page" className="ghost">Context Notes</Link>
+    </nav>
     <div className="panel stack">
       <p>Check that the source supports the note, that it adds useful factual context, and that it avoids private information or personal attacks.</p>
       <div className="chips">

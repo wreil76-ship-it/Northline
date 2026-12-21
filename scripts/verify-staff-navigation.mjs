@@ -5,7 +5,7 @@ for (const guest of [null, undefined, {role: "user", isAdmin: false}]) {
   assert.equal(mobileModeratorLink(guest), null);
 }
 assert.equal(mobileModeratorLink({ role: "moderator" }), "/moderation");
-assert.equal(mobileModeratorLink({ role: "user", isAdmin: true }), "/context-review");
+assert.equal(mobileModeratorLink({ role: "user", isAdmin: true }), "/moderation");
 assert.equal(mobileModeratorLink({ role: "moderator", isAdmin: true }), "/moderation");
 assert.equal(canReviewContext({ role: "moderator" }), true);
 assert.equal(canReviewContext({ role: "user", isAdmin: true }), true);

@@ -210,8 +210,8 @@ export function PostCard({
   );
 }
 
-export function PostAttachment({ id, kind, quoted }: { id: string; kind?: string | null; quoted?: boolean }) {
-  const src = `/api/media/${encodeURIComponent(id)}`;
+export function PostAttachment({ id, kind, quoted, reportId }: { id: string; kind?: string | null; quoted?: boolean; reportId?: string }) {
+  const src = `/api/media/${encodeURIComponent(id)}${reportId ? "?report=" + encodeURIComponent(reportId) : ""}`;
   return kind === "video"
     ? <video className="post-video" src={src} controls playsInline preload="none" aria-label={quoted ? "Quoted post video" : "Post video"} />
     : <PostPhoto key={id} src={src} quoted={quoted} />;

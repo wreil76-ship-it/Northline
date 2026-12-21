@@ -46,7 +46,7 @@ export default function SafetyPage() {
       {canReviewContext(me) ? <section className="panel stack">
         <h2>Moderator tools</h2>
         <div className="row">
-          {me.role === "moderator" ? <Link href="/moderation" className="ghost">Moderation queue</Link> : null}
+          <Link href="/moderation" className="ghost">Moderation queue</Link>
           <Link href="/context-review" className="ghost">Context reviews</Link>
         </div>
       </section> : null}

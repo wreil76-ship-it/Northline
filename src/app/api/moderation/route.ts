@@ -3,7 +3,7 @@ import { sql } from "@/lib/db";
 import { json } from "@/lib/http";
 
 export async function GET(request: Request) {
-  const session = await requireUser(request, { moderator: true });
+  const session = await requireUser(request, { reportReviewer: true });
   if (isResponse(session)) return session;
   const rows = await sql(
     `select r.id, r.target_type, r.category, r.details, r.status, r.outcome, r.moderator_note, r.created_at,

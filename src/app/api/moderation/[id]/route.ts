@@ -7,7 +7,7 @@ import { parseAdminHandles } from "@/lib/admin";
 const ACTIONS = new Set(["remove", "hide", "warn", "suspend", "dismiss", "review"]);
 
 export async function POST(request: Request, context: { params: Promise<{ id: string }> }) {
-  const session = await requireUser(request, { mutate: true, moderator: true });
+  const session = await requireUser(request, { mutate: true, reportReviewer: true });
   if (isResponse(session)) return session;
   const { id } = await context.params;
   const body = await readJson(request);
