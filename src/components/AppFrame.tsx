@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { canReviewContext, mobileModeratorLink } from "@/lib/staff-navigation";
 import { usePathname, useRouter } from "next/navigation";
 import { createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { api, ensureCsrf } from "@/lib/client";
@@ -143,8 +144,9 @@ export function AppFrame({ children }: { children: React.ReactNode }) {
     ["/charter", "Charter"],
   ];
   if (me?.role === "moderator") links.push(["/moderation", "Moderation"]);
-  if (me?.role === "moderator" || me?.isAdmin) links.push(["/context-review", "Context reviews"]);
+  if (canReviewContext(me)) links.push(["/context-review", "Context reviews"]);
   if (me?.isAdmin) links.push(["/admin", "Admin"]);
+  const modLink = mobileModeratorLink(me);
 
   return (
     <MeContext.Provider value={value}>
@@ -254,6 +256,9 @@ export function AppFrame({ children }: { children: React.ReactNode }) {
         <Link href="/bookmarks" className={pathname === "/bookmarks" ? "active" : ""}>Saved</Link>
         <Link href="/safety" className={pathname === "/safety" ? "active" : ""}>Safety</Link>
         <Link href="/settings" className={pathname === "/settings" ? "active" : ""}>Privacy</Link>
+        {modLink ? <Link href={modLink} aria-label="Moderator tools"
+          aria-current={pathname === "/moderation" || pathname === "/context-review" ? "page" : undefined}
+          className={pathname === "/moderation" || pathname === "/context-review" ? "active" : ""}>Mod tools</Link> : null}
         {me?.isAdmin ? <Link href="/admin" className={pathname === "/admin" ? "active" : ""}>Admin</Link> : null}
       </nav>
     </MeContext.Provider>
