@@ -198,8 +198,9 @@ export default function SettingsPage() {
             className="field"
             value={form.province}
             onChange={(e) => setForm({ ...form, province: e.target.value })}
-            placeholder="City, region, or country"
+            placeholder="e.g. Belleville, ON or Canada"
           />
+          <span className="small muted">A Canadian country, province, or territory lets your new posts appear in the Canada only feed. Location is optional.</span>
         </label>
         <label>Account visibility
           <select className="field" value={form.visibility} onChange={(e) => setForm({ ...form, visibility: e.target.value })}>

@@ -1,4 +1,5 @@
 import { sql, sqlOne } from "./db";
+import { CANADIAN_LOCATION_PATTERN } from "./canadian-feed";
 import type { SessionUser } from "./auth";
 import { extractHashtags, extractMentions } from "./text";
 import { detectPii } from "./pii";
@@ -316,9 +317,11 @@ export async function getFeed(opts: {
   tab: "latest" | "following";
   province: string | null;
   limit?: number;
+  canadaOnly?: boolean;
 }): Promise<FeedPost[]> {
   const limit = opts.limit ?? 50;
   const province = opts.province && opts.province !== "ALL" ? opts.province : null;
+  const canadaPattern = opts.canadaOnly ? CANADIAN_LOCATION_PATTERN : null;
   if (opts.tab === "following") {
     const rows = await sql<PostRow & { boosted_by: string | null; sort_at: string }>(
       `select * from (
@@ -330,6 +333,7 @@ export async function getFeed(opts: {
              or exists (select 1 from follows f where f.follower_id = $1 and f.followee_id = p.author_id and f.status = 'accepted')
            )
            and ($2::text is null or lower(p.province) = lower($2))
+           and ($4::text is null or p.province ~* $4)
            and ${visibilitySql("$1")}
            ${suspendedSql(opts.viewer)}
            ${safetySql("$1")}
@@ -342,6 +346,7 @@ export async function getFeed(opts: {
            and b.user_id <> p.author_id
            and exists (select 1 from follows f where f.follower_id = $1 and f.followee_id = b.user_id and f.status = 'accepted')
            and ($2::text is null or lower(p.province) = lower($2))
+           and ($4::text is null or p.province ~* $4)
            and ${visibilitySql("$1")}
            ${suspendedSql(opts.viewer)}
            ${safetySql("$1")}
@@ -354,7 +359,7 @@ export async function getFeed(opts: {
        ) feed
        order by sort_at desc
        limit $3`,
-      [opts.viewer.id, province, limit],
+      [opts.viewer.id, province, limit, canadaPattern],
     );
     const seen = new Set<string>();
     const posts: FeedPost[] = [];
@@ -374,12 +379,13 @@ export async function getFeed(opts: {
      ${POST_JOINS}
      where p.removed = false and p.hidden = false and p.reply_to_id is null
        and ($2::text is null or lower(p.province) = lower($2))
+           and ($4::text is null or p.province ~* $4)
        and ${visibilitySql("$1")}
        ${suspendedSql(opts.viewer)}
        ${safetySql("$1")}
      order by p.created_at desc
      limit $3`,
-    [opts.viewer.id, province, limit],
+    [opts.viewer.id, province, limit, canadaPattern],
   );
   return presentPosts(opts.viewer, rows);
 }

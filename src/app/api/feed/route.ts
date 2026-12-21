@@ -10,6 +10,7 @@ export async function GET(request: Request) {
   const tab = url.searchParams.get("tab") === "following" ? "following" : "latest";
   const location = cleanLocation(url.searchParams.get("location") ?? url.searchParams.get("province") ?? "");
   if (location && location !== "ALL" && !isValidLocation(location)) return error("Unknown location filter.", 400);
-  const posts = await getFeed({ viewer: session.user, tab, province: location || "ALL" });
+  const canadaOnly = url.searchParams.get("scope") === "canada";
+  const posts = await getFeed({ viewer: session.user, tab, province: location || "ALL", canadaOnly });
   return json({ posts });
 }
