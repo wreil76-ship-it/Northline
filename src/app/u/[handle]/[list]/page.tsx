@@ -34,11 +34,14 @@ export default async function FollowListPage({ params, searchParams }: {
           </div>
         </div>
       </div>
-      <nav className="follow-list-tabs" aria-label="Follow lists">
-        <Link href={`${root}/following`} aria-current={list === "following" ? "page" : undefined}>Following</Link>
-        <Link href={`${root}/followers`} aria-current={list === "followers" ? "page" : undefined}>Followers</Link>
+      <nav className="follow-list-tabs" aria-label="Crew and Crowd">
+        <Link href={`${root}/following`} aria-current={list === "following" ? "page" : undefined}>Crew</Link>
+        <Link href={`${root}/followers`} aria-current={list === "followers" ? "page" : undefined}>Crowd</Link>
       </nav>
-      <section aria-label={list === "following" ? "Following" : "Followers"}>
+      <p className="panel small muted">{list === "following"
+        ? `Crew: People @${result.owner.handle} follows.`
+        : `Crowd: People who follow @${result.owner.handle}.`}</p>
+      <section aria-label={list === "following" ? "Crew" : "Crowd"}>
         {result.members.length === 0 ? <div className="empty">
           {page > 1 ? "No more people to show." : list === "following" ? "No visible accounts followed yet." : "No visible followers yet."}
         </div> : <ul className="follow-list-members">

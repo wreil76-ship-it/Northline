@@ -210,7 +210,7 @@ export default function SettingsPage() {
             <option value="approved">Approved followers only</option>
           </select>
         </label>
-        <label className="row"><input type="checkbox" checked={form.hideFollowLists} onChange={(e) => setForm({ ...form, hideFollowLists: e.target.checked })} /> Hide follower and following lists</label>
+        <label className="row"><input type="checkbox" checked={form.hideFollowLists} onChange={(e) => setForm({ ...form, hideFollowLists: e.target.checked })} /> Hide your Crew and Crowd lists</label>
         <label className="row"><input type="checkbox" checked={!form.searchIndexable} onChange={(e) => setForm({ ...form, searchIndexable: !e.target.checked })} /> Opt out of public search indexing</label>
         <label>Who can mention you
           <select className="field" value={form.mentionPolicy} onChange={(e) => setForm({ ...form, mentionPolicy: e.target.value })}>
