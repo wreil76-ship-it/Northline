@@ -54,6 +54,10 @@ export default function ContextReviewPage() {
   if (!canReview) return <div className="empty">Moderator access required.</div>;
   return <>
     <div className="topbar"><h1>Context Notes review</h1></div>
+    {me.role === "moderator" ? <nav className="panel row" aria-label="Moderator tools">
+      <Link href="/moderation" className="ghost">Reports</Link>
+      <Link href="/context-review" aria-current="page" className="ghost">Context reviews</Link>
+    </nav> : null}
     <div className="panel stack">
       <p>Check that the source supports the note, that it adds useful factual context, and that it avoids private information or personal attacks.</p>
       <div className="chips">

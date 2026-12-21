@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import Link from "next/link";
 import { useMe } from "@/components/AppFrame";
 import { api } from "@/lib/client";
 
@@ -55,6 +56,10 @@ export default function ModerationPage() {
   return (
     <>
       <div className="topbar"><h1>Moderation queue</h1></div>
+      <nav className="panel row" aria-label="Moderator tools">
+        <Link href="/moderation" aria-current="page" className="ghost">Reports</Link>
+        <Link href="/context-review" className="ghost">Context reviews</Link>
+      </nav>
       {error ? <p className="panel error">{error}</p> : null}
       {!loaded ? <div className="empty">Loading reports…</div> : null}
       {loaded && reports.length === 0 ? <div className="empty">No reports in the queue.</div> : null}

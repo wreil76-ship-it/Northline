@@ -1,6 +1,8 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import Link from "next/link";
+import { canReviewContext } from "@/lib/staff-navigation";
 import { useMe } from "@/components/AppFrame";
 import { api } from "@/lib/client";
 import { MyContextNotes } from "@/components/MyContextNotes";
@@ -41,6 +43,13 @@ export default function SafetyPage() {
   return (
     <>
       <div className="topbar"><h1>Safety Center</h1></div>
+      {canReviewContext(me) ? <section className="panel stack">
+        <h2>Moderator tools</h2>
+        <div className="row">
+          {me.role === "moderator" ? <Link href="/moderation" className="ghost">Moderation queue</Link> : null}
+          <Link href="/context-review" className="ghost">Context reviews</Link>
+        </div>
+      </section> : null}
       <div className="panel">
         <p>Hard block hides content both ways and stops replies or mentions. Mute hides an account from your feeds. Keyword mutes filter matching posts.</p>
       </div>
