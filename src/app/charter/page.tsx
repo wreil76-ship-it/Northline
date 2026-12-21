@@ -9,12 +9,18 @@ export default function CharterPage() {
       </p>
       <h2>Privacy by default</h2>
       <ul>
-        <li>We collect only what the service needs: account details, posts, safety actions, and session records.</li>
+        <li>We collect only what the service needs: account details, posts, direct messages, safety actions, and session records.</li>
         <li>You can export your data as JSON from the Privacy & Security Center.</li>
         <li>You can delete your account and the data tied to it. Deletion cascades through posts, sessions, and related records.</li>
         <li>Passwords are stored with scrypt. Sessions use HttpOnly cookies. We do not keep plaintext credentials.</li>
         <li>New accounts receive one-time recovery codes for password reset. Only salted hashes of those codes are stored.</li>
         <li>You can limit account visibility, hide follow lists, and opt out of search indexing.</li>
+      </ul>
+      <h2>Direct messages</h2>
+      <ul>
+        <li>You can turn off all incoming messages or choose who can send them. Hard blocks stop new messages in both directions.</li>
+        <li>Messages are not end to end encrypted. A report copies just the selected message into the moderator queue as evidence.</li>
+        <li>Translation is optional and does not change the original. It runs on your device when supported, or on Giv’er’s private translation service if available. Giv’er does not save the translation.</li>
       </ul>
       <h2>Zero tracking</h2>
       <p>

@@ -82,3 +82,25 @@ Run `node scripts/verify-context-notes.mjs` against an isolated empty local serv
 ## Privacy notes
 
 Giv'er stores accounts, posts, and safety data in its own database. Session cookies are HTTP-only. Recovery codes are stored as salted hashes. Password reset works with those codes and does not need an email service. If `RESEND_API_KEY` and a sender address such as `EMAIL_FROM` are added later, email reset links can use the reserved reset-token table. Uploaded images and profile pictures are re-encoded as WebP so EXIF metadata is removed. GIPHY attachments work as described above and do not use a media proxy. Search engines are asked not to index the site.
+
+## Direct messages and translation
+
+Direct messages are text only. The default is **People I follow** (accepted follows
+only). **Everyone** allows messages from any signed-in member who is not blocked.
+**Off** rejects all incoming sends, including replies in existing threads. Hard
+blocks stop sending in both directions. Conversation history remains available
+to the participants, and account deletion removes the conversation rows through
+foreign keys. This is not end-to-end encryption. When a recipient reports a DM,
+only the selected message is copied into the moderation queue as report evidence.
+Do not log message bodies or translation responses.
+
+Where supported, Translate uses the browser’s on-device Translator API. The
+original remains unchanged and translations are not saved. For other browsers,
+including iPhone Safari, Giv’er supports an optional self-hosted
+[LibreTranslate](https://docs.libretranslate.com/) service. Run it separately on
+Fly’s private network with no public endpoint or body logging. Configure
+`DM_TRANSLATION_URL=http://<private-app>.internal:5000/translate` on Giv’er
+and provision the intended language models. No message text goes to a public
+translation service, and no machine translation runs unless a participant asks
+for it. Without this private service, unsupported browsers show an unavailable
+message. Never set `ALLOW_LOCAL_DM_TRANSLATION` outside local testing.

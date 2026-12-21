@@ -36,6 +36,7 @@ export default function SettingsPage() {
     searchIndexable: true,
     mentionPolicy: "everyone",
     replyPolicy: "everyone",
+    dmPolicy: "following",
   });
 
   useEffect(() => {
@@ -49,6 +50,7 @@ export default function SettingsPage() {
       searchIndexable: me.searchIndexable,
       mentionPolicy: me.mentionPolicy,
       replyPolicy: me.replyPolicy,
+      dmPolicy: me.dmPolicy,
     });
     api<{ sessions: SessionRow[] }>("/api/sessions").then((data) => setSessions(data.sessions));
     api<{ requests: Array<{ handle: string; displayName: string; avatarColor: string; avatarUrl: string | null }> }>("/api/requests").then((data) => setRequests(data.requests));
@@ -223,6 +225,14 @@ export default function SettingsPage() {
             <option value="following">People I follow</option>
             <option value="mentioned">Mentioned only</option>
           </select>
+        </label>
+        <label>Who can send you direct messages
+          <select className="field" value={form.dmPolicy} onChange={(e) => setForm({ ...form, dmPolicy: e.target.value })}>
+            <option value="following">People I follow</option>
+            <option value="everyone">Everyone</option>
+            <option value="off">Off</option>
+          </select>
+          <span className="small muted">Off stops all new incoming messages, including replies in existing chats. You can still read past messages.</span>
         </label>
         <button className="primary" onClick={save}>Save settings</button>
         {message ? <p className="ok">{message}</p> : null}

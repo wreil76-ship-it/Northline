@@ -7,7 +7,7 @@ export async function GET(request: Request) {
   const userId = session.user.id;
   const [profile] = await sql(
     `select handle, display_name, email, bio, province, visibility, hide_follow_lists, search_indexable,
-            mention_policy, reply_policy, created_at, avatar_id is not null as has_avatar
+            mention_policy, reply_policy, dm_policy, created_at, avatar_id is not null as has_avatar
      from users where id = $1`,
     [userId],
   );
@@ -43,6 +43,13 @@ export async function GET(request: Request) {
     "select body, source_url, status, created_at from context_notes where author_id = $1",
     [userId],
   );
+  const directMessages = await sql(
+    `select d.id, d.body, d.created_at, sender.handle as sender, recipient.handle as recipient
+      from direct_messages d join users sender on sender.id = d.sender_id
+      join users recipient on recipient.id = d.recipient_id
+      where d.sender_id = $1 or d.recipient_id = $1 order by d.created_at, d.id`,
+    [userId],
+  );
   const payload = {
     exportedAt: new Date().toISOString(),
     notice: "Privacy-aligned export of the personal data Giv'er holds for this account.",
@@ -58,6 +65,7 @@ export async function GET(request: Request) {
     keywords,
     reports,
     contextNotes,
+    directMessages,
   };
 
   return new Response(JSON.stringify(payload, null, 2), {

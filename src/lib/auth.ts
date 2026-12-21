@@ -1,4 +1,5 @@
 import { sql, sqlOne } from "./db";
+import type { DmPolicy } from "./dm-types";
 import { hashToken, newToken } from "./crypto";
 import { applyCsrfCookie, applySessionCookie, json, readCookie, SESSION_COOKIE } from "./http";
 import { SESSION_IDLE_MS, SESSION_MAX_AGE_MS, sessionExpired } from "./limits";
@@ -20,6 +21,7 @@ export type SessionUser = {
   search_indexable: boolean;
   mention_policy: "everyone" | "following" | "mentioned";
   reply_policy: "everyone" | "following" | "mentioned";
+  dm_policy: DmPolicy;
   suspended: boolean;
   warning_note: string | null;
   created_at: string;
@@ -33,7 +35,7 @@ export type SessionRecord = {
 const USER_COLUMNS = `
   u.id, u.handle, u.display_name, u.email, u.bio, u.province, u.role, u.avatar_color, u.avatar_id,
   u.visibility, u.hide_follow_lists, u.search_indexable, u.mention_policy, u.reply_policy,
-  u.suspended, u.warning_note, u.created_at
+  u.dm_policy, u.suspended, u.warning_note, u.created_at
 `;
 
 export async function pruneExpiredSessions(): Promise<void> {
@@ -112,6 +114,7 @@ export function publicUser(user: SessionUser) {
     searchIndexable: user.search_indexable,
     mentionPolicy: user.mention_policy,
     replyPolicy: user.reply_policy,
+    dmPolicy: user.dm_policy,
     warningNote: user.warning_note,
     createdAt: user.created_at,
   };

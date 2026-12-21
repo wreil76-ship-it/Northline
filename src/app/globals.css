@@ -640,3 +640,29 @@ img { max-width: 100%; display: block; }
   min-height: 44px;
 }
 .avatar-visible-file-input:focus-visible { outline: 2px solid var(--crimson); outline-offset: 2px; }
+
+/* Private messages */
+.dm-new { align-items: center; }
+.dm-new .field { flex: 1 1 10rem; min-width: 0; margin: 0; }
+.dm-time { margin-inline-start: auto; white-space: nowrap; }
+.dm-name, .dm-header { overflow-wrap: anywhere; }
+.dm-list { list-style: none; margin: 0; padding: 0 14px; }
+.dm-message {
+  margin: 10px auto 10px 0;
+  padding: 12px;
+  width: fit-content;
+  max-width: min(95%, 36rem);
+  border: 1px solid var(--line);
+  border-radius: 14px 14px 14px 4px;
+  background: var(--bg-elev);
+}
+.dm-message.outgoing { margin: 10px 0 10px auto; background: var(--bg-soft); border-radius: 14px 14px 4px 14px; }
+.dm-meta { display: flex; flex-wrap: wrap; gap: 4px 12px; }
+.dm-body { margin-block: 5px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.dm-tools { margin-top: 4px; }
+.dm-tools button { min-height: 44px; }
+.dm-translation { margin-top: 8px; padding-inline-start: 8px; border-inline-start: 3px solid var(--line); }
+.nav a[href="/messages"] { white-space: nowrap; }
+@media (max-width: 480px) {
+  .mobile-nav a { font-size: 0.69rem; overflow-wrap: anywhere; }
+}

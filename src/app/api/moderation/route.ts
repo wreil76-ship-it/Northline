@@ -9,7 +9,7 @@ export async function GET(request: Request) {
     `select r.id, r.target_type, r.category, r.details, r.status, r.outcome, r.moderator_note, r.created_at,
             reporter.handle as reporter_handle,
             target.handle as target_handle,
-            p.id as post_id, p.body as post_body, p.hidden as post_hidden, p.removed as post_removed, p.pii_flags
+            r.message_evidence, p.id as post_id, p.body as post_body, p.hidden as post_hidden, p.removed as post_removed, p.pii_flags
      from reports r
      join users reporter on reporter.id = r.reporter_id
      left join users target on target.id = r.target_user_id

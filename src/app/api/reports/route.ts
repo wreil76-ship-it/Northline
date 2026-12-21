@@ -3,6 +3,7 @@ import { sql, sqlOne } from "@/lib/db";
 import { error, json, readJson } from "@/lib/http";
 import { hitRateLimit } from "@/lib/rate-limit";
 import { blockedEitherWay, canViewAuthor, canViewPost } from "@/lib/social";
+import { validDmId } from "@/lib/direct-messages";
 import { cleanText } from "@/lib/text";
 
 const CATEGORIES = new Set(["doxxing", "harassment", "threats", "impersonation", "spam"]);
@@ -70,9 +71,19 @@ export async function POST(request: Request) {
   const category = typeof body.category === "string" ? body.category : "";
   if (!CATEGORIES.has(category)) return error("Choose a report category.", 400);
   const details = cleanText(body.details, 500);
-  const targetType = body.targetType === "profile" ? "profile" : "post";
+  const targetType = body.targetType === "message" || body.targetType === "profile" ? body.targetType : "post";
 
-  if (targetType === "post") {
+  if (targetType === "message") {
+    if (!validDmId(body.messageId)) return error("Message unavailable.", 404);
+    const report = await sqlOne(
+      `insert into reports (reporter_id, target_type, target_user_id, category, details, message_id, message_evidence)
+       select $1, 'message', d.sender_id, $3, $4, d.id, d.body from direct_messages d
+       where d.id = $2 and d.recipient_id = $1
+       on conflict (reporter_id, message_id) where message_id is not null do nothing returning id`,
+      [session.user.id, body.messageId, category, details],
+    );
+    if (!report) return error("Message unavailable or already reported.", 404);
+  } else if (targetType === "post") {
     const postId = typeof body.postId === "string" ? body.postId : "";
     const post = await sqlOne<{ id: string; author_id: string }>("select id, author_id from posts where id = $1", [postId]);
     if (!post || !(await canViewPost(session.user, post.id))) return error("Post not found.", 404);

@@ -1,5 +1,5 @@
 import { isResponse, requireUser } from "@/lib/guard";
-import { sql, sqlOne } from "@/lib/db";
+import { sql, sqlOne, withTransaction } from "@/lib/db";
 import { error, json, readJson } from "@/lib/http";
 import { normalizeHandle } from "@/lib/text";
 import { blockedEitherWay } from "@/lib/social";
@@ -45,15 +45,13 @@ export async function POST(request: Request, context: { params: Promise<{ handle
     return json({ muted: false });
   }
   if (action === "block") {
-    await sql("insert into blocks (blocker_id, blocked_id) values ($1, $2) on conflict do nothing", [
-      session.user.id,
-      target.id,
-    ]);
-    await sql("delete from follows where (follower_id = $1 and followee_id = $2) or (follower_id = $2 and followee_id = $1)", [
-      session.user.id,
-      target.id,
-    ]);
-    await sql("delete from mutes where muter_id = $1 and muted_id = $2", [session.user.id, target.id]);
+    await withTransaction(async (query) => {
+      const pair = [session.user.id, target.id];
+      await query("select id from users where id in ($1, $2) order by id for update", pair);
+      await query("insert into blocks (blocker_id, blocked_id) values ($1, $2) on conflict do nothing", pair);
+      await query("delete from follows where (follower_id = $1 and followee_id = $2) or (follower_id = $2 and followee_id = $1)", pair);
+      await query("delete from mutes where muter_id = $1 and muted_id = $2", pair);
+    });
     return json({ blocked: true });
   }
   if (action === "unblock") {

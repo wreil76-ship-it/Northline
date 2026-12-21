@@ -130,6 +130,7 @@ function ProfileView({ handle }: { handle: string }) {
                   <button className={profile.followStatus ? "ghost" : "primary"} disabled={busy || profile.blocked} onClick={() => relate(profile.followStatus ? "unfollow" : "follow")}>
                     {profile.followStatus === "pending" ? "Requested" : profile.followStatus ? "Following" : "Follow"}
                   </button>
+                  <Link className="ghost profile-edit" href={`/messages/${encodeURIComponent(profile.handle)}`}>Message</Link>
                   <button className="ghost" disabled={busy} onClick={() => relate(profile.muted ? "unmute" : "mute")}>{profile.muted ? "Unmute" : "Mute"}</button>
                   <button className="danger" disabled={busy} onClick={() => relate(profile.blocked ? "unblock" : "block")}>{profile.blocked ? "Unblock" : "Hard block"}</button>
                   <button className="ghost" disabled={busy} aria-expanded={reportOpen} aria-controls="profile-report" onClick={() => setReportOpen((value) => !value)}>Report</button>
