@@ -685,3 +685,15 @@ img { max-width: 100%; display: block; }
   min-height: 40px;
   margin-top: 5px;
 }
+
+.dm-badge {
+  display: inline-block;
+  margin-inline-start: 0.25rem;
+  padding: 0 0.3rem;
+  border-radius: 999px;
+  background: var(--crimson);
+  color: white;
+  font-size: 0.65rem;
+  font-weight: 700;
+  line-height: 1.35;
+}

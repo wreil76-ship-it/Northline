@@ -18,10 +18,10 @@ export async function GET(request: Request, context: Context) {
   if (before !== null && !validDmId(before)) return error("Invalid message cursor.", 400);
   const messages = await sql<DirectMessage>(
     `with conversation as (
-       select id, body, sender_id, created_at from direct_messages
+       select id, body, sender_id, created_at, unread from direct_messages
        where (sender_id = $1 and recipient_id = $2) or (sender_id = $2 and recipient_id = $1)
      )
-     select id, body, (sender_id = $1) as outgoing, created_at as "createdAt"
+     select id, body, (sender_id = $1) as outgoing, (sender_id <> $1 and unread) as unread, created_at as "createdAt"
        from conversation
        where $3::uuid is null or (created_at, id) < (select created_at, id from conversation where id = $3::uuid)
        order by created_at desc, id desc limit 41`,
@@ -29,6 +29,28 @@ export async function GET(request: Request, context: Context) {
   );
   return json({ person: dmPerson(peer), canSend: peer.can_send, serverTranslation: Boolean(dmTranslationEndpoint()),
     older: messages.length > 40, messages: messages.slice(0, 40).reverse() });
+}
+
+export async function PATCH(request: Request, context: Context) {
+  const session = await requireUser(request, { mutate: true });
+  if (isResponse(session)) return session;
+  const viewer = session.user.id;
+  const input = await readJson(request);
+  if (!validDmId(input?.through)) return error("Invalid message reference.", 400);
+  const peer = await dmPeer(viewer, dmHandle((await context.params).handle));
+  if (!peer) return error("Conversation unavailable.", 404);
+  // The marker must be an incoming message in this exact conversation. A
+  // message that arrives after the loaded marker stays unread.
+  await sql(
+    `update direct_messages d set unread = false
+     where d.recipient_id = $1 and d.sender_id = $2 and d.unread
+       and (d.created_at, d.id) <= (
+         select created_at, id from direct_messages
+         where id = $3 and recipient_id = $1 and sender_id = $2
+       )`,
+    [viewer, peer.id, input.through],
+  );
+  return json({ ok: true });
 }
 
 export async function POST(request: Request, context: Context) {

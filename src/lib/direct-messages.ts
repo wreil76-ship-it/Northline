@@ -38,8 +38,24 @@ export async function dmPeer(viewer: string, handle: string) {
   );
 }
 
+const noDmBlock = (peer: string) => `not exists (
+  select 1 from blocks b
+  where (b.blocker_id = $1 and b.blocked_id = ${peer})
+     or (b.blocker_id = ${peer} and b.blocked_id = $1)
+)`;
+
+export async function dmUnreadCount(viewer: string) {
+  const row = await sqlOne<{ total: number }>(
+    `select count(distinct d.sender_id)::int as total
+       from direct_messages d join users u on u.id = d.sender_id
+      where d.recipient_id = $1 and d.unread and not u.suspended and ${noDmBlock("u.id")}`,
+    [viewer],
+  );
+  return row?.total ?? 0;
+}
+
 export async function dmInbox(viewer: string) {
-  const rows = await sql<Peer & { updated_at: string }>(
+  const rows = await sql<Peer & { updated_at: string; unread: boolean }>(
     `with threads as (
        select peer_id, max(created_at) as updated_at from (
          select recipient_id as peer_id, created_at from direct_messages where sender_id = $1
@@ -47,9 +63,12 @@ export async function dmInbox(viewer: string) {
          select sender_id as peer_id, created_at from direct_messages where recipient_id = $1
        ) x group by peer_id
      )
-     select u.id, u.handle, u.display_name, u.avatar_color, u.avatar_id, t.updated_at
+     select u.id, u.handle, u.display_name, u.avatar_color, u.avatar_id, t.updated_at,
+            (${noDmBlock("u.id")} and exists (
+              select 1 from direct_messages d where d.recipient_id = $1 and d.sender_id = u.id and d.unread
+            )) as unread
      from threads t join users u on u.id = t.peer_id
      where not u.suspended order by t.updated_at desc, u.id limit 100`, [viewer],
   );
-  return rows.map((row) => ({ ...dmPerson(row), updatedAt: row.updated_at }));
+  return rows.map((row) => ({ ...dmPerson(row), updatedAt: row.updated_at, unread: row.unread }));
 }
