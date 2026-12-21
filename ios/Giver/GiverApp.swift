@@ -381,7 +381,8 @@ struct ProfileScreen: View {
                 if let profile = data?.profile {
                     if !profile.bio.isEmpty { Text(profile.bio) }
                     if let following = profile.following, let followers = profile.followers {
-                        Text("\(following) Following   \(followers) Followers").font(.subheadline)
+                        Text("\(following) Crew · \(followers) Crowd").font(.subheadline)
+                            .accessibilityLabel("Crew: \(following) accounts this person follows. Crowd: \(followers) accounts following this person.")
                     }
                     if !profile.canView { Label("Posts are private", systemImage: "lock") }
                 } else if failed {
