@@ -1,6 +1,6 @@
 "use client";
 
-import { useSearchParams } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useRef, useState } from "react";
 import { Composer } from "@/components/Composer";
 import { PostCard, type Post } from "@/components/PostCard";
@@ -12,8 +12,12 @@ type FollowStatus = "accepted" | "pending";
 function HomeInner() {
   const { me } = useMe();
   const params = useSearchParams();
+  const router = useRouter();
   const [tab, setTab] = useState<"latest" | "following">("latest");
-  const [location, setLocation] = useState(params.get("location") || params.get("province") || "");
+  const location = params.get("location") || params.get("province") || "";
+  const canadaOnly = params.get("scope") === "canada";
+  const [loading, setLoading] = useState(true);
+  const [feedRevision, setFeedRevision] = useState(0);
   const [posts, setPosts] = useState<Post[]>([]);
   const [quote, setQuote] = useState<Post | null>(null);
   const [error, setError] = useState("");
@@ -54,22 +58,33 @@ function HomeInner() {
     </button>;
   }
 
-  async function load(nextTab = tab, nextLocation = location) {
-    try {
-      const query = nextLocation ? `&location=${encodeURIComponent(nextLocation)}` : "";
-      const data = await api<{ posts: Post[] }>(`/api/feed?tab=${nextTab}${query}`);
-      setPosts(data.posts);
-      setError("");
-    } catch (err) {
-      setError((err as Error).message);
-    }
+  function setScope(canada: boolean) {
+    if (canada === canadaOnly && !location) return;
+    const next = new URLSearchParams(params.toString());
+    next.delete("location");
+    next.delete("province");
+    if (canada) next.set("scope", "canada");
+    else next.delete("scope");
+    const query = next.toString();
+    router.replace(query ? `/\?${query}` : "/", { scroll: false });
   }
 
   useEffect(() => {
-    const next = params.get("location") || params.get("province") || "";
-    setLocation(next);
-    if (me) load(tab, next);
-  }, [me, params, tab]);
+    if (!me) return;
+    const controller = new AbortController();
+    const query = new URLSearchParams({ tab });
+    if (canadaOnly) query.set("scope", "canada");
+    if (location) query.set("location", location);
+    setLoading(true);
+    setError("");
+    api<{ posts: Post[] }>(`/api/feed?${query.toString()}`, { signal: controller.signal })
+      .then(({ posts }) => { if (!controller.signal.aborted) setPosts(posts); })
+      .catch((err: Error) => {
+        if (!controller.signal.aborted) { setPosts([]); setError(err.message); }
+      })
+      .finally(() => { if (!controller.signal.aborted) setLoading(false); });
+    return () => controller.abort();
+  }, [me, tab, location, canadaOnly, feedRevision]);
 
   if (!me) return null;
 
@@ -84,37 +99,33 @@ function HomeInner() {
       </div>
       <div className="panel">
         <div className="chips">
-          <button
-            className={!location ? "active" : ""}
-            onClick={() => {
-              setLocation("");
-              load(tab, "");
-            }}
-          >
-            Anywhere
-          </button>
-          {location ? <button className="active">{location}</button> : null}
+          <button type="button" className={!location && !canadaOnly ? "active" : ""}
+            aria-pressed={!location && !canadaOnly} onClick={() => setScope(false)}>Anywhere</button>
+          <button type="button" className={canadaOnly ? "active" : ""}
+            aria-pressed={canadaOnly} onClick={() => setScope(true)}>🇨🇦 Canada only</button>
+          {location ? <span className="badge">{location}</span> : null}
         </div>
+        {canadaOnly ? <p className="small muted">Shows posts with a Canadian location shared by the author. No GPS used.</p> : null}
       </div>
       <Composer
         quote={quote}
         defaultReplyControl={me.replyPolicy}
-        onPosted={(post) => {
+        onPosted={() => {
           setQuote(null);
-          setPosts((current) => [post, ...current]);
+          setFeedRevision((value) => value + 1);
         }}
       />
       {error ? <p className="panel error">{error}</p> : null}
       {followMessage ? <p className={followMessage.error ? "panel error" : "sr-only"}
         role={followMessage.error ? "alert" : "status"}>{followMessage.text}</p> : null}
-      {posts.length === 0 ? (
+      {loading ? <div className="empty" role="status">Loading feed…</div> : null}
+      {!loading && !error && posts.length === 0 ? (
         <div className="empty">
-          {location
-            ? "No posts from this location yet."
-            : "The feed is quiet. Write the first post on Giv'er."}
+          {canadaOnly ? "No posts with a Canadian location here yet. Switch to Anywhere to see more."
+            : location ? "No posts from this location yet." : "The feed is quiet. Write the first post on Giv’er."}
         </div>
       ) : null}
-      {posts.map((post) => (
+      {!loading && posts.map((post) => (
         <PostCard
           key={`${post.id}-${post.boostedBy ?? "orig"}`}
           post={post}
