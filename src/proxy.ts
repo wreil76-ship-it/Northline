@@ -3,6 +3,7 @@ import type { NextRequest } from "next/server";
 import { isAdminUser } from "./lib/admin";
 import { GIPHY_MEDIA_CSP } from "./lib/giphy-id";
 import { getSession } from "./lib/auth";
+import { isIndexablePage, PUBLIC_CRAWLER_FILES } from "./lib/public-pages";
 
 const SESSION_COOKIE = "nl_session";
 
@@ -12,13 +13,19 @@ export async function proxy(request: NextRequest) {
   const adminPath = path === "/admin" || path.startsWith("/api/admin");
   if (adminPath) {
     const denied = await adminDeniedResponse(request, path);
-    if (denied) return applySecurityHeaders(denied, nonce);
+    if (denied) {
+      denied.headers.set("X-Robots-Tag", "noindex, nofollow");
+      return applySecurityHeaders(denied, nonce);
+    }
   }
 
   const requestHeaders = new Headers(request.headers);
   requestHeaders.set("x-nonce", nonce);
 
   const response = NextResponse.next({ request: { headers: requestHeaders } });
+  const publicFile = PUBLIC_CRAWLER_FILES.some((file) => file === path);
+  const publicPage = isIndexablePage(path) && !request.nextUrl.search;
+  if (!publicFile && !publicPage) response.headers.set("X-Robots-Tag", "noindex, nofollow");
   return applySecurityHeaders(response, nonce);
 }
 

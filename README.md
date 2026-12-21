@@ -104,3 +104,12 @@ and provision the intended language models. No message text goes to a public
 translation service, and no machine translation runs unless a participant asks
 for it. Without this private service, unsupported browsers show an unavailable
 message. Never set `ALLOW_LOCAL_DM_TRANSLATION` outside local testing.
+
+## Public search visibility
+
+The homepage and Privacy & Safety Charter are Giv’er’s only indexable HTML pages.
+The canonical URLs and sitemap use `https://joingiver.ca`. All other routes
+retain the default noindex metadata; the proxy also sends noindex on private
+routes. The robots allowlist and sitemap use `src/lib/public-pages.ts`. Do not
+add member, post, account, or message URLs to the sitemap. Sign-in, not
+robots.txt, is what protects member data.
