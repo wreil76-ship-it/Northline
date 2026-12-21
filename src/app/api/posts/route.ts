@@ -23,6 +23,7 @@ export async function POST(request: Request) {
     quoteOfId: typeof body.quoteOfId === "string" ? body.quoteOfId : null,
     replyControl,
     mediaId: typeof body.mediaId === "string" ? body.mediaId : null,
+    giphyId: body.giphyId,
     confirmPii: body.confirmPii === true,
   });
   if (result.error) return json({ error: result.error, piiFlags: result.piiFlags ?? [] }, result.status);

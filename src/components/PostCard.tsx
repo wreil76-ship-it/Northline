@@ -3,7 +3,10 @@
 import Link from "next/link";
 import { useState } from "react";
 import { api } from "@/lib/client";
+import { GiphyMedia } from "./GiphyMedia";
 import { Avatar } from "./Avatar";
+import type { Reaction, ReactionCounts } from "@/lib/reactions";
+import { ReactionButton } from "./ReactionButton";
 import { RichText, timeAgo } from "./RichText";
 
 export type Post = {
@@ -16,6 +19,7 @@ export type Post = {
   removed: boolean;
   piiFlags: string[];
   mediaId: string | null;
+  giphyId?: string | null;
   metadataStripped: boolean;
   author: {
     handle: string;
@@ -25,6 +29,8 @@ export type Post = {
     province: string | null;
   };
   likeCount: number;
+  reaction: Reaction | null;
+  reactionCounts: ReactionCounts;
   boostCount: number;
   replyCount: number;
   liked: boolean;
@@ -41,6 +47,7 @@ export type Post = {
     removed: boolean;
     unavailable?: boolean;
     mediaId?: string | null;
+    giphyId?: string | null;
   };
 };
 
@@ -66,10 +73,10 @@ export function PostCard({
   const [details, setDetails] = useState("");
   const [message, setMessage] = useState("");
 
-  async function react(action: "like" | "boost" | "bookmark") {
+  async function react(action: "reaction" | "boost" | "bookmark", reaction?: Reaction | null) {
     const result = await api<{ post: Post }>(`/api/posts/${post.id}/react`, {
       method: "POST",
-      body: JSON.stringify({ action }),
+      body: JSON.stringify({ action, reaction }),
     });
     onChange?.(result.post);
   }
@@ -109,6 +116,7 @@ export function PostCard({
         {post.removed ? <p className="muted">This post was removed.</p> : <p><RichText text={post.body} /></p>}
         {post.piiFlags.length > 0 ? <span className="badge warn">Personal-info safeguard flagged this post</span> : null}
         {post.hidden ? <span className="badge warn">Hidden by moderation</span> : null}
+        {post.giphyId ? <GiphyMedia key={post.giphyId} id={post.giphyId} /> : null}
         {post.mediaId ? (
           <div className="media">
             <img src={`/api/media/${post.mediaId}`} alt="Post image" />
@@ -134,6 +142,7 @@ export function PostCard({
                 </div>
               </div>
               <div>{post.quote.removed ? "Quoted post removed" : post.quote.body}</div>
+              {post.quote.giphyId && !post.quote.removed ? <GiphyMedia key={post.quote.giphyId} id={post.quote.giphyId} /> : null}
               {post.quote.mediaId && !post.quote.removed ? (
                 <div className="media">
                   <img src={`/api/media/${post.quote.mediaId}`} alt="Quoted post image" />
@@ -143,9 +152,14 @@ export function PostCard({
           )
         ) : null}
         <div className="actions">
-          <button className={post.liked ? "on" : ""} onClick={() => react("like")}>
-            Like {post.likeCount}
-          </button>
+          {!post.removed ? (
+            <ReactionButton
+              current={post.reaction}
+              total={post.likeCount}
+              counts={post.reactionCounts}
+              onReact={(reaction) => react("reaction", reaction)}
+            />
+          ) : null}
           <button className={post.boosted ? "on" : ""} onClick={() => react("boost")}>
             Boost {post.boostCount}
           </button>

@@ -18,6 +18,8 @@ export async function isAdminUser(user: AdminIdentity): Promise<boolean> {
   if (handles.length > 0) {
     return handles.includes(user.handle.toLowerCase());
   }
+  // On a public deployment, signup order must never choose the site owner.
+  if (process.env.NODE_ENV === "production") return false;
   if (user.role === "moderator") return true;
   const earliest = await sqlOne<{ id: string }>(
     "select id from users order by created_at asc, id asc limit 1",

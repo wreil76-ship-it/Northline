@@ -2,6 +2,8 @@
 
 import { useState } from "react";
 import { api } from "@/lib/client";
+import { GiphyMedia } from "./GiphyMedia";
+import type { GiphyGif } from "@/lib/giphy-client";
 import { GifPicker } from "./GifPicker";
 import type { Post } from "./PostCard";
 
@@ -20,7 +22,7 @@ export function Composer({
   const [replyControl, setReplyControl] = useState(defaultReplyControl || "everyone");
   const [mediaId, setMediaId] = useState<string | null>(null);
   const [preview, setPreview] = useState<string | null>(null);
-  const [previewNote, setPreviewNote] = useState("Metadata stripped on upload");
+  const [gif, setGif] = useState<GiphyGif | null>(null);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [error, setError] = useState("");
   const [pii, setPii] = useState<string[]>([]);
@@ -30,7 +32,7 @@ export function Composer({
     if (preview?.startsWith("blob:")) URL.revokeObjectURL(preview);
     setMediaId(null);
     setPreview(null);
-    setPreviewNote("Metadata stripped on upload");
+    setGif(null);
   }
 
   async function upload(file: File) {
@@ -40,27 +42,14 @@ export function Composer({
     if (preview?.startsWith("blob:")) URL.revokeObjectURL(preview);
     setMediaId(result.id);
     setPreview(URL.createObjectURL(file));
-    setPreviewNote("Metadata stripped on upload");
+    setGif(null);
   }
 
-  async function attachGif(id: string) {
-    setBusy(true);
+  function attachGif(selection: GiphyGif) {
+    clearMedia();
+    setGif(selection);
     setError("");
-    try {
-      const result = await api<{ id: string }>("/api/giphy/attach", {
-        method: "POST",
-        body: JSON.stringify({ id }),
-      });
-      if (preview?.startsWith("blob:")) URL.revokeObjectURL(preview);
-      setMediaId(result.id);
-      setPreview(`/api/media/${result.id}`);
-      setPreviewNote("GIF saved on Giv'er");
-      setPickerOpen(false);
-    } catch (err) {
-      setError((err as Error).message);
-    } finally {
-      setBusy(false);
-    }
+    setPickerOpen(false);
   }
 
   async function submit(confirmPii = false) {
@@ -75,6 +64,7 @@ export function Composer({
           quoteOfId: quote?.id,
           replyControl,
           mediaId,
+          giphyId: gif?.id ?? null,
           confirmPii,
         }),
       });
@@ -100,11 +90,11 @@ export function Composer({
         onChange={(e) => setBody(e.target.value)}
         placeholder={replyToId ? "Write a reply" : "What is happening where you are?"}
       />
-      {preview ? (
+      {preview || gif ? (
         <div className="media">
-          <img src={preview} alt="Upload preview" />
+          {gif ? <GiphyMedia key={String(gif.id)} id={String(gif.id)} selected={gif} /> : <img src={preview ?? undefined} alt="Upload preview" />}
           <div className="spread" style={{ padding: "6px 10px" }}>
-            <div className="small muted">{previewNote}</div>
+            <div className="small muted">{gif ? "GIF attachment" : "Metadata stripped on upload"}</div>
             <button className="ghost" type="button" onClick={clearMedia}>
               Remove
             </button>
@@ -159,9 +149,7 @@ export function Composer({
       {pickerOpen ? (
         <GifPicker
           onClose={() => setPickerOpen(false)}
-          onSelect={(gif) => {
-            attachGif(gif.id).catch((err: Error) => setError(err.message));
-          }}
+          onSelect={attachGif}
         />
       ) : null}
     </div>

@@ -34,7 +34,7 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
     await sql("update posts set hidden = true where id = $1", [report.target_post_id]);
   }
   if (action === "remove" && report.target_post_id) {
-    await sql("update posts set removed = true, hidden = true where id = $1", [report.target_post_id]);
+    await sql("update posts set removed = true, giphy_id = null, hidden = true where id = $1", [report.target_post_id]);
   }
   if (action === "warn" && report.target_user_id) {
     await sql("update users set warning_note = $2 where id = $1", [report.target_user_id, note]);
