@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { api } from "@/lib/client";
 import { GiphyMedia } from "./GiphyMedia";
 import { Avatar } from "./Avatar";
@@ -28,6 +28,7 @@ export type Post = {
   author: {
     handle: string;
     displayName: string;
+    followStatus?: "accepted" | "pending" | null;
     avatarColor: string;
     avatarUrl?: string | null;
     province: string | null;
@@ -67,10 +68,12 @@ export function PostCard({
   post,
   onChange,
   onQuote,
+  authorAction,
 }: {
   post: Post;
   onChange?: (post: Post) => void;
   onQuote?: (post: Post) => void;
+  authorAction?: ReactNode;
 }) {
   const [reporting, setReporting] = useState(false);
   const [category, setCategory] = useState("doxxing");
@@ -105,9 +108,12 @@ export function PostCard({
         {post.boostedBy ? <div className="small muted">Boosted by @{post.boostedBy}</div> : null}
         <div className="spread">
           <div>
-            <Link href={`/u/${post.author.handle}`}>
-              <h2>{post.author.displayName}</h2>
-            </Link>
+            <div className="post-author-line">
+              <Link href={`/u/${post.author.handle}`}>
+                <h2>{post.author.displayName}</h2>
+              </Link>
+              {authorAction}
+            </div>
             <div className="small muted">
               @{post.author.handle} · {timeAgo(post.createdAt)}
               {post.province ? ` · ${post.province}` : ""}

@@ -2,6 +2,7 @@ import { isResponse, requireUser } from "@/lib/guard";
 import { sql, sqlOne } from "@/lib/db";
 import { error, json, readJson } from "@/lib/http";
 import { normalizeHandle } from "@/lib/text";
+import { blockedEitherWay } from "@/lib/social";
 
 export async function POST(request: Request, context: { params: Promise<{ handle: string }> }) {
   const session = await requireUser(request, { mutate: true });
@@ -17,13 +18,16 @@ export async function POST(request: Request, context: { params: Promise<{ handle
   if (target.id === session.user.id) return error("You cannot do that to your own account.", 400);
 
   if (action === "follow") {
+    if (await blockedEitherWay(session.user.id, target.id)) return error("Account not found.", 404);
     const status = target.visibility === "approved" ? "pending" : "accepted";
-    await sql(
+    const result = await sqlOne<{ status: "accepted" | "pending" }>(
       `insert into follows (follower_id, followee_id, status) values ($1, $2, $3)
-       on conflict (follower_id, followee_id) do update set status = excluded.status`,
+       on conflict (follower_id, followee_id) do update set status =
+         case when follows.status = 'accepted' then 'accepted' else excluded.status end
+       returning status`,
       [session.user.id, target.id, status],
     );
-    return json({ status });
+    return result ? json(result) : error("Could not follow this account.", 500);
   }
   if (action === "unfollow") {
     await sql("delete from follows where follower_id = $1 and followee_id = $2", [session.user.id, target.id]);
