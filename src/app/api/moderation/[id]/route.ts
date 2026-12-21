@@ -25,6 +25,7 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
     status: string;
   }>("select id, target_post_id, target_user_id, status from reports where id = $1", [id]);
   if (!report) return error("Report not found.", 404);
+  if ((action === "hide" || action === "remove") && !report.target_post_id) return error("Choose an account action for this report.", 400);
 
   if (action === "review") {
     await sql("update reports set status = 'reviewing', moderator_id = $2 where id = $1", [id, session.user.id]);

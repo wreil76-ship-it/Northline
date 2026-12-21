@@ -4,6 +4,7 @@ import Link from "next/link";
 import { canReviewContext, mobileModeratorLink } from "@/lib/staff-navigation";
 import { usePathname, useRouter } from "next/navigation";
 import { createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
+import type { DmPolicy } from "@/lib/dm-types";
 import { api, ensureCsrf } from "@/lib/client";
 import { Avatar } from "./Avatar";
 import { Logo } from "./Logo";
@@ -26,6 +27,7 @@ export type Me = {
   searchIndexable: boolean;
   mentionPolicy: string;
   replyPolicy: string;
+  dmPolicy: DmPolicy;
   warningNote: string | null;
   isAdmin?: boolean;
 };
@@ -138,6 +140,7 @@ export function AppFrame({ children }: { children: React.ReactNode }) {
   const links = [
     ["/", "Home"],
     ["/search", "Search"],
+    ["/messages", "Messages"],
     ["/bookmarks", "Bookmarks"],
     ["/safety", "Safety Center"],
     ["/settings", "Privacy"],
@@ -182,7 +185,7 @@ export function AppFrame({ children }: { children: React.ReactNode }) {
           </Link>
           <nav className="nav">
             {links.map(([href, label]) => (
-              <Link key={href} href={href} className={pathname === href ? "active" : ""}>
+              <Link key={href} href={href} className={pathname === href || (href === "/messages" && pathname.startsWith("/messages/")) ? "active" : ""}>
                 <span>{label}</span>
               </Link>
             ))}
@@ -253,6 +256,7 @@ export function AppFrame({ children }: { children: React.ReactNode }) {
       <nav className="mobile-nav">
         <Link href="/" className={pathname === "/" ? "active" : ""}>Home</Link>
         <Link href="/search" className={pathname === "/search" ? "active" : ""}>Search</Link>
+        <Link href="/messages" className={pathname.startsWith("/messages") ? "active" : ""}>Messages</Link>
         <Link href="/bookmarks" className={pathname === "/bookmarks" ? "active" : ""}>Saved</Link>
         <Link href="/safety" className={pathname === "/safety" ? "active" : ""}>Safety</Link>
         <Link href="/settings" className={pathname === "/settings" ? "active" : ""}>Privacy</Link>

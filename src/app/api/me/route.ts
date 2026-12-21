@@ -41,9 +41,13 @@ export async function PATCH(request: Request) {
   const hideFollowLists = typeof body.hideFollowLists === "boolean" ? body.hideFollowLists : session.user.hide_follow_lists;
   const searchIndexable = typeof body.searchIndexable === "boolean" ? body.searchIndexable : session.user.search_indexable;
 
+  const dmPolicy = body.dmPolicy;
+  if (dmPolicy !== undefined && dmPolicy !== "following" && dmPolicy !== "everyone" && dmPolicy !== "off") {
+    return error("Choose who may send you messages.", 400);
+  }
   await sql(
     `update users set display_name = $2, bio = $3, province = $4, visibility = $5,
-       hide_follow_lists = $6, search_indexable = $7, mention_policy = $8, reply_policy = $9
+       hide_follow_lists = $6, search_indexable = $7, mention_policy = $8, reply_policy = $9, dm_policy = coalesce($10::text, dm_policy)
      where id = $1`,
     [
       session.user.id,
@@ -55,6 +59,7 @@ export async function PATCH(request: Request) {
       searchIndexable,
       mentionPolicy,
       replyPolicy,
+      dmPolicy ?? null,
     ],
   );
   return json({ ok: true });

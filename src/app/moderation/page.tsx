@@ -13,6 +13,8 @@ type QueueItem = {
   reporter_handle: string;
   target_handle: string | null;
   post_body: string | null;
+  post_id: string | null;
+  message_evidence: string | null;
   post_hidden: boolean | null;
   pii_flags: string[] | null;
   outcome: string | null;
@@ -70,7 +72,8 @@ export default function ModerationPage() {
             <span className="badge">{report.status}</span>
           </div>
           <p className="small muted">Reported by @{report.reporter_handle} · target @{report.target_handle}</p>
-          <p>{report.post_body || "Profile report"}</p>
+          <p>{report.message_evidence ? "Reported direct message" : report.post_body || "Profile report"}</p>
+          {report.message_evidence ? <p className="dm-body">{report.message_evidence}</p> : null}
           {report.pii_flags && report.pii_flags.length > 0 ? <span className="badge warn">PII flags: {report.pii_flags.join(", ")}</span> : null}
           {report.details ? <p className="small">{report.details}</p> : null}
           {report.outcome ? <p className="small ok">Outcome: {report.outcome}</p> : null}
@@ -79,8 +82,8 @@ export default function ModerationPage() {
               <textarea className="field" placeholder="Written reason" value={notes[report.id] || ""} onChange={(e) => setNotes({ ...notes, [report.id]: e.target.value })} />
               <div className="row">
                 <button className="ghost" onClick={() => act(report.id, "review")}>Mark reviewing</button>
-                <button className="ghost" onClick={() => act(report.id, "hide")}>Hide post</button>
-                <button className="danger" onClick={() => act(report.id, "remove")}>Remove post</button>
+                {report.post_id ? <button className="ghost" onClick={() => act(report.id, "hide")}>Hide post</button> : null}
+                {report.post_id ? <button className="danger" onClick={() => act(report.id, "remove")}>Remove post</button> : null}
                 <button className="ghost" onClick={() => act(report.id, "warn")}>Warn user</button>
                 <button className="danger" onClick={() => act(report.id, "suspend")}>Suspend account</button>
                 <button className="ghost" onClick={() => act(report.id, "dismiss")}>Dismiss</button>

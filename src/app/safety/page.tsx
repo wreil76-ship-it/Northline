@@ -85,7 +85,7 @@ export default function SafetyPage() {
             </div>
             <p className="small">
               {report.post_body ||
-                (report.target_type === "post" ? "Post unavailable." : `Profile @${report.target_handle}`)}
+                (report.target_type === "post" ? "Post unavailable." : report.target_type === "message" ? `Direct message from @${report.target_handle ?? "deleted account"}` : `Profile @${report.target_handle}`)}
             </p>
             {report.outcome ? <p className="small">Outcome: {report.outcome}</p> : <p className="small muted">Waiting for a moderator review.</p>}
             {report.moderator_note ? <p className="small muted">Moderator note: {report.moderator_note}</p> : null}
