@@ -224,7 +224,7 @@ struct ComposeScreen: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.disabled(waiting) }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button(waiting ? "Posting…" : "Post") {
+                    Button(waiting ? "Posting…" : "Full Send") {
                         waiting = true
                         Task {
                             defer { waiting = false }
