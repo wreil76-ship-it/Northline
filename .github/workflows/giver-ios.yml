@@ -1,0 +1,23 @@
+name: Giv’er iPhone checks
+on:
+  pull_request:
+    paths: [ios/**, .github/workflows/giver-ios.yml]
+  push:
+    branches: [dot/giver-ios]
+    paths: [ios/**, .github/workflows/giver-ios.yml]
+permissions:
+  contents: read
+jobs:
+  simulator:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Test Swift API contracts
+        run: swift test --package-path ios
+      - name: Generate Xcode project
+        run: |
+          brew install xcodegen
+          xcodegen generate --spec ios/project.yml --project ios
+      - name: Compile for iPhone Simulator
+        run: xcodebuild -project ios/Giver.xcodeproj -scheme Giver -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build
