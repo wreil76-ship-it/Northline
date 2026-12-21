@@ -157,13 +157,14 @@ export default function SettingsPage() {
           />
           <div className="stack">
             <p className="small muted">Your photo is resized on this device before upload. Location data is not included in the saved image.</p>
-            <label className="ghost" style={{ padding: "7px 12px", borderRadius: 999, border: "1px solid var(--line)", width: "fit-content" }}>
+            <label className="ghost avatar-native-picker">
               {avatarPreparing ? "Preparing photo…" : me.avatarUrl || avatarFile ? "Choose a new photo" : "Choose a photo"}
               <input
                 type="file"
+                className="avatar-native-picker-input"
+                aria-label="Choose profile photo"
                 accept="image/*"
                 disabled={avatarBusy || avatarPreparing}
-                hidden
                 onChange={(event) => {
                   const file = event.target.files?.[0];
                   event.target.value = "";

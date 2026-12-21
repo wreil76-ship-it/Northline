@@ -28,7 +28,7 @@ URL.revokeObjectURL = (url) => { revoked++; revoke(url); };
 globalThis.Image = class {
   naturalWidth = 6000;
   naturalHeight = 4000;
-  async decode() {}
+  set src(_url) { queueMicrotask(() => this.onload()); }
 };
 globalThis.document = {
   createElement(tag) {
@@ -49,7 +49,7 @@ assert.deepEqual(drawing, [1000, 0, 4000, 4000, 0, 0, 512, 512]);
 assert.equal(result.name, "profile.png");
 assert.equal(revoked, 1);
 await assert.rejects(prepareAvatar({ size: AVATAR_INPUT_LIMIT + 1 }), /25 MB/);
-globalThis.Image = class { async decode() { throw new Error("Unsupported"); } };
+globalThis.Image = class { set src(_url) { queueMicrotask(() => this.onerror()); } };
 await assert.rejects(prepareAvatar(file), /couldn’t read/);
 assert.equal(revoked, 2);
 console.log("avatar client: crop, fallback, cleanup and ambiguous upload responses verified");
