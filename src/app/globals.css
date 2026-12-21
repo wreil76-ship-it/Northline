@@ -578,3 +578,15 @@ img { max-width: 100%; display: block; }
 .giphy-placeholder { display: grid; place-items: center; min-height: 76px; }
 .giphy-attribution { width: 136px; height: auto; margin-block: 6px; background: #111; border-radius: 4px; }
 .giphy-play { margin-block: 4px; }
+.follow-count { display: inline-flex; align-items: center; gap: 5px; min-height: 44px; padding-inline: 10px; border: 1px solid var(--line); border-radius: 999px; color: var(--muted); }
+.follow-count:hover, .follow-list-person:hover { background: var(--bg-soft); }
+.follow-count:focus-visible, .follow-list-tabs a:focus-visible, .follow-list-person:focus-visible { outline: 2px solid var(--crimson); outline-offset: -2px; }
+.follow-list-tabs { display: grid; grid-template-columns: 1fr 1fr; border-bottom: 1px solid var(--line); }
+.follow-list-tabs a { padding: 13px 8px; text-align: center; color: var(--muted); border-bottom: 3px solid transparent; }
+.follow-list-tabs a[aria-current="page"] { color: var(--text); border-bottom-color: var(--crimson); font-weight: 600; }
+.follow-list-members { margin: 0; padding: 0; list-style: none; }
+.follow-list-person { display: flex; gap: 12px; align-items: center; padding: 12px 16px; border-bottom: 1px solid var(--line); color: var(--text); }
+.follow-list-person .avatar { flex-shrink: 0; }
+.follow-list-person > span { min-width: 0; overflow-wrap: anywhere; }
+.follow-list-person > span > span { display: block; }
+.follow-list-pages { justify-content: center; padding: 12px; }

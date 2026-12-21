@@ -151,8 +151,8 @@ function ProfileView({ handle }: { handle: string }) {
             <div className="row small muted profile-meta">
               {profile.followers === null ? <span>Follow lists hidden</span> : (
                 <>
-                  <span><strong>{profile.following}</strong> following</span>
-                  <span><strong>{profile.followers}</strong> {profile.followers === 1 ? "follower" : "followers"}</span>
+                  <Link className="follow-count" href={`/u/${encodeURIComponent(profile.handle)}/following`}><strong>{profile.following}</strong> Following</Link>
+                  <Link className="follow-count" href={`/u/${encodeURIComponent(profile.handle)}/followers`}><strong>{profile.followers}</strong> {profile.followers === 1 ? "Follower" : "Followers"}</Link>
                 </>
               )}
             </div>
