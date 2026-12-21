@@ -5,6 +5,12 @@ import FoundationNetworking
 
 struct Member: Decodable { let id, handle, displayName: String }
 struct Viewer: Decodable { let user: Member?; let csrf: String }
+struct Profile: Decodable {
+    let displayName, handle, bio: String
+    let canView: Bool
+    let followers, following: Int?
+}
+struct ProfileResponse: Decodable { let profile: Profile; let posts: [Post] }
 struct Feed: Decodable { let posts: [Post] }
 struct Post: Decodable, Identifiable {
     let id, body: String
@@ -76,6 +82,14 @@ private final class NoRedirects: NSObject, URLSessionTaskDelegate, Sendable {
         let _: Reply = try await write("/api/auth/logout", [String: String]())
         csrf = nil
     }
+    func deleteAccount(confirmation: String) async throws {
+        let _: Reply = try await write("/api/account", ["confirm": confirmation], method: "DELETE")
+        csrf = nil
+    }
+    func profile(_ handle: String) async throws -> ProfileResponse {
+        try validateHandle(handle)
+        return try await read("/api/users/\(handle)")
+    }
     func feed(_ tab: FeedTab) async throws -> [Post] {
         let result: Feed = try await read("/api/feed", query: [URLQueryItem(name: "tab", value: tab.rawValue)])
         return result.posts
@@ -91,20 +105,23 @@ private final class NoRedirects: NSObject, URLSessionTaskDelegate, Sendable {
         let _: Reply = try await write("/api/reports", input)
     }
     func block(_ handle: String) async throws {
+        try validateHandle(handle)
+        let _: Reply = try await write("/api/users/\(handle)/relate", ["action": "block"])
+    }
+    private func validateHandle(_ handle: String) throws {
         guard handle.range(of: "^[a-z0-9._]{3,20}$", options: .regularExpression) != nil else {
             throw APIError(status: 400, message: "Invalid account handle.")
         }
-        let _: Reply = try await write("/api/users/\(handle)/relate", ["action": "block"])
     }
     private func read<T: Decodable>(_ path: String, query: [URLQueryItem] = []) async throws -> T {
         try await send(path, query: query)
     }
-    private func write<T: Decodable, Payload: Encodable>(_ path: String, _ payload: Payload, protected: Bool = true) async throws -> T {
+    private func write<T: Decodable, Payload: Encodable>(_ path: String, _ payload: Payload, protected: Bool = true, method: String = "POST") async throws -> T {
         if protected && csrf == nil { _ = try await viewer() }
-        return try await send(path, body: JSONEncoder().encode(payload), protected: protected)
+        return try await send(path, body: JSONEncoder().encode(payload), protected: protected, method: method)
     }
     private func send<T: Decodable>(_ path: String, query: [URLQueryItem] = [], body: Data? = nil,
-                                     protected: Bool = false) async throws -> T {
+                                     protected: Bool = false, method: String = "GET") async throws -> T {
         guard var parts = URLComponents(url: base, resolvingAgainstBaseURL: false) else { throw URLError(.badURL) }
         parts.path = path
         parts.queryItems = query.isEmpty ? nil : query
@@ -112,7 +129,7 @@ private final class NoRedirects: NSObject, URLSessionTaskDelegate, Sendable {
         var request = URLRequest(url: url)
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         if let body {
-            request.httpMethod = "POST"
+            request.httpMethod = method
             request.httpBody = body
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
             request.setValue(base.absoluteString, forHTTPHeaderField: "Origin")

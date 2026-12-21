@@ -120,10 +120,14 @@ struct FeedScreen: View {
                 ForEach(posts) { post in
                     VStack(alignment: .leading, spacing: 9) {
                         HStack {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(post.author.displayName).font(.headline)
-                                Text("@\(post.author.handle)").font(.subheadline).foregroundStyle(.secondary)
-                            }
+                            NavigationLink {
+                                ProfileScreen(model: model, member: post.author)
+                            } label: {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(post.author.displayName).font(.headline)
+                                    Text("@\(post.author.handle)").font(.subheadline).foregroundStyle(.secondary)
+                                }
+                            }.buttonStyle(.plain)
                             Spacer()
                             if member.id != post.author.id {
                                 Menu {
@@ -332,11 +336,18 @@ struct AccountScreen: View {
     @ObservedObject var model: AppModel
     let member: Member
     @State private var waiting = false
+    @State private var showDelete = false
     var body: some View {
         Form {
             Section("Signed in") {
-                Text(member.displayName).font(.headline)
-                Text("@\(member.handle)").foregroundStyle(.secondary)
+                NavigationLink {
+                    ProfileScreen(model: model, member: member)
+                } label: {
+                    VStack(alignment: .leading) {
+                        Text(member.displayName).font(.headline)
+                        Text("@\(member.handle)").foregroundStyle(.secondary)
+                    }
+                }
             }
             Section {
                 Button(waiting ? "Signing out…" : "Sign out", role: .destructive) {
@@ -348,6 +359,96 @@ struct AccountScreen: View {
                     }
                 }.disabled(waiting)
             }
+            Section("Account data") {
+                Button("Delete account", role: .destructive) { showDelete = true }.disabled(waiting)
+            }
         }.navigationTitle("Account")
+            .sheet(isPresented: $showDelete) { DeleteAccountScreen(model: model, member: member) }
+    }
+}
+
+struct ProfileScreen: View {
+    @ObservedObject var model: AppModel
+    let member: Member
+    @State private var data: ProfileResponse?
+    @State private var failed = false
+
+    var body: some View {
+        List {
+            Section {
+                Text(member.displayName).font(.title.bold())
+                Text("@\(member.handle)").foregroundStyle(.secondary)
+                if let profile = data?.profile {
+                    if !profile.bio.isEmpty { Text(profile.bio) }
+                    if let following = profile.following, let followers = profile.followers {
+                        Text("\(following) Following   \(followers) Followers").font(.subheadline)
+                    }
+                    if !profile.canView { Label("Posts are private", systemImage: "lock") }
+                } else if failed {
+                    Button("Try again") { Task { await load() } }
+                } else {
+                    ProgressView("Loading profile…")
+                }
+            }
+            if let data, data.profile.canView {
+                Section("Posts") {
+                    if data.posts.isEmpty { Text("No posts yet.").foregroundStyle(.secondary) }
+                    ForEach(data.posts) { post in
+                        if !post.body.isEmpty { Text(post.body) }
+                        else { Label("Media post", systemImage: "photo") }
+                    }
+                }
+            }
+        }.navigationTitle("Profile").task { await load() }.refreshable { await load() }
+    }
+
+    private func load() async {
+        failed = false
+        do { data = try await model.api.profile(member.handle) }
+        catch {
+            failed = true
+            model.present(error)
+        }
+    }
+}
+
+struct DeleteAccountScreen: View {
+    @ObservedObject var model: AppModel
+    let member: Member
+    @Environment(\.dismiss) private var dismiss
+    @State private var confirmation = ""
+    @State private var waiting = false
+    @State private var errorText: String?
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    Text("This permanently deletes your Giv’er account, including on the web. You can’t undo it.")
+                    TextField("Type \(member.handle) to confirm", text: $confirmation)
+                        .textInputAutocapitalization(.never).autocorrectionDisabled().disabled(waiting)
+                    if let errorText { Text(errorText).foregroundStyle(.red) }
+                }
+                Section {
+                    Button(waiting ? "Deleting…" : "Permanently delete account", role: .destructive) {
+                        waiting = true
+                        Task {
+                            defer { waiting = false }
+                            do {
+                                try await model.api.deleteAccount(confirmation: confirmation)
+                                dismiss()
+                                model.member = nil
+                            } catch {
+                                if (error as? APIError)?.status == 401 { dismiss(); model.present(error) }
+                                else { errorText = error.localizedDescription }
+                            }
+                        }
+                    }.disabled(waiting || confirmation != member.handle)
+                }
+            }.navigationTitle("Delete account").navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.disabled(waiting) }
+                }.interactiveDismissDisabled(waiting)
+        }
     }
 }

@@ -16,8 +16,8 @@ Choose an iPhone Simulator and run the Giver scheme. To sign a device build, con
 
 ## This build
 
-- Existing account sign in and sign out.
-- Chronological Latest and Following feeds, and text posting with server privacy warnings.
+- Existing account sign in and sign out, plus native account deletion with typed confirmation.
+- Chronological Latest and Following feeds, profile summaries with privacy-aware follow counts, and text posting with server privacy warnings.
 - Report posts or accounts for doxxing, harassment, threats, impersonation, or spam; follow outcomes in Safety Center.
 - Block an account from its feed menu. Blocks and reports use the same server rules as the web app.
 
@@ -26,8 +26,8 @@ The client does not store passwords or credentials in source, print credentials,
 ## Before external TestFlight or App Store submission
 
 - Test signed in on an iPhone: normal sessions, expired sessions, posting, privacy warnings, reporting, status changes, and blocking.
-- Add profile detail and follow lists, GIFs/media, reactions, onboarding/recovery, account deletion and managing blocks in the app. Confirm the app’s core flows work without relying on Safari.
-- Add the final app icon, public support and privacy URLs, privacy disclosures and age rating. Confirm how objections are filtered, how reports get a timely human response, and how users can contact the moderation team. Make sure abuse reporting and blocking pass review.
+- Add tappable follow lists, GIFs/media, reactions, onboarding/recovery, and managing blocks in the app. Confirm the app’s core flows work without relying on Safari.
+- Confirm the app icon, add public support and privacy URLs, privacy disclosures and age rating. Confirm how objections are filtered, how reports get a timely human response, and how users can contact the moderation team. Make sure abuse reporting and blocking pass review.
 - Verify app name and bundle ID in the publisher’s account. Sign and upload a build to App Store Connect, then start TestFlight. Keep signing credentials out of GitHub and chat.
 
 [Apple’s App Review Guidelines](https://developer.apple.com/app-store/review/guidelines/) · [Apple Developer Program](https://developer.apple.com/programs/whats-included)
