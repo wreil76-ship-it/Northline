@@ -5,6 +5,8 @@ import { useState, type ReactNode } from "react";
 import { api } from "@/lib/client";
 import { GiphyMedia } from "./GiphyMedia";
 import { Avatar } from "./Avatar";
+import { useMe } from "./AppFrame";
+import { usePostView } from "./usePostView";
 import type { Reaction, ReactionCounts } from "@/lib/reactions";
 import { ReactionButton } from "./ReactionButton";
 import { PostPhoto } from "./PostPhoto";
@@ -40,6 +42,7 @@ export type Post = {
   reactionCounts: ReactionCounts;
   boostCount: number;
   replyCount: number;
+  viewCount?: number;
   liked: boolean;
   boosted: boolean;
   bookmarked: boolean;
@@ -80,6 +83,9 @@ export function PostCard({
   authorAction?: ReactNode;
   trackCampfire?: boolean;
 }) {
+  const { me } = useMe();
+  const { header, count } = usePostView(post.id, post.viewCount ?? 0, me?.id ?? null,
+    Boolean(me && me.handle !== post.author.handle && !post.hidden && !post.removed));
   const [reporting, setReporting] = useState(false);
   const [category, setCategory] = useState("doxxing");
   const [details, setDetails] = useState("");
@@ -111,7 +117,7 @@ export function PostCard({
       />
       <div>
         {post.boostedBy ? <div className="small muted">Boosted by @{post.boostedBy}</div> : null}
-        <div className="spread">
+        <div className="spread" ref={header}>
           <div data-campfire-post={trackCampfire ? post.id : undefined}>
             <div className="post-author-line">
               <Link href={`/u/${post.author.handle}`}>
@@ -187,6 +193,9 @@ export function PostCard({
             Bookmark
           </button>
           <button onClick={() => setReporting((v) => !v)}>Report</button>
+          {!post.removed && !post.hidden ? <span className="small muted post-view-count" title="One view per signed-in account, excluding the author">
+            {count.toLocaleString()} {count === 1 ? "view" : "views"}
+          </span> : null}
         </div>
         {post.canSuggestNote && !post.hidden && !post.removed ? <SuggestContextNote key={post.id} postId={post.id} /> : null}
         {reporting ? (

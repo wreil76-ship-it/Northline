@@ -205,6 +205,7 @@ img { max-width: 100%; display: block; }
 .post-external-link { text-decoration: underline; text-underline-offset: 0.15em; overflow-wrap: anywhere; }
 .quote-body { white-space: pre-wrap; }
 .actions { display: flex; gap: 6px; flex-wrap: wrap; }
+.post-view-count { align-self: center; padding-inline: 8px; white-space: nowrap; }
 .actions button {
   background: transparent;
   border: 0;

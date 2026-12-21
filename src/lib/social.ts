@@ -42,6 +42,7 @@ export type FeedPost = {
   reactionCounts: ReactionCounts;
   boostCount: number;
   replyCount: number;
+  viewCount: number;
   liked: boolean;
   boosted: boolean;
   bookmarked: boolean;
@@ -93,6 +94,7 @@ type PostRow = {
   reaction_counts: ReactionCounts;
   boost_count: string;
   reply_count: string;
+  view_count: string;
   boosted: boolean;
   bookmarked: boolean;
   quote_body: string | null;
@@ -124,6 +126,7 @@ const POST_SELECT = `
   (select l.reaction from likes l where l.post_id = p.id and l.user_id = $1) as reaction,
   (select count(*) from boosts b where b.post_id = p.id)::text as boost_count,
   (select count(*) from posts r where r.reply_to_id = p.id and r.removed = false)::text as reply_count,
+  (select count(*) from post_views v where v.post_id = p.id)::text as view_count,
   exists(select 1 from boosts b where b.post_id = p.id and b.user_id = $1) as boosted,
   exists(select 1 from bookmarks bm where bm.post_id = p.id and bm.user_id = $1) as bookmarked,
   qp.body as quote_body, qu.handle as quote_handle, qu.display_name as quote_name,
@@ -193,6 +196,7 @@ export function mapPost(row: PostRow, boostedBy: string | null = null): FeedPost
     reactionCounts: row.reaction_counts,
     boostCount: Number(row.boost_count),
     replyCount: Number(row.reply_count),
+    viewCount: Number(row.view_count),
     liked: row.reaction !== null,
     boosted: row.boosted,
     bookmarked: row.bookmarked,
@@ -318,6 +322,26 @@ function safetySql(viewerParam: string): string {
         and position(lower(mk.phrase) in lower(p.body)) > 0
     )
   `;
+}
+
+// Anonymous browsing and staff-only access to restricted posts never count.
+export async function recordPostView(viewerId: string, postId: string): Promise<number | null> {
+  const row = await sqlOne<{ total: string }>(
+    `with eligible as (
+       select p.id, p.author_id from posts p join users u on u.id = p.author_id
+       where p.id = $2 and not p.removed and not p.hidden and not u.suspended
+         and ${visibilitySql("$1")}
+         ${safetySql("$1")}
+     ), inserted as (
+       insert into post_views (post_id, viewer_id)
+       select id, $1 from eligible where author_id <> $1
+       on conflict do nothing returning 1
+     )
+     select ((select count(*) from post_views v where v.post_id = eligible.id)
+             + (select count(*) from inserted))::text as total from eligible`,
+    [viewerId, postId],
+  );
+  return row ? Number(row.total) : null;
 }
 
 export async function getFeed(opts: {

@@ -50,6 +50,7 @@ export async function GET(request: Request) {
       where d.sender_id = $1 or d.recipient_id = $1 order by d.created_at, d.id`,
     [userId],
   );
+  const viewedPosts = await sql("select post_id from post_views where viewer_id = $1", [userId]);
   const payload = {
     exportedAt: new Date().toISOString(),
     notice: "Privacy-aligned export of the personal data Giv'er holds for this account.",
@@ -66,6 +67,7 @@ export async function GET(request: Request) {
     reports,
     contextNotes,
     directMessages,
+    viewedPosts,
   };
 
   return new Response(JSON.stringify(payload, null, 2), {
