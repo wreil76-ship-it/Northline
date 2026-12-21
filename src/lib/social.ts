@@ -33,6 +33,7 @@ export type FeedPost = {
     avatarUrl: string | null;
     province: string | null;
     role: string;
+    followStatus: "accepted" | "pending" | null;
   };
   likeCount: number;
   reaction: Reaction | null;
@@ -103,6 +104,7 @@ type PostRow = {
   quote_media_id: string | null;
   quote_giphy_id: string | null;
   author_suspended?: boolean;
+  author_follow_status: "accepted" | "pending" | null;
 };
 
 const POST_SELECT = `
@@ -111,6 +113,7 @@ const POST_SELECT = `
   (p.author_id <> $1 and ${NOTE_ELIGIBLE}) as can_suggest_note,
   p.reply_to_id, p.quote_of_id, p.media_id, p.giphy_id, m.metadata_stripped,
   u.id as author_id, u.handle, u.display_name, u.avatar_color, u.avatar_id, u.province as author_province, u.role,
+  (select f.status from follows f where f.follower_id = $1 and f.followee_id = p.author_id) as author_follow_status,
   reaction_summary.total::text as like_count,
   reaction_summary.counts as reaction_counts,
   (select l.reaction from likes l where l.post_id = p.id and l.user_id = $1) as reaction,
@@ -176,6 +179,7 @@ export function mapPost(row: PostRow, boostedBy: string | null = null): FeedPost
       avatarUrl: avatarUrl(row.handle, row.avatar_id),
       province: row.author_province,
       role: row.role,
+      followStatus: row.author_follow_status,
     },
     likeCount: Number(row.like_count),
     reaction: row.reaction,
