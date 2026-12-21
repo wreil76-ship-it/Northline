@@ -142,7 +142,7 @@ export function Composer({
           </button>
         ) : (
           <button className="primary" disabled={busy} onClick={() => submit(false)}>
-            {replyToId ? "Reply" : "Post"}
+            {replyToId ? "Reply" : "Full Send"}
           </button>
         )}
       </div>

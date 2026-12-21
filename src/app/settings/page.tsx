@@ -5,6 +5,7 @@ import { useMe } from "@/components/AppFrame";
 import { RecoveryCodesPanel } from "@/components/RecoveryCodes";
 import { Avatar } from "@/components/Avatar";
 import { api } from "@/lib/client";
+import { prepareAvatar, saveAvatarOnce } from "@/lib/avatar-client";
 
 type SessionRow = { id: string; userAgent: string; lastSeenAt: string; current: boolean };
 
@@ -23,6 +24,7 @@ export default function SettingsPage() {
   const [avatarPreview, setAvatarPreview] = useState<string | null>(null);
   const [avatarFile, setAvatarFile] = useState<File | null>(null);
   const [avatarBusy, setAvatarBusy] = useState(false);
+  const [avatarPreparing, setAvatarPreparing] = useState(false);
   const [avatarMessage, setAvatarMessage] = useState("");
   const [avatarError, setAvatarError] = useState("");
   const [form, setForm] = useState({
@@ -64,20 +66,54 @@ export default function SettingsPage() {
     }
   }
 
+  useEffect(() => {
+    if (!avatarFile) {
+      setAvatarPreview(null);
+      return;
+    }
+    const preview = URL.createObjectURL(avatarFile);
+    setAvatarPreview(preview);
+    return () => URL.revokeObjectURL(preview);
+  }, [avatarFile]);
+
+  async function chooseAvatar(file: File) {
+    setAvatarPreparing(true);
+    setAvatarError("");
+    setAvatarMessage("");
+    setAvatarFile(null);
+    setAvatarPreview(null);
+    try {
+      const prepared = await prepareAvatar(file);
+      setAvatarFile(prepared);
+    } catch (err) {
+      setAvatarError((err as Error).message);
+    } finally {
+      setAvatarPreparing(false);
+    }
+  }
+
   async function saveAvatar() {
-    if (!avatarFile) return;
+    if (!avatarFile || !me) return;
     setAvatarError("");
     setAvatarMessage("");
     setAvatarBusy(true);
     try {
       const form = new FormData();
       form.set("file", avatarFile);
-      await api("/api/me/avatar", { method: "POST", body: form });
-      if (avatarPreview) URL.revokeObjectURL(avatarPreview);
+      await saveAvatarOnce(
+        () => api("/api/me/avatar", { method: "POST", body: form }),
+        async () => {
+          const result = await api<{ user: { id: string; avatarId: string | null } | null }>("/api/me", { cache: "no-store" });
+          return result.user?.id === me.id ? result.user.avatarId : null;
+        },
+        me.avatarId ?? null,
+      );
       setAvatarPreview(null);
       setAvatarFile(null);
-      await refresh();
       setAvatarMessage("Profile picture saved.");
+      await refresh().catch(() => {
+        setAvatarMessage("Profile picture saved. Reload this page if the old photo is still showing.");
+      });
     } catch (err) {
       setAvatarError((err as Error).message);
     } finally {
@@ -91,7 +127,6 @@ export default function SettingsPage() {
     setAvatarBusy(true);
     try {
       await api("/api/me/avatar", { method: "DELETE" });
-      if (avatarPreview) URL.revokeObjectURL(avatarPreview);
       setAvatarPreview(null);
       setAvatarFile(null);
       await refresh();
@@ -121,43 +156,18 @@ export default function SettingsPage() {
             className="avatar-lg"
           />
           <div className="stack">
-            <p className="small muted">Upload a JPEG, PNG, WebP, or GIF. Location data is removed before the photo is saved.</p>
+            <p className="small muted">Your photo is resized on this device before upload. Location data is not included in the saved image.</p>
             <label className="ghost" style={{ padding: "7px 12px", borderRadius: 999, border: "1px solid var(--line)", width: "fit-content" }}>
-              {me.avatarUrl || avatarFile ? "Choose a new photo" : "Choose a photo"}
+              {avatarPreparing ? "Preparing photo…" : me.avatarUrl || avatarFile ? "Choose a new photo" : "Choose a photo"}
               <input
                 type="file"
-                accept="image/jpeg,image/png,image/webp,image/gif"
+                accept="image/*"
+                disabled={avatarBusy || avatarPreparing}
                 hidden
                 onChange={(event) => {
                   const file = event.target.files?.[0];
                   event.target.value = "";
-                  if (!file) return;
-                  const allowed = ["image/jpeg", "image/jpg", "image/png", "image/webp", "image/gif"];
-                  if (file.size > 4 * 1024 * 1024) {
-                    setAvatarError("Images must be 4 MB or smaller.");
-                    setAvatarMessage("");
-                    return;
-                  }
-                  if (file.type && !allowed.includes(file.type)) {
-                    setAvatarError("Use a JPEG, PNG, WebP, or GIF image.");
-                    setAvatarMessage("");
-                    return;
-                  }
-                  const preview = URL.createObjectURL(file);
-                  const probe = new Image();
-                  probe.onload = () => {
-                    if (avatarPreview) URL.revokeObjectURL(avatarPreview);
-                    setAvatarFile(file);
-                    setAvatarPreview(preview);
-                    setAvatarError("");
-                    setAvatarMessage("");
-                  };
-                  probe.onerror = () => {
-                    URL.revokeObjectURL(preview);
-                    setAvatarError("That file could not be read as an image.");
-                    setAvatarMessage("");
-                  };
-                  probe.src = preview;
+                  if (file) void chooseAvatar(file);
                 }}
               />
             </label>
@@ -167,17 +177,17 @@ export default function SettingsPage() {
           <p className="small muted">Preview of the photo you selected. Save it to use this picture on your profile.</p>
         ) : null}
         <div className="row">
-          <button className="primary" disabled={!avatarFile || avatarBusy} onClick={saveAvatar}>
+          <button className="primary" disabled={!avatarFile || avatarBusy || avatarPreparing} onClick={saveAvatar}>
             {me.avatarUrl ? "Replace photo" : "Save photo"}
           </button>
           {me.avatarUrl ? (
-            <button className="ghost" disabled={avatarBusy} onClick={removeAvatar}>
+            <button className="ghost" disabled={avatarBusy || avatarPreparing} onClick={removeAvatar}>
               Remove photo
             </button>
           ) : null}
         </div>
         {avatarMessage ? <p className="ok">{avatarMessage}</p> : null}
-        {avatarError ? <p className="error">{avatarError}</p> : null}
+        {avatarError ? <p className="error" role="alert">{avatarError}</p> : null}
       </div>
       <div className="panel stack">
         <label>Display name<input className="field" value={form.displayName} onChange={(e) => setForm({ ...form, displayName: e.target.value })} /></label>
