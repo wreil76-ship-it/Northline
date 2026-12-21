@@ -14,8 +14,8 @@ function HomeInner() {
   const params = useSearchParams();
   const router = useRouter();
   const [tab, setTab] = useState<"latest" | "following">("latest");
-  const location = params.get("location") || params.get("province") || "";
-  const canadaOnly = params.get("scope") === "canada";
+  const location = params?.get("location") || params?.get("province") || "";
+  const canadaOnly = params?.get("scope") === "canada";
   const [loading, setLoading] = useState(true);
   const [feedRevision, setFeedRevision] = useState(0);
   const [posts, setPosts] = useState<Post[]>([]);
@@ -60,7 +60,7 @@ function HomeInner() {
 
   function setScope(canada: boolean) {
     if (canada === canadaOnly && !location) return;
-    const next = new URLSearchParams(params.toString());
+    const next = new URLSearchParams(params?.toString());
     next.delete("location");
     next.delete("province");
     if (canada) next.set("scope", "canada");

@@ -37,8 +37,8 @@ type Profile = {
 
 export default function ProfilePage() {
   const { me } = useMe();
-  const { handle } = useParams<{ handle: string }>();
-  if (!me) return null;
+  const handle = useParams<{ handle: string }>()?.handle;
+  if (!me || !handle) return null;
   return <ProfileView key={`${me.handle}:${handle}`} handle={handle} />;
 }
 

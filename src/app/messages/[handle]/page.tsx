@@ -13,9 +13,9 @@ type Thread = { messages: DirectMessage[]; person: DmPerson; canSend: boolean; o
 const CATEGORIES = ["doxxing", "harassment", "threats", "impersonation", "spam"];
 
 export default function ThreadPage() {
-  const { handle } = useParams<{ handle: string }>();
+  const handle = useParams<{ handle: string }>()?.handle;
   const { me } = useMe();
-  return me ? <ThreadView key={`${me.id}:${handle}`} handle={handle} incomingOff={me.dmPolicy === "off"} /> : null;
+  return me && handle ? <ThreadView key={`${me.id}:${handle}`} handle={handle} incomingOff={me.dmPolicy === "off"} /> : null;
 }
 
 function ThreadView({ handle, incomingOff }: { handle: string; incomingOff: boolean }) {

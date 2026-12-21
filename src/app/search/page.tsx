@@ -11,7 +11,7 @@ import { api } from "@/lib/client";
 function SearchInner() {
   const { me } = useMe();
   const params = useSearchParams();
-  const initial = params.get("q") ?? "";
+  const initial = params?.get("q") ?? "";
   const [q, setQ] = useState(initial);
   const [people, setPeople] = useState<Array<{ handle: string; displayName: string; bio: string; avatarColor: string; avatarUrl: string | null }>>([]);
   const [posts, setPosts] = useState<Post[]>([]);

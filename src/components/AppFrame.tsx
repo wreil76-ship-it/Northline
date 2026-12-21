@@ -42,7 +42,7 @@ export function useMe() {
 }
 
 export function AppFrame({ children }: { children: React.ReactNode }) {
-  const pathname = usePathname();
+  const pathname = usePathname() ?? "";
   const router = useRouter();
   const [me, setMe] = useState<Me | null>(null);
   const [ready, setReady] = useState(false);

@@ -23,6 +23,7 @@ export type Post = {
   contextNote?: PublicContextNote | null;
   canSuggestNote?: boolean;
   mediaId: string | null;
+  mediaKind?: "video" | "image" | null;
   giphyId?: string | null;
   metadataStripped: boolean;
   author: {
@@ -52,6 +53,7 @@ export type Post = {
     removed: boolean;
     unavailable?: boolean;
     mediaId?: string | null;
+    mediaKind?: "video" | "image" | null;
     giphyId?: string | null;
   };
 };
@@ -129,7 +131,7 @@ export function PostCard({
         {post.giphyId ? <GiphyMedia key={post.giphyId} id={post.giphyId} /> : null}
         {post.mediaId ? (
           <div className="media">
-            <img src={`/api/media/${post.mediaId}`} alt="Post image" />
+            <PostAttachment id={post.mediaId} kind={post.mediaKind} />
             {post.metadataStripped ? <div className="small muted" style={{ padding: "6px 10px" }}>Metadata stripped</div> : null}
           </div>
         ) : null}
@@ -155,7 +157,7 @@ export function PostCard({
               {post.quote.giphyId && !post.quote.removed ? <GiphyMedia key={post.quote.giphyId} id={post.quote.giphyId} /> : null}
               {post.quote.mediaId && !post.quote.removed ? (
                 <div className="media">
-                  <img src={`/api/media/${post.quote.mediaId}`} alt="Quoted post image" />
+                  <PostAttachment id={post.quote.mediaId} kind={post.quote.mediaKind} quoted />
                 </div>
               ) : null}
             </Link>
@@ -203,4 +205,11 @@ export function PostCard({
       </div>
     </article>
   );
+}
+
+export function PostAttachment({ id, kind, quoted }: { id: string; kind?: string | null; quoted?: boolean }) {
+  const src = `/api/media/${encodeURIComponent(id)}`;
+  return kind === "video"
+    ? <video className="post-video" src={src} controls playsInline preload="none" aria-label={quoted ? "Quoted post video" : "Post video"} />
+    : <img src={src} alt={quoted ? "Quoted post image" : "Post image"} loading="lazy" />;
 }
