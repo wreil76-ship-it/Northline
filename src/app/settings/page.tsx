@@ -157,21 +157,21 @@ export default function SettingsPage() {
           />
           <div className="stack">
             <p className="small muted">Your photo is resized on this device before upload. Location data is not included in the saved image.</p>
-            <label className="ghost avatar-native-picker">
-              {avatarPreparing ? "Preparing photo…" : me.avatarUrl || avatarFile ? "Choose a new photo" : "Choose a photo"}
+            <label className="avatar-file-field">
+              <span>{me.avatarUrl ? "Replace profile picture" : "Choose a profile picture"}</span>
               <input
                 type="file"
-                className="avatar-native-picker-input"
-                aria-label="Choose profile photo"
+                className="avatar-visible-file-input"
                 accept="image/*"
                 disabled={avatarBusy || avatarPreparing}
                 onChange={(event) => {
-                  const file = event.target.files?.[0];
-                  event.target.value = "";
-                  if (file) void chooseAvatar(file);
+                  const input = event.currentTarget;
+                  const file = input.files?.[0];
+                  if (file) void chooseAvatar(file).finally(() => { input.value = ""; });
                 }}
               />
             </label>
+            {avatarPreparing ? <p className="small muted" role="status">Preparing your photo…</p> : null}
           </div>
         </div>
         {avatarPreview ? (
