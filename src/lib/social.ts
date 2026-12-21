@@ -6,6 +6,7 @@ import { MAX_POSTS } from "./limits";
 import { isGiphyId } from "./giphy-id";
 import { avatarUrl } from "./avatar-url";
 import type { Reaction, ReactionCounts } from "./reactions";
+import { NOTE_ELIGIBLE, normalizeContextSource, type PublicContextNote } from "./context-note-policy";
 
 export type FeedPost = {
   id: string;
@@ -16,6 +17,8 @@ export type FeedPost = {
   hidden: boolean;
   removed: boolean;
   piiFlags: string[];
+  contextNote: PublicContextNote | null;
+  canSuggestNote: boolean;
   replyToId: string | null;
   quoteOfId: string | null;
   mediaId: string | null;
@@ -64,6 +67,10 @@ type PostRow = {
   hidden: boolean;
   removed: boolean;
   pii_flags: string[] | null;
+  context_note_id: string | null;
+  context_note_body: string | null;
+  context_note_source: string | null;
+  can_suggest_note: boolean;
   reply_to_id: string | null;
   quote_of_id: string | null;
   media_id: string | null;
@@ -100,6 +107,8 @@ type PostRow = {
 
 const POST_SELECT = `
   p.id, p.body, p.created_at, p.reply_control, p.province, p.hidden, p.removed, p.pii_flags,
+  context_note.id as context_note_id, context_note.body as context_note_body, context_note.source_url as context_note_source,
+  (p.author_id <> $1 and ${NOTE_ELIGIBLE}) as can_suggest_note,
   p.reply_to_id, p.quote_of_id, p.media_id, p.giphy_id, m.metadata_stripped,
   u.id as author_id, u.handle, u.display_name, u.avatar_color, u.avatar_id, u.province as author_province, u.role,
   reaction_summary.total::text as like_count,
@@ -124,12 +133,22 @@ const POST_JOINS = `
     from (select l.reaction, count(*) as total
           from likes l where l.post_id = p.id group by l.reaction) c
   ) reaction_summary on true
+  left join lateral (
+    select n.id, n.body, n.source_url from context_notes n join users nc on nc.id = n.author_id
+    where n.post_id = p.id and n.status = 'published' and ${NOTE_ELIGIBLE} and not nc.suspended
+      and not exists (select 1 from blocks b
+         where (b.blocker_id = $1 and b.blocked_id = n.author_id) or (b.blocker_id = n.author_id and b.blocked_id = $1))
+      and not exists (select 1 from mutes m where m.muter_id = $1 and m.muted_id = n.author_id)
+      and not exists (select 1 from muted_keywords mk where mk.user_id = $1 and position(lower(mk.phrase) in lower(n.body)) > 0)
+    limit 1
+  ) context_note on true
   left join media m on m.id = p.media_id
   left join posts qp on qp.id = p.quote_of_id
   left join users qu on qu.id = qp.author_id
 `;
 
 export function mapPost(row: PostRow, boostedBy: string | null = null): FeedPost {
+  const source = normalizeContextSource(row.context_note_source);
   return {
     id: row.id,
     body: row.removed ? "" : row.body,
@@ -139,6 +158,10 @@ export function mapPost(row: PostRow, boostedBy: string | null = null): FeedPost
     hidden: row.hidden,
     removed: row.removed,
     piiFlags: row.pii_flags ?? [],
+    contextNote: row.context_note_id && row.context_note_body && source
+      ? { id: row.context_note_id, body: row.context_note_body, sourceUrl: source.url, sourceDomain: source.domain }
+      : null,
+    canSuggestNote: row.can_suggest_note,
     replyToId: row.reply_to_id,
     quoteOfId: row.quote_of_id,
     mediaId: row.removed ? null : row.media_id,

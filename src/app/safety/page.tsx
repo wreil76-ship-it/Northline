@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { useMe } from "@/components/AppFrame";
 import { api } from "@/lib/client";
+import { MyContextNotes } from "@/components/MyContextNotes";
 
 type Report = {
   id: string;
@@ -82,6 +83,7 @@ export default function SafetyPage() {
           </div>
         ))}
       </div>
+      <MyContextNotes />
     </>
   );
 }

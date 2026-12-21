@@ -39,6 +39,10 @@ export async function GET(request: Request) {
     [userId],
   );
 
+  const contextNotes = await sql(
+    "select body, source_url, status, created_at from context_notes where author_id = $1",
+    [userId],
+  );
   const payload = {
     exportedAt: new Date().toISOString(),
     notice: "Privacy-aligned export of the personal data Giv'er holds for this account.",
@@ -53,6 +57,7 @@ export async function GET(request: Request) {
     mutes,
     keywords,
     reports,
+    contextNotes,
   };
 
   return new Response(JSON.stringify(payload, null, 2), {
