@@ -3,6 +3,7 @@ import { sql, sqlOne } from "@/lib/db";
 import { error, json } from "@/lib/http";
 import { blockedEitherWay, canViewAuthor, getPost, type FeedPost } from "@/lib/social";
 import { normalizeHandle } from "@/lib/text";
+import { canViewFollowLists, followCounts } from "@/lib/follow-lists";
 import { avatarUrl } from "@/lib/avatar-url";
 
 export async function GET(request: Request, context: { params: Promise<{ handle: string }> }) {
@@ -43,13 +44,12 @@ export async function GET(request: Request, context: { params: Promise<{ handle:
     "select status from follows where follower_id = $1 and followee_id = $2",
     [session.user.id, user.id],
   );
-  const counts = await sqlOne<{ followers: string; following: string; posts: string }>(
-    `select
-       (select count(*) from follows where followee_id = $1 and status = 'accepted')::text as followers,
-       (select count(*) from follows where follower_id = $1 and status = 'accepted')::text as following,
-       (select count(*) from posts where author_id = $1 and removed = false and hidden = false and reply_to_id is null)::text as posts`,
+  const showLists = canView && await canViewFollowLists(viewer, user);
+  const counts = showLists ? await followCounts(user.id, viewer.id) : null;
+  const postCount = canView ? await sqlOne<{ n: string }>(
+    "select count(*)::text as n from posts where author_id = $1 and removed = false and hidden = false and reply_to_id is null",
     [user.id],
-  );
+  ) : null;
   const muted = await sqlOne("select 1 from mutes where muter_id = $1 and muted_id = $2", [session.user.id, user.id]);
   const blocked = await sqlOne("select 1 from blocks where blocker_id = $1 and blocked_id = $2", [
     session.user.id,
@@ -88,7 +88,6 @@ export async function GET(request: Request, context: { params: Promise<{ handle:
     }
   }
 
-  const hideLists = user.hide_follow_lists && user.id !== session.user.id;
   return json({
     profile: {
       id: user.id,
@@ -102,9 +101,9 @@ export async function GET(request: Request, context: { params: Promise<{ handle:
       avatarUrl: avatarUrl(user.handle, user.avatar_id),
       visibility: user.visibility,
       createdAt: user.created_at,
-      followers: hideLists ? null : Number(counts?.followers ?? 0),
-      following: hideLists ? null : Number(counts?.following ?? 0),
-      postCount: canView ? Number(counts?.posts ?? 0) : null,
+      followers: counts?.followers ?? null,
+      following: counts?.following ?? null,
+      postCount: postCount ? Number(postCount.n) : null,
       followStatus: (following as { status?: string } | null)?.status ?? null,
       muted: Boolean(muted),
       blocked: Boolean(blocked),
