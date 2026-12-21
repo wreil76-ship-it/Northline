@@ -4,16 +4,38 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useRef, useState } from "react";
 import { Composer } from "@/components/Composer";
 import { PostCard, type Post } from "@/components/PostCard";
-import { useMe } from "@/components/AppFrame";
+import { useMe, type Me } from "@/components/AppFrame";
 import { api } from "@/lib/client";
+import { orderCampfire, readCampfireSeen, writeCampfireSeen } from "@/lib/campfire";
 
 type FollowStatus = "accepted" | "pending";
+type FeedTab = "campfire" | "latest" | "following";
+const FEED_TABS = [["latest", "Latest"], ["following", "Following"], ["campfire", "The Campfire"]] as const;
+const prefsKey = (id: string) => "giver:feed:" + id;
+const seenKey = (id: string) => "giver:campfire-seen:" + id;
 
-function HomeInner() {
-  const { me } = useMe();
+function readLocal(key: string) {
+  try { return localStorage.getItem(key); } catch { return null; }
+}
+function writeLocal(key: string, value: string) {
+  try { localStorage.setItem(key, value); } catch { /* Optional local preference. */ }
+}
+
+function HomeInner({ me }: { me: Me }) {
   const params = useSearchParams();
   const router = useRouter();
-  const [tab, setTab] = useState<"latest" | "following">("latest");
+  const [tab, setTab] = useState<FeedTab>(() => {
+    const saved = readLocal(prefsKey(me.id));
+    return saved === "campfire" || saved === "following" ? saved : "latest";
+  });
+  const feed = useRef<HTMLDivElement>(null);
+  const seenInMemory = useRef(new Map<string, number>());
+  function selectTab(next: FeedTab) {
+    if (next === tab) return;
+    setLoading(true);
+    setTab(next);
+    writeLocal(prefsKey(me.id), next);
+  }
   const location = params?.get("location") || params?.get("province") || "";
   const canadaOnly = params?.get("scope") === "canada";
   const [loading, setLoading] = useState(true);
@@ -70,31 +92,59 @@ function HomeInner() {
   }
 
   useEffect(() => {
-    if (!me) return;
     const controller = new AbortController();
-    const query = new URLSearchParams({ tab });
+    const query = new URLSearchParams({ tab: tab === "campfire" ? "latest" : tab });
     if (canadaOnly) query.set("scope", "canada");
     if (location) query.set("location", location);
     setLoading(true);
     setError("");
     api<{ posts: Post[] }>(`/api/feed?${query.toString()}`, { signal: controller.signal })
-      .then(({ posts }) => { if (!controller.signal.aborted) setPosts(posts); })
+      .then(({ posts }) => {
+        if (controller.signal.aborted) return;
+        if (tab !== "campfire") { setPosts(posts); return; }
+        const stored = readCampfireSeen(readLocal(seenKey(me.id)));
+        const memory = readCampfireSeen(JSON.stringify([...seenInMemory.current]));
+        const seen = new Set([...memory.keys(), ...stored.keys()]);
+        setPosts(orderCampfire(posts, seen));
+      })
       .catch((err: Error) => {
         if (!controller.signal.aborted) { setPosts([]); setError(err.message); }
       })
       .finally(() => { if (!controller.signal.aborted) setLoading(false); });
     return () => controller.abort();
-  }, [me, tab, location, canadaOnly, feedRevision]);
+  }, [me.id, tab, location, canadaOnly, feedRevision]);
 
-  if (!me) return null;
+  useEffect(() => {
+    if (tab !== "campfire" || loading || !feed.current || !("IntersectionObserver" in window)) return;
+    const observer = new IntersectionObserver((entries) => {
+      if (document.hidden) return;
+      const ids: string[] = [];
+      for (const entry of entries) {
+        if (entry.intersectionRatio < 0.5) continue;
+        const id = (entry.target as HTMLElement).dataset.campfirePost;
+        if (id) ids.push(id);
+        observer.unobserve(entry.target);
+      }
+      if (!ids.length) return;
+      const seen = readCampfireSeen(readLocal(seenKey(me.id)));
+      for (const [id, at] of seenInMemory.current) if (!seen.has(id)) seen.set(id, at);
+      const next = writeCampfireSeen(seen, ids);
+      seenInMemory.current = readCampfireSeen(next);
+      writeLocal(seenKey(me.id), next);
+    }, { threshold: 0.5 });
+    for (const target of feed.current.querySelectorAll("[data-campfire-post]")) observer.observe(target);
+    return () => observer.disconnect();
+  }, [me.id, tab, loading, posts]);
 
   return (
     <>
       <div className="topbar">
         <h1>Home</h1>
         <div className="tabs">
-          <button className={tab === "latest" ? "active" : ""} onClick={() => setTab("latest")}>Latest</button>
-          <button className={tab === "following" ? "active" : ""} onClick={() => setTab("following")}>Following</button>
+          {FEED_TABS.map(([value, label]) => (
+            <button key={value} type="button" className={tab === value ? "active" : ""}
+              aria-pressed={tab === value} onClick={() => selectTab(value)}>{label}</button>
+          ))}
         </div>
       </div>
       <div className="panel">
@@ -105,6 +155,12 @@ function HomeInner() {
             aria-pressed={canadaOnly} onClick={() => setScope(true)}>🇨🇦 Canada only</button>
           {location ? <span className="badge">{location}</span> : null}
         </div>
+        {tab === "campfire" ? (
+          <div className="row">
+            <p className="small muted">Recent posts you haven’t seen here come first. What you’ve seen stays in this browser.</p>
+            <button className="ghost" type="button" disabled={loading} onClick={() => setFeedRevision((value) => value + 1)}>Refresh</button>
+          </div>
+        ) : null}
         {canadaOnly ? <p className="small muted">Shows posts with a Canadian location shared by the author. No GPS used.</p> : null}
       </div>
       <Composer
@@ -125,23 +181,28 @@ function HomeInner() {
             : location ? "No posts from this location yet." : "The feed is quiet. Write the first post on Giv’er."}
         </div>
       ) : null}
-      {!loading && posts.map((post) => (
-        <PostCard
-          key={`${post.id}-${post.boostedBy ?? "orig"}`}
-          post={post}
-          onQuote={setQuote}
-          authorAction={followAction(post, me.handle)}
-          onChange={(next) => setPosts((current) => current.map((item) => (item.id === next.id ? { ...next, boostedBy: item.boostedBy } : item)))}
-        />
-      ))}
+      <div ref={feed}>
+        {!loading && posts.map((post) => (
+          <PostCard
+            key={`${post.id}-${post.boostedBy ?? "orig"}`}
+            post={post}
+            onQuote={setQuote}
+            authorAction={followAction(post, me.handle)}
+            trackCampfire={tab === "campfire"}
+            onChange={(next) => setPosts((current) => current.map((item) => (item.id === next.id ? { ...next, boostedBy: item.boostedBy } : item)))}
+          />
+        ))}
+      </div>
     </>
   );
 }
 
 export default function HomePage() {
+  const { me } = useMe();
+  if (!me) return null;
   return (
     <Suspense fallback={<div className="empty">Loading the square…</div>}>
-      <HomeInner />
+      <HomeInner key={me.id} me={me} />
     </Suspense>
   );
 }

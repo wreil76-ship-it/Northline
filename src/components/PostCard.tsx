@@ -72,11 +72,13 @@ export function PostCard({
   onChange,
   onQuote,
   authorAction,
+  trackCampfire,
 }: {
   post: Post;
   onChange?: (post: Post) => void;
   onQuote?: (post: Post) => void;
   authorAction?: ReactNode;
+  trackCampfire?: boolean;
 }) {
   const [reporting, setReporting] = useState(false);
   const [category, setCategory] = useState("doxxing");
@@ -110,7 +112,7 @@ export function PostCard({
       <div>
         {post.boostedBy ? <div className="small muted">Boosted by @{post.boostedBy}</div> : null}
         <div className="spread">
-          <div>
+          <div data-campfire-post={trackCampfire ? post.id : undefined}>
             <div className="post-author-line">
               <Link href={`/u/${post.author.handle}`}>
                 <h2>{post.author.displayName}</h2>
