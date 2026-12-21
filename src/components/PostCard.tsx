@@ -40,6 +40,7 @@ export type Post = {
     authorAvatarUrl?: string | null;
     removed: boolean;
     unavailable?: boolean;
+    mediaId?: string | null;
   };
 };
 
@@ -110,7 +111,7 @@ export function PostCard({
         {post.hidden ? <span className="badge warn">Hidden by moderation</span> : null}
         {post.mediaId ? (
           <div className="media">
-            <img src={`/api/media/${post.mediaId}`} alt="" />
+            <img src={`/api/media/${post.mediaId}`} alt="Post image" />
             {post.metadataStripped ? <div className="small muted" style={{ padding: "6px 10px" }}>Metadata stripped</div> : null}
           </div>
         ) : null}
@@ -133,6 +134,11 @@ export function PostCard({
                 </div>
               </div>
               <div>{post.quote.removed ? "Quoted post removed" : post.quote.body}</div>
+              {post.quote.mediaId && !post.quote.removed ? (
+                <div className="media">
+                  <img src={`/api/media/${post.quote.mediaId}`} alt="Quoted post image" />
+                </div>
+              ) : null}
             </Link>
           )
         ) : null}

@@ -45,6 +45,7 @@ export type FeedPost = {
     hidden: boolean;
     removed: boolean;
     unavailable: boolean;
+    mediaId: string | null;
   };
 };
 
@@ -84,6 +85,7 @@ type PostRow = {
   quote_author_id: string | null;
   quote_visibility: string | null;
   quote_suspended: boolean | null;
+  quote_media_id: string | null;
   author_suspended?: boolean;
 };
 
@@ -99,7 +101,7 @@ const POST_SELECT = `
   exists(select 1 from bookmarks bm where bm.post_id = p.id and bm.user_id = $1) as bookmarked,
   qp.body as quote_body, qu.handle as quote_handle, qu.display_name as quote_name,
   qu.avatar_color as quote_avatar_color, qu.avatar_id as quote_avatar_id,
-  qp.hidden as quote_hidden, qp.removed as quote_removed,
+  qp.hidden as quote_hidden, qp.removed as quote_removed, qp.media_id as quote_media_id,
   qp.author_id as quote_author_id, qu.visibility as quote_visibility, qu.suspended as quote_suspended
 `;
 
@@ -153,6 +155,7 @@ export function mapPost(row: PostRow, boostedBy: string | null = null): FeedPost
           hidden: Boolean(row.quote_hidden),
           removed: Boolean(row.quote_removed),
           unavailable: false,
+          mediaId: row.quote_removed ? null : row.quote_media_id,
         }
       : null,
   };
@@ -167,6 +170,7 @@ const UNAVAILABLE_QUOTE = {
   hidden: true,
   removed: false,
   unavailable: true,
+  mediaId: null,
 };
 
 async function canViewQuote(viewer: SessionUser, row: PostRow): Promise<boolean> {
@@ -185,7 +189,7 @@ export async function presentPost(
 ): Promise<FeedPost> {
   const post = mapPost(row, boostedBy);
   if (post.quote && !(await canViewQuote(viewer, row))) {
-    post.quote = { id: post.quote.id, ...UNAVAILABLE_QUOTE };
+    post.quote = { id: post.quote.id, ...UNAVAILABLE_QUOTE, mediaId: null };
   }
   return post;
 }
