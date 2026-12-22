@@ -169,3 +169,72 @@ extension ContractTests {
         XCTAssertNil(legacy.feedKey)
     }
 }
+
+
+// A synthetic transport proves repeated app navigation does not make duplicate
+// view writes or cache images after a request. No live account is touched.
+private final class PerformanceProtocol: URLProtocol {
+    private static let lock = NSLock()
+    private static var counts: [String: Int] = [:]
+    static func reset() { lock.lock(); defer { lock.unlock() }; counts = [:] }
+    static func count(_ path: String) -> Int { lock.lock(); defer { lock.unlock() }; return counts[path, default: 0] }
+    override class func canInit(with request: URLRequest) -> Bool { request.url?.host == "perf.example.invalid" }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        guard let url = request.url else { return }
+        let path = url.path
+        Self.lock.lock(); Self.counts[path, default: 0] += 1; Self.lock.unlock()
+        let content: String
+        let mime: String
+        if path == "/api/me" {
+            content = #"{"user":{"id":"synthetic","handle":"tester","displayName":"Tester"},"csrf":"test-csrf"}"#; mime = "application/json"
+        } else if path.hasSuffix("/view") {
+            content = #"{"viewCount":3}"#; mime = "application/json"
+        } else if path.hasPrefix("/api/avatars/") {
+            content = "synthetic image bytes"; mime = "image/png"
+        } else { content = #"{"ok":true}"#; mime = "application/json" }
+        let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type":mime])!
+        // Delay the test transport so two view loads overlap deterministically.
+        DispatchQueue.global().asyncAfter(deadline: .now() + 0.12) { [self] in
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: Data(content.utf8))
+            client?.urlProtocolDidFinishLoading(self)
+        }
+    }
+    override func stopLoading() {}
+}
+
+extension ContractTests {
+    @MainActor func testOneViewWritePerPostPerSession() async throws {
+        PerformanceProtocol.reset()
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [PerformanceProtocol.self]
+        let api = GiverAPI(base: URL(string:"https://perf.example.invalid")!, configuration: configuration)
+        _ = try await api.viewer()
+        let id = "11111111-1111-4111-8111-111111111111"
+        let first = try await api.viewedOnce(id)
+        let repeated = try await api.viewedOnce(id)
+        XCTAssertEqual(first, 3)
+        XCTAssertNil(repeated)
+        XCTAssertEqual(PerformanceProtocol.count("/api/posts/"+id+"/view"), 1)
+        try await api.signOut()
+        _ = try await api.viewer()
+        let nextSession = try await api.viewedOnce(id)
+        XCTAssertEqual(nextSession, 3)
+        XCTAssertEqual(PerformanceProtocol.count("/api/posts/"+id+"/view"), 2)
+    }
+    @MainActor func testConcurrentImageLoadsShareNetworkRequestButDoNotCache() async throws {
+        PerformanceProtocol.reset()
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [PerformanceProtocol.self]
+        let api = GiverAPI(base: URL(string:"https://perf.example.invalid")!, configuration: configuration)
+        let path = "/api/avatars/tester"
+        async let first = api.imageData(path:path)
+        async let second = api.imageData(path:path)
+        let (a,b) = try await (first,second)
+        XCTAssertEqual(a,b)
+        XCTAssertEqual(PerformanceProtocol.count(path), 1)
+        _ = try await api.imageData(path:path)
+        XCTAssertEqual(PerformanceProtocol.count(path), 2)
+    }
+}
