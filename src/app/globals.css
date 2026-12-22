@@ -541,6 +541,8 @@ html:has(.post-photo-viewer[open]) { overflow: hidden; }
   }
   .mobile-top .brand { padding: 0; }
   .mobile-top .row { justify-content: flex-end; flex-wrap: nowrap; }
+  .home-mobile-top .row { width: 100%; }
+  .home-mobile-top .mobile-account { margin-right: auto; }
   .mobile-top .ghost { padding: 7px 10px; }
   .install-banner { margin: 8px 10px 0; }
   .mobile-nav {
