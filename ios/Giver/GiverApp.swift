@@ -9,7 +9,18 @@ import UIKit
 }
 
 @MainActor final class AppModel: ObservableObject {
-    let api = GiverAPI()
+    let api: GiverAPI
+    init() {
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("--giver-preview") {
+            let config = URLSessionConfiguration.ephemeral
+            config.protocolClasses = [GiverPreviewProtocol.self]
+            api = GiverAPI(base: URL(string: "https://giver-preview.invalid")!, configuration: config)
+            return
+        }
+        #endif
+        api = GiverAPI()
+    }
     @Published var member: Member?
     @Published var starting = true
     @Published var notice: String?
@@ -127,7 +138,13 @@ struct GiverHome: View {
     let member: Member
     @AppStorage("giver-native-light") private var light = false
     @Environment(\.scenePhase) private var phase
-    @State private var section: MainArea = .home
+    @State private var section: MainArea = {
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("--giver-preview-alerts") { return .alerts }
+        if ProcessInfo.processInfo.arguments.contains("--giver-preview-messages") { return .messages }
+        #endif
+        return .home
+    }()
     @State private var alerts = 0
     @State private var messages = 0
     @State private var profile = false
@@ -1105,3 +1122,57 @@ struct DeleteAccountScreen: View {
         }
     }
 }
+
+
+#if DEBUG
+// Synthetic, debug-only fixture for CI visual checks. Never contacts Giv’er.
+final class GiverPreviewProtocol: URLProtocol, @unchecked Sendable {
+    override class func canInit(with request: URLRequest) -> Bool { request.url?.host == "giver-preview.invalid" }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        guard let url = request.url, let client else { return }
+        let now = ISO8601DateFormatter().string(from: Date().addingTimeInterval(-120))
+        let owner: [String: Any] = ["id": "demo-owner", "handle": "demo", "displayName": "Demo Member", "avatarColor": "#ad4756", "dmPolicy": "following"]
+        let maya: [String: Any] = ["id":"demo-maya","handle":"mayar","displayName":"Maya R.","avatarColor":"#417d68","province":"Ontario"]
+        let marc: [String: Any] = ["id":"demo-marc","handle":"marcqc","displayName":"Marc T.","avatarColor":"#426e9f","province":"Québec", "followStatus": "accepted"]
+        let first: [String: Any] = [
+            "id":"00000000-0000-4000-8000-000000000001","body":"Good morning, Giv’er! 🇨🇦 What’s everybody up to today?",
+            "author":maya,"likeCount":12,"replyCount":3,"viewCount":42,"boostCount":2,"createdAt":now,"province":"Ontario"
+        ]
+        let second: [String: Any] = [
+            "id":"00000000-0000-4000-8000-000000000002","body":"A little kindness goes a long way. Glad to have a Canadian place to connect.",
+            "author":marc,"likeCount":8,"replyCount":1,"viewCount":29,"boostCount":1,"createdAt":now,"province":"Québec"
+        ]
+        let alert: [String: Any] = [
+            "id":"alert-demo","kind":"reply","postId":"00000000-0000-4000-8000-000000000003",
+            "handle":"mayar","displayName":"Maya R.","avatarColor":"#417d68","createdAt":now,"unread":true
+        ]
+        var status = 200
+        let data: [String: Any]
+        switch url.path {
+        case "/api/me": data = ["user":owner, "csrf":"fixture-only"]
+        case "/api/feed": data = ["posts":[first,second]]
+        case "/api/dm-unread": data = ["unreadConversations":2]
+        case "/api/notifications":
+            if request.httpMethod == "POST" { data = ["ok":true] }
+            else if url.query == "unread=1" { data = ["unread":3] }
+            else { data = ["items":[alert], "through":"2026-12-22T07:00:00.000000Z"] }
+        case "/api/messages": data = ["conversations":[
+            ["handle":"mayar","displayName":"Maya R.","avatarColor":"#417d68","updatedAt":now,"unread":true],
+            ["handle":"marcqc","displayName":"Marc T.","avatarColor":"#426e9f","updatedAt":now,"unread":true]
+        ]]
+        default:
+            if url.path.hasSuffix("/view") { data = ["viewCount":42] }
+            else { status = 404; data = ["error":"Synthetic preview only."] }
+        }
+        guard let bytes = try? JSONSerialization.data(withJSONObject: data),
+              let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: ["Content-Type":"application/json"]) else {
+            client.urlProtocol(self, didFailWithError: URLError(.cannotDecodeContentData)); return
+        }
+        client.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client.urlProtocol(self, didLoad: bytes)
+        client.urlProtocolDidFinishLoading(self)
+    }
+    override func stopLoading() {}
+}
+#endif
