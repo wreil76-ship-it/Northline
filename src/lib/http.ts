@@ -23,7 +23,10 @@ export function readCookie(request: Request, name: string): string | null {
   if (!header) return null;
   for (const part of header.split(";")) {
     const [rawKey, ...rest] = part.trim().split("=");
-    if (rawKey === name) return decodeURIComponent(rest.join("="));
+    if (rawKey === name) {
+      try { return decodeURIComponent(rest.join("=")); }
+      catch { return null; }
+    }
   }
   return null;
 }
@@ -67,12 +70,24 @@ export function applyCsrfCookie(response: NextResponse, token: string, request?:
 
 export function assertSameOrigin(request: Request): string | null {
   const site = request.headers.get("sec-fetch-site");
-  if (site) {
-    if (site === "same-origin" || site === "none") return null;
-    return "Cross-site request blocked.";
-  }
+  if (site && site !== "same-origin" && site !== "none") return "Cross-site request blocked.";
+
+  // Fetch Metadata is an additional browser signal, not a substitute for
+  // checking Origin. Native clients and older browsers may omit it.
   const origin = request.headers.get("origin");
   if (!origin || origin === "null") return "Missing request origin.";
+  try {
+    const incoming = new URL(request.url);
+    const host = request.headers.get("host") ?? incoming.host;
+    if (/[\s@/?#\\]/.test(host)) return "Invalid request host.";
+    // Fly terminates TLS in front of Next. Don't compare a public HTTPS Origin
+    // with the internal HTTP transport, or trust an arbitrary forwarded host.
+    const scheme = cookieSecure(request) ? "https:" : incoming.protocol;
+    const expected = new URL(`${scheme}//${host}`).origin;
+    if (origin !== expected) return "Cross-site request blocked.";
+  } catch {
+    return "Invalid request origin.";
+  }
   return null;
 }
 
