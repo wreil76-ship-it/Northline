@@ -2,7 +2,7 @@ name: Giv’er private TestFlight upload
 on:
   push:
     tags:
-      - 'giver-internal-v*'
+      - 'giver-internal-v0.1.0-beta2'
 permissions:
   contents: read
 concurrency:
@@ -13,10 +13,10 @@ jobs:
   internal-testflight:
     if: github.repository == 'wreil76-ship-it/Northline' && github.ref_type == 'tag'
     environment: giver-testflight
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 25
     env:
-      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
+      DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
