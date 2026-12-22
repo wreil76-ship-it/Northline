@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { PostCard, type Post } from "@/components/PostCard";
+import { PostCard, updatePostList, type Post } from "@/components/PostCard";
 import { useMe } from "@/components/AppFrame";
 import { api } from "@/lib/client";
 
@@ -18,7 +18,7 @@ export default function BookmarksPage() {
       <div className="topbar"><h1>Bookmarks</h1></div>
       {posts.length === 0 ? <div className="empty">No bookmarks yet.</div> : null}
       {posts.map((post) => (
-        <PostCard key={post.id} post={post} onChange={(next) => setPosts((current) => current.map((item) => (item.id === next.id ? next : item)))} />
+        <PostCard key={post.id} post={post} onChange={(next) => setPosts((current) => updatePostList(current, next))} />
       ))}
     </>
   );

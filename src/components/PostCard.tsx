@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useState, type ReactNode } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import { api } from "@/lib/client";
 import { GiphyMedia } from "./GiphyMedia";
 import { Avatar } from "./Avatar";
@@ -31,6 +31,7 @@ export type Post = {
   giphyId?: string | null;
   metadataStripped: boolean;
   author: {
+    id: string;
     handle: string;
     displayName: string;
     followStatus?: "accepted" | "pending" | null;
@@ -63,6 +64,20 @@ export type Post = {
   };
 };
 
+// Remove deleted items and redact any copies nested in visible quote cards.
+export function applyPostUpdate(post: Post, next: Post): Post {
+  if (post.id === next.id) return { ...next, boostedBy: post.boostedBy };
+  if (next.removed && post.quote?.id === next.id) {
+    return { ...post, quote: { ...post.quote, body: "", removed: true, unavailable: true,
+      mediaId: null, mediaKind: null, giphyId: null } };
+  }
+  return post;
+}
+
+export function updatePostList(posts: Post[], next: Post): Post[] {
+  return posts.map((post) => applyPostUpdate(post, next)).filter((post) => !post.removed);
+}
+
 const CATEGORIES = [
   ["doxxing", "Doxxing / Personal Info Exposure"],
   ["harassment", "Targeted Harassment / Pile-on"],
@@ -91,13 +106,33 @@ export function PostCard({
   const [category, setCategory] = useState("doxxing");
   const [details, setDetails] = useState("");
   const [message, setMessage] = useState("");
+  const [deleteError, setDeleteError] = useState("");
+  const [deleting, setDeleting] = useState(false);
+  const deleteLock = useRef(false);
+  const canDelete = me?.id === post.author.id && !post.removed;
+
+  async function deletePost() {
+    if (!canDelete || deleteLock.current || !window.confirm("Delete this post? It will no longer be visible to other members.")) return;
+    deleteLock.current = true;
+    setDeleting(true);
+    setDeleteError("");
+    try {
+      await api<{ ok: boolean }>(`/api/posts/${encodeURIComponent(post.id)}`, { method: "DELETE" });
+      onChange?.({ ...post, removed: true, body: "", mediaId: null, mediaKind: null, giphyId: null,
+        quote: null, contextNote: null, canSuggestNote: false, piiFlags: [] });
+    } catch (err) {
+      deleteLock.current = false;
+      setDeleteError((err as Error).message);
+      setDeleting(false);
+    }
+  }
 
   async function react(action: "reaction" | "boost" | "bookmark", reaction?: Reaction | null) {
     const result = await api<{ post: Post }>(`/api/posts/${post.id}/react`, {
       method: "POST",
       body: JSON.stringify({ action, reaction }),
     });
-    onChange?.(result.post);
+    if (!deleteLock.current && result.post) onChange?.(result.post);
   }
 
   async function submitReport() {
@@ -107,6 +142,10 @@ export function PostCard({
     });
     setReporting(false);
     setMessage("Report sent. You can follow its status in Safety Center.");
+  }
+
+  if (post.removed) {
+    return <article className="panel muted" role="status">This post was removed.</article>;
   }
 
   return (
@@ -194,6 +233,8 @@ export function PostCard({
             Bookmark
           </button>
           <button onClick={() => setReporting((v) => !v)}>Report</button>
+          {canDelete ? <button type="button" className="post-delete" disabled={deleting}
+            onClick={() => void deletePost()}>{deleting ? "Deleting…" : "Delete post"}</button> : null}
           {!post.removed && !post.hidden ? <span className="small muted post-view-count" title="One view per signed-in account, excluding the author">
             {count.toLocaleString()} {count === 1 ? "view" : "views"}
           </span> : null}
@@ -214,6 +255,7 @@ export function PostCard({
             </button>
           </div>
         ) : null}
+        {deleteError ? <p className="small error" role="alert">{deleteError}</p> : null}
         {message ? <p className="small ok">{message}</p> : null}
       </div>
     </article>

@@ -3,7 +3,7 @@
 import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useRef, useState } from "react";
 import { Composer } from "@/components/Composer";
-import { PostCard, type Post } from "@/components/PostCard";
+import { PostCard, updatePostList, type Post } from "@/components/PostCard";
 import { useMe, type Me } from "@/components/AppFrame";
 import { api } from "@/lib/client";
 import { orderCampfire, readCampfireSeen, writeCampfireSeen } from "@/lib/campfire";
@@ -189,7 +189,10 @@ function HomeInner({ me }: { me: Me }) {
             onQuote={setQuote}
             authorAction={followAction(post, me.handle)}
             trackCampfire={tab === "campfire"}
-            onChange={(next) => setPosts((current) => current.map((item) => (item.id === next.id ? { ...next, boostedBy: item.boostedBy } : item)))}
+            onChange={(next) => {
+              setPosts((current) => updatePostList(current, next));
+              if (next.removed) setQuote((current) => current?.id === next.id ? null : current);
+            }}
           />
         ))}
       </div>

@@ -213,6 +213,7 @@ img { max-width: 100%; display: block; }
   padding: 4px 8px;
   border-radius: 8px;
 }
+.actions button.post-delete { color: var(--crimson); }
 .actions button.on, .actions button:hover { color: var(--crimson); background: var(--crimson-soft); }
 .badge {
   display: inline-flex;

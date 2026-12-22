@@ -214,7 +214,7 @@ export function AppFrame({ children }: { children: React.ReactNode }) {
       <PwaSupport />
       <div className="mobile-top">
         <Link href="/" className="brand">
-          <Logo size={32} />
+          {pathname !== "/" ? <Logo size={32} /> : null}
           <strong>Giv'er</strong>
         </Link>
         <div className="row">
@@ -232,7 +232,7 @@ export function AppFrame({ children }: { children: React.ReactNode }) {
       <div className="shell">
         <aside className="rail">
           <Link href="/" className="brand">
-            <Logo />
+            {pathname !== "/" ? <Logo /> : null}
             <div>
               <strong>Giv'er</strong>
               <span>A quieter town square</span>
@@ -500,7 +500,6 @@ function LandingHero() {
   return (
     <section className="hero">
       <div className="brand">
-        <Logo size={44} />
         <div>
           <strong>Giv'er</strong>
           <span>Privacy-first, built in Canada, open to everyone</span>
