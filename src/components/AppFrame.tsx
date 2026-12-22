@@ -184,7 +184,7 @@ export function AppFrame({ children }: { children: React.ReactNode }) {
     ["/settings", "Privacy"],
     ["/charter", "Charter"],
   ];
-  if (me?.role === "moderator") links.push(["/moderation", "Moderation"]);
+  if (canReviewContext(me)) links.push(["/moderation", "Moderation"]);
   if (canReviewContext(me)) links.push(["/context-review", "Context reviews"]);
   if (me?.isAdmin) links.push(["/admin", "Admin"]);
   const modLink = mobileModeratorLink(me);

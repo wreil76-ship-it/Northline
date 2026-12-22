@@ -1,4 +1,5 @@
 import type { NextApiRequest, NextApiResponse } from "next";
+import { isAdminUser } from "@/lib/admin";
 import { getSession } from "@/lib/auth";
 import { sqlOne } from "@/lib/db";
 import { mediaRange } from "@/lib/media-range";
@@ -7,6 +8,8 @@ import { readUpload } from "@/lib/uploads";
 
 // The Node response preserves the byte counts Safari needs for MP4 range requests.
 export const config = { api: { bodyParser: false, responseLimit: false } };
+
+const UUID = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i;
 
 function deny(response: NextApiResponse, status: number) {
   response.status(status).end();
@@ -24,22 +27,31 @@ export default async function media(request: NextApiRequest, response: NextApiRe
   if (!session) return deny(response, 401);
 
   const { id } = request.query;
-  if (typeof id !== "string" || !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(id)) return deny(response, 404);
+  if (typeof id !== "string" || !UUID.test(id)) return deny(response, 404);
   const attachment = await sqlOne<{ owner_id: string; mime: string; length: number }>(
     "select owner_id, mime, octet_length(bytes) as length from media where id = $1", [id],
   );
   if (!attachment) return deny(response, 404);
 
   if (attachment.owner_id !== session.user.id) {
-    const post = await sqlOne<{ author_id: string; hidden: boolean; removed: boolean; visibility: string; suspended: boolean }>(
-      `select p.author_id, p.hidden, p.removed, u.visibility, u.suspended
+    const post = await sqlOne<{ id: string; author_id: string; hidden: boolean; removed: boolean; visibility: string; suspended: boolean }>(
+      `select p.id, p.author_id, p.hidden, p.removed, u.visibility, u.suspended
        from posts p join users u on u.id = p.author_id
        where p.media_id = $1 order by p.created_at desc limit 1`, [id],
     );
     if (!post || post.removed) return deny(response, 404);
-    if ((post.suspended || post.hidden) && session.user.role !== "moderator") return deny(response, 404);
     if (await blockedEitherWay(session.user.id, post.author_id)) return deny(response, 404);
-    if (!(await canViewAuthor(session.user, post.author_id, post.visibility))) return deny(response, 404);
+    const moderator = session.user.role === "moderator";
+    const normallyVisible = (!(post.suspended || post.hidden) || moderator) &&
+      await canViewAuthor(session.user, post.author_id, post.visibility);
+    if (!normallyVisible) {
+      // Owners can see restricted attachments only in the context of a report
+      // about that exact post. Their normal feed/media access is unchanged.
+      const report = request.query.report;
+      if (typeof report !== "string" || !UUID.test(report) || !(await isAdminUser(session.user))) return deny(response, 404);
+      const evidence = await sqlOne("select 1 from reports where id = $1 and target_post_id = $2", [report, post.id]);
+      if (!evidence) return deny(response, 404);
+    }
   }
 
   response.setHeader("Content-Type", attachment.mime);
