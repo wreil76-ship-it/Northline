@@ -2,7 +2,7 @@ name: Giv’er external TestFlight candidate upload
 on:
   push:
     tags:
-      - 'giver-external-v0.1.0-beta1'
+      - 'giver-external-v0.1.0-beta2'
 permissions:
   contents: read
 concurrency:
@@ -11,9 +11,9 @@ concurrency:
 
 jobs:
   external-testflight:
-    if: github.repository == 'wreil76-ship-it/Northline' && github.ref == 'refs/tags/giver-external-v0.1.0-beta1'
+    if: github.repository == 'wreil76-ship-it/Northline' && github.ref == 'refs/tags/giver-external-v0.1.0-beta2'
     environment: giver-testflight
-    runs-on: macos-26
+    runs-on: macos-26-intel
     timeout-minutes: 25
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
