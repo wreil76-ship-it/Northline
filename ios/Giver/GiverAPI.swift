@@ -193,6 +193,26 @@ private final class NoRedirects: NSObject, URLSessionTaskDelegate, Sendable {
     private let base: URL
     private let session: URLSession
     private var csrf: String?
+    // Share identical in-flight image loads only; never cache private responses.
+    private struct PendingImage {
+        let id: UUID
+        let task: Task<Data, Error>
+        var waiters: Set<UUID>
+    }
+    private var pendingImages: [URL: PendingImage] = [:]
+    private var sessionGeneration = UUID()
+    private var viewerID: String?
+    private var recordedViews: Set<String> = []
+    private var recordingViews: Set<String> = []
+
+    private func invalidateSessionWork() {
+        sessionGeneration = UUID()
+        for pending in pendingImages.values { pending.task.cancel() }
+        pendingImages.removeAll()
+        recordedViews.removeAll()
+        recordingViews.removeAll()
+    }
+
     init(base: URL = GiverAPI.production, configuration: URLSessionConfiguration = .default) {
         self.base = base
         configuration.urlCache = nil
@@ -204,10 +224,16 @@ private final class NoRedirects: NSObject, URLSessionTaskDelegate, Sendable {
 
     func viewer() async throws -> Member? {
         let result: Viewer = try await read("/api/me")
+        if viewerID != result.user?.id {
+            invalidateSessionWork()
+            viewerID = result.user?.id
+        }
         csrf = result.csrf
         return result.user
     }
     func signIn(login: String, password: String) async throws -> Member {
+        invalidateSessionWork()
+        viewerID = nil
         let _: Reply = try await write("/api/auth/login", ["login": login, "password": password], protected: false)
         guard let member = try await viewer() else {
             throw APIError(status: 401, message: "Sign in could not be completed.")
@@ -219,6 +245,8 @@ private final class NoRedirects: NSObject, URLSessionTaskDelegate, Sendable {
         let result: SignupResult = try await write("/api/auth/signup", SignupInput(
             handle: handle, displayName: displayName, email: email, password: password
         ), protected: false)
+        invalidateSessionWork()
+        viewerID = result.user.id
         csrf = nil
         return result
     }
@@ -227,15 +255,21 @@ private final class NoRedirects: NSObject, URLSessionTaskDelegate, Sendable {
             login: login, recoveryCode: recoveryCode, password: password
         ), protected: false)
         guard result.ok else { throw APIError(status: 400, message: "Password reset could not be completed.") }
+        invalidateSessionWork()
+        viewerID = nil
         csrf = nil
         return result.message
     }
     func signOut() async throws {
         let _: Reply = try await write("/api/auth/logout", [String: String]())
+        invalidateSessionWork()
+        viewerID = nil
         csrf = nil
     }
     func deleteAccount(confirmation: String) async throws {
         let _: Reply = try await write("/api/account", ["confirm": confirmation], method: "DELETE")
+        invalidateSessionWork()
+        viewerID = nil
         csrf = nil
     }
     func profile(_ handle: String, tab: String = "posts") async throws -> ProfileResponse {
@@ -286,6 +320,19 @@ private final class NoRedirects: NSObject, URLSessionTaskDelegate, Sendable {
         try validateID(id)
         let result: ViewCount = try await write("/api/posts/\(id)/view", [String: String]())
         return result.viewCount
+    }
+    // A viewer is counted once on the backend. Avoid repeat writes whenever
+    // the same post card is recreated on another screen.
+    func viewedOnce(_ id: String) async throws -> Int? {
+        guard !recordedViews.contains(id), !recordingViews.contains(id) else { return nil }
+        let generation = sessionGeneration
+        recordingViews.insert(id)
+        defer { if generation == sessionGeneration { recordingViews.remove(id) } }
+        let total = try await viewed(id)
+        guard generation == sessionGeneration else { throw CancellationError() }
+        if recordedViews.count >= 1_024 { recordedViews.removeAll(keepingCapacity: true) }
+        recordedViews.insert(id)
+        return total
     }
     func search(_ q: String) async throws -> SearchResponse {
         try await read("/api/search", query: [.init(name: "q", value: q)])
@@ -411,14 +458,50 @@ private final class NoRedirects: NSObject, URLSessionTaskDelegate, Sendable {
               url.scheme == base.scheme, url.host == base.host, url.port == base.port else {
             throw URLError(.badURL)
         }
-        var request = URLRequest(url: url)
-        request.setValue("image/*", forHTTPHeaderField: "Accept")
-        let (data, response) = try await session.data(for: request)
-        guard let response = response as? HTTPURLResponse, response.statusCode == 200,
-              response.mimeType?.hasPrefix("image/") == true, data.count <= 8 * 1024 * 1024 else {
-            throw URLError(.cannotDecodeContentData)
+        try Task.checkCancellation()
+        let generation = sessionGeneration
+        let waiter = UUID()
+        let pending: PendingImage
+        if var existing = pendingImages[url] {
+            existing.waiters.insert(waiter)
+            pendingImages[url] = existing
+            pending = existing
+        } else {
+            var request = URLRequest(url: url)
+            request.setValue("image/*", forHTTPHeaderField: "Accept")
+            let task = Task(priority: .utility) { [session] in
+                let (data, response) = try await session.data(for: request)
+                guard let response = response as? HTTPURLResponse, response.statusCode == 200,
+                      response.mimeType?.hasPrefix("image/") == true, data.count <= 8 * 1024 * 1024 else {
+                    throw URLError(.cannotDecodeContentData)
+                }
+                return data
+            }
+            pending = PendingImage(id: UUID(), task: task, waiters: [waiter])
+            pendingImages[url] = pending
         }
-        return data
+        return try await withTaskCancellationHandler(operation: {
+            defer { finishImageWaiter(url, requestID: pending.id, waiter: waiter, cancelled: false) }
+            let data = try await pending.task.value
+            guard generation == sessionGeneration else { throw CancellationError() }
+            try Task.checkCancellation()
+            return data
+        }, onCancel: {
+            Task { @MainActor in
+                self.finishImageWaiter(url, requestID: pending.id, waiter: waiter, cancelled: true)
+            }
+        })
+    }
+
+    private func finishImageWaiter(_ url: URL, requestID: UUID, waiter: UUID, cancelled: Bool) {
+        guard var current = pendingImages[url], current.id == requestID,
+              current.waiters.remove(waiter) != nil else { return }
+        if current.waiters.isEmpty {
+            pendingImages.removeValue(forKey: url)
+            if cancelled { current.task.cancel() }
+        } else {
+            pendingImages[url] = current
+        }
     }
     func uploadPhoto(_ data: Data) async throws -> String {
         guard !data.isEmpty, data.count <= 4 * 1024 * 1024 else {
@@ -461,14 +544,14 @@ private final class NoRedirects: NSObject, URLSessionTaskDelegate, Sendable {
             throw APIError(status: 400, message: "Invalid account handle.")
         }
     }
-    private func read<T: Decodable>(_ path: String, query: [URLQueryItem] = []) async throws -> T {
+    private func read<T: Decodable & Sendable>(_ path: String, query: [URLQueryItem] = []) async throws -> T {
         try await send(path, query: query)
     }
-    private func write<T: Decodable, Payload: Encodable>(_ path: String, _ payload: Payload, protected: Bool = true, method: String = "POST") async throws -> T {
+    private func write<T: Decodable & Sendable, Payload: Encodable>(_ path: String, _ payload: Payload, protected: Bool = true, method: String = "POST") async throws -> T {
         if protected && csrf == nil { _ = try await viewer() }
         return try await send(path, body: JSONEncoder().encode(payload), protected: protected, method: method)
     }
-    private func send<T: Decodable>(_ path: String, query: [URLQueryItem] = [], body: Data? = nil,
+    private func send<T: Decodable & Sendable>(_ path: String, query: [URLQueryItem] = [], body: Data? = nil,
                                      protected: Bool = false, method: String = "GET") async throws -> T {
         guard var parts = URLComponents(url: base, resolvingAgainstBaseURL: false) else { throw URLError(.badURL) }
         parts.path = path
@@ -489,10 +572,19 @@ private final class NoRedirects: NSObject, URLSessionTaskDelegate, Sendable {
         let (data, response) = try await session.data(for: request)
         guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
         guard (200..<300).contains(http.statusCode) else {
-            if http.statusCode == 401 { csrf = nil }
+            if http.statusCode == 401 {
+                csrf = nil
+                invalidateSessionWork()
+                viewerID = nil
+            }
             let message = (try? JSONDecoder().decode(ServerError.self, from: data))?.error
             throw APIError(status: http.statusCode, message: message ?? "Giv’er couldn’t complete this request. Try again.")
         }
-        return try JSONDecoder().decode(T.self, from: data)
+        // Decode feed/thread payloads off the main actor.
+        let value = try await Task.detached(priority: .userInitiated) {
+            try JSONDecoder().decode(T.self, from: data)
+        }.value
+        if body == nil { try Task.checkCancellation() }
+        return value
     }
 }
