@@ -16,6 +16,7 @@ import type { PublicContextNote } from "@/lib/context-note-policy";
 
 export type Post = {
   id: string;
+  replyToId?: string | null;
   body: string;
   createdAt: string;
   replyControl: string;
