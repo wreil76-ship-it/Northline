@@ -5,7 +5,9 @@ import FoundationNetworking
 
 struct Member: Decodable, Identifiable {
     let id, handle, displayName: String
-    let avatarColor, avatarUrl, followStatus, province, replyPolicy, dmPolicy, warningNote: String?
+    let avatarColor, avatarUrl, followStatus, province, replyPolicy, dmPolicy, warningNote, role: String?
+    let isAdmin: Bool?
+    var canModerate: Bool { role == "moderator" || isAdmin == true }
 }
 struct Viewer: Decodable { let user: Member?; let csrf: String }
 struct Profile: Decodable {
@@ -27,6 +29,7 @@ struct Post: Decodable, Identifiable {
     let boosted, bookmarked, hidden, removed: Bool?
     let piiFlags: [String]?
     let contextNote: ContextNote?
+    let canSuggestNote: Bool?
     let quote: QuotedPost?
 
 }
@@ -66,6 +69,17 @@ struct DMMessage: Decodable, Identifiable { let id, body, createdAt: String; let
 struct DMThread: Decodable { let canSend, older: Bool; let messages: [DMMessage] }
 struct MediaResponse: Decodable { let id: String }
 struct ViewCount: Decodable { let viewCount: Int }
+struct ModReport: Decodable, Identifiable {
+    let id, category, status, details, reporter_handle: String
+    let target_handle, post_body, post_id, media_id, media_mime, message_evidence, outcome: String?
+    let post_removed: Bool?
+}
+struct ModQueue: Decodable { let reports: [ModReport] }
+struct ReviewNote: Decodable, Identifiable {
+    let id, body, source_url, post_id, post_body, post_handle, status: String
+    let conflict: Bool
+}
+struct ReviewQueue: Decodable { let notes: [ReviewNote]; let hasMore: Bool }
 struct Reports: Decodable { let reports: [SafetyReport] }
 struct SafetyReport: Decodable, Identifiable {
     let id, category, status: String
@@ -134,7 +148,7 @@ private final class NoRedirects: NSObject, URLSessionTaskDelegate, Sendable {
         configuration.urlCache = nil
         configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
         configuration.timeoutIntervalForRequest = 25
-        configuration.timeoutIntervalForResource = 45
+        configuration.timeoutIntervalForResource = 150
         session = URLSession(configuration: configuration, delegate: NoRedirects(), delegateQueue: nil)
     }
 
@@ -241,6 +255,60 @@ private final class NoRedirects: NSObject, URLSessionTaskDelegate, Sendable {
     func markConversation(_ handle: String, through: String) async throws {
         try validateHandle(handle); try validateID(through)
         let _: Reply = try await write("/api/messages/\(handle)", ["through": through], method: "PATCH")
+    }
+    func reportMessage(_ id: String, category: String, details: String) async throws {
+        try validateID(id)
+        let _: Reply = try await write("/api/reports", ["targetType":"message", "messageId":id, "category":category, "details":details])
+    }
+    func suggestNote(_ id: String, body: String, source: String) async throws {
+        try validateID(id)
+        let _: Reply = try await write("/api/context-notes", ["postId":id, "body":body, "sourceUrl":source])
+    }
+    func moderationQueue() async throws -> [ModReport] {
+        let result: ModQueue = try await read("/api/moderation"); return result.reports
+    }
+    func moderate(_ id: String, action: String, note: String) async throws {
+        try validateID(id)
+        let _: Reply = try await write("/api/moderation/\(id)", ["action":action, "note":note])
+    }
+    func contextReview(status: String, page: Int) async throws -> ReviewQueue {
+        try await read("/api/context-notes/review", query: [.init(name: "status", value: status), .init(name: "page", value: String(page))])
+    }
+    func reviewNote(_ id: String, action: String) async throws {
+        try validateID(id)
+        let _: Reply = try await write("/api/context-notes/review", ["id":id, "action":action])
+    }
+    func videoData(id: String, reportID: String? = nil) async throws -> Data {
+        try validateID(id)
+        let path = base.appendingPathComponent("api").appendingPathComponent("media").appendingPathComponent(id)
+        guard var parts = URLComponents(url: path, resolvingAgainstBaseURL: false) else { throw URLError(.badURL) }
+        if let reportID { try validateID(reportID); parts.queryItems = [.init(name:"report", value:reportID)] }
+        guard let url = parts.url else { throw URLError(.badURL) }
+        let (data, response) = try await session.data(from: url)
+        guard let response = response as? HTTPURLResponse, response.statusCode == 200,
+            response.mimeType == "video/mp4", !data.isEmpty, data.count <= 25 * 1024 * 1024 else { throw URLError(.cannotDecodeContentData) }
+        return data
+    }
+    func uploadVideo(_ data: Data) async throws -> String {
+        guard !data.isEmpty, data.count <= 20 * 1024 * 1024 else {
+            throw APIError(status: 413, message: "Videos must be 20 MB or smaller.")
+        }
+        if csrf == nil { _ = try await viewer() }
+        guard let csrf else { throw APIError(status: 401, message: "Sign in to continue.") }
+        var request = URLRequest(url: base.appendingPathComponent("api").appendingPathComponent("videos"))
+        request.httpMethod = "POST"; request.httpBody = data
+        request.timeoutInterval = 120
+        request.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        request.setValue(base.absoluteString, forHTTPHeaderField: "Origin")
+        request.setValue(csrf, forHTTPHeaderField: "X-CSRF-Token")
+        let (responseData, response) = try await session.data(for: request)
+        guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
+        guard (200..<300).contains(http.statusCode) else {
+            if http.statusCode == 401 { self.csrf = nil }
+            throw APIError(status: http.statusCode, message: (try? JSONDecoder().decode(ServerError.self, from: responseData))?.error ?? "Could not upload video.")
+        }
+        return try JSONDecoder().decode(MediaResponse.self, from: responseData).id
     }
     func setDMPolicy(_ value: String) async throws {
         let _: Reply = try await write("/api/me", ["dmPolicy": value], method: "PATCH")

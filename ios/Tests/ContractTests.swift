@@ -79,3 +79,18 @@ extension ContractTests {
         XCTAssertNil(try JSONDecoder().decode(ThreadResponse.self, from: Data(old.utf8)).parent)
     }
 }
+
+extension ContractTests {
+    func testStaffCapabilityAndReportContract() throws {
+        let noAccess = Data(#"{"id":"a","handle":"test","displayName":"Test","role":"user","isAdmin":false}"#.utf8)
+        XCTAssertFalse(try JSONDecoder().decode(Member.self, from:noAccess).canModerate)
+        let moderator = Data(#"{"id":"a","handle":"test","displayName":"Test","role":"moderator"}"#.utf8)
+        XCTAssertTrue(try JSONDecoder().decode(Member.self, from:moderator).canModerate)
+        let owner = Data(#"{"id":"a","handle":"test","displayName":"Test","role":"user","isAdmin":true}"#.utf8)
+        XCTAssertTrue(try JSONDecoder().decode(Member.self, from:owner).canModerate)
+        let queue = #"{"reports":[{"id":"1","category":"harassment","status":"open","details":"","reporter_handle":"tester","target_handle":"other","message_evidence":"Synthetic reported text"}]}"#
+        let report = try XCTUnwrap(JSONDecoder().decode(ModQueue.self, from:Data(queue.utf8)).reports.first)
+        XCTAssertEqual(report.message_evidence,"Synthetic reported text")
+        XCTAssertNil(report.post_id)
+    }
+}

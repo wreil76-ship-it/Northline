@@ -1,6 +1,9 @@
 import SwiftUI
 import PhotosUI
 import UIKit
+import AVKit
+import UniformTypeIdentifiers
+import CoreTransferable
 
 @main struct GiverApp: App {
     var body: some Scene {
@@ -130,7 +133,7 @@ struct GiverPill: View {
 }
 enum MainArea: String, CaseIterable, Identifiable {
     case home = "Home", search = "Search", messages = "Messages", alerts = "Alerts",
-         saved = "Saved", safety = "Safety", privacy = "Privacy"
+         saved = "Saved", safety = "Safety", privacy = "Privacy", modTools = "Mod tools"
     var id: String { rawValue }
 }
 struct GiverHome: View {
@@ -185,13 +188,14 @@ struct GiverHome: View {
                     case .saved: SavedScreen(model: model, member: member)
                     case .safety: SafetyScreen(model: model)
                     case .privacy: AccountScreen(model: model, member: member)
+                    case .modTools: ModerationScreen(model: model)
                     }
                 }.background(GiverColors.bg)
             }.id(section)
             Divider().overlay(GiverColors.line)
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 0) {
-                    ForEach(MainArea.allCases) { item in
+                    ForEach(MainArea.allCases.filter { $0 != .modTools || member.canModerate }) { item in
                         Button { section = item } label: {
                             HStack(spacing: 3) {
                                 Text(item.rawValue).font(.caption.weight(.semibold))
@@ -258,6 +262,7 @@ struct MemberAvatar: View {
 struct PhotoAttachment: View {
     let api: GiverAPI
     let id: String
+    var reportID: String? = nil
     @State private var photo: UIImage?
     @State private var failed = false
     @State private var enlarged = false
@@ -287,9 +292,68 @@ struct PhotoAttachment: View {
         .task(id: id) {
             photo = nil; failed = false
             guard UUID(uuidString: id) != nil,
-                  let data = try? await api.imageData(path: "/api/media/" + id), !Task.isCancelled,
+                  let data = try? await api.imageData(path: "/api/media/" + id + (reportID.map { "?report=" + $0 } ?? "")), !Task.isCancelled,
                   let decoded = UIImage(data: data) else { if !Task.isCancelled { failed = true }; return }
             photo = decoded
+        }
+    }
+}
+struct VideoAttachment: View {
+    let api: GiverAPI
+    let id: String
+    var reportID: String? = nil
+    @Environment(\.scenePhase) private var phase
+    @State private var file: URL?
+    @State private var player: AVPlayer?
+    @State private var requested = false
+    @State private var failed = false
+    var body: some View {
+        Group {
+            if let player {
+                VideoPlayer(player: player).frame(height: 240)
+                    .clipShape(RoundedRectangle(cornerRadius: 12))
+            } else {
+                Button {
+                    failed = false; requested = true
+                } label: {
+                    HStack {
+                        Image(systemName: "play.circle.fill").font(.title2)
+                        Text(failed ? "Retry video" : requested ? "Loading video…" : "Play video")
+                    }.padding(16).frame(maxWidth: .infinity).background(GiverColors.soft, in: RoundedRectangle(cornerRadius: 12))
+                }.buttonStyle(.plain).disabled(requested)
+            }
+        }
+        .task(id: requested) {
+            guard requested else { return }
+            do {
+                let data = try await api.videoData(id: id, reportID: reportID)
+                guard !Task.isCancelled else { return }
+                let path = FileManager.default.temporaryDirectory.appendingPathComponent("giver-video-" + UUID().uuidString + ".mp4")
+                try data.write(to: path, options: [.atomic, .completeFileProtection])
+                file = path
+                let playback = AVPlayer(url: path)
+                player = playback; playback.play()
+            } catch {
+                if !Task.isCancelled { failed = true; requested = false }
+            }
+        }
+        .onChange(of: phase) { _, newPhase in if newPhase != .active { player?.pause() } }
+        .onDisappear {
+            player?.pause(); player = nil
+            if let file { try? FileManager.default.removeItem(at: file) }
+            file = nil; requested = false
+        }
+    }
+}
+
+// Read imported movie data only after checking its file size.
+struct SelectedVideo: Transferable {
+    let data: Data
+    static var transferRepresentation: some TransferRepresentation {
+        FileRepresentation(importedContentType: .movie) { source in
+            let size = try source.file.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
+            guard size > 0, size <= 20 * 1024 * 1024 else { throw APIError(status: 413, message: "Videos must be 20 MB or smaller.") }
+            return SelectedVideo(data: try Data(contentsOf: source.file))
         }
     }
 }
@@ -336,7 +400,7 @@ struct FeedScreen: View {
                             .font(.body).foregroundStyle(GiverColors.muted).frame(maxWidth: .infinity, minHeight: 65, alignment: .topLeading)
                             .padding(12).overlay(RoundedRectangle(cornerRadius: 12).stroke(GiverColors.line))
                         HStack {
-                            Label("Photo", systemImage: "photo").foregroundStyle(GiverColors.muted)
+                            Label("Photo or video", systemImage: "photo.on.rectangle").foregroundStyle(GiverColors.muted)
                             Spacer()
                             GiverPill(title: "Full Send", selected: true)
                         }
@@ -393,6 +457,7 @@ struct PostTile: View {
     @State private var report: ReportTarget?
     @State private var block = false
     @State private var quote = false
+    @State private var suggest = false
     @State private var views: Int?
     private let reactions = [("like", "👍"), ("love", "❤️"), ("laugh", "😂"), ("wow", "😮"), ("sad", "😢"), ("cheer", "🙌")]
     var body: some View {
@@ -438,7 +503,7 @@ struct PostTile: View {
                     if post.hidden == true { Text("Hidden by moderation").font(.caption).foregroundStyle(GiverColors.warning) }
                     if !(post.piiFlags ?? []).isEmpty { Text("Personal-info safeguard flagged this post").font(.caption).foregroundStyle(GiverColors.warning) }
                     if let id = post.mediaId {
-                        if post.mediaKind == "video" { Label("Video attachment (web playback for now)", systemImage: "video").font(.caption).foregroundStyle(GiverColors.muted) }
+                        if post.mediaKind == "video" { VideoAttachment(api: model.api, id: id) }
                         else { PhotoAttachment(api: model.api, id: id) }
                     }
                     if post.giphyId != nil { Label("GIF attachment (web playback for now)", systemImage: "photo.on.rectangle").font(.caption).foregroundStyle(GiverColors.muted) }
@@ -478,6 +543,10 @@ struct PostTile: View {
                         Button { update("bookmark") } label: { Image(systemName: post.bookmarked == true ? "bookmark.fill" : "bookmark") }
                             .accessibilityLabel("Bookmark")
                     }.font(.caption).foregroundStyle(GiverColors.muted).buttonStyle(.plain).frame(minHeight: 36)
+                    if post.canSuggestNote == true && post.hidden != true {
+                        Button("Suggest a Context Note") { suggest = true }
+                            .font(.caption).buttonStyle(.plain).foregroundStyle(GiverColors.accent).padding(.vertical, 6)
+                    }
                     HStack {
                         Button("Quote") { quote = true }.disabled(post.removed == true)
                         Spacer()
@@ -496,6 +565,7 @@ struct PostTile: View {
         }.padding(16).background(GiverColors.panel)
         .sheet(item: $report) { ReportScreen(model: model, target: $0) }
         .sheet(isPresented: $quote) { ComposeScreen(model: model, quoteOfId: post.id) {} }
+        .sheet(isPresented: $suggest) { SuggestNoteScreen(model: model, postId: post.id) }
         .confirmationDialog("Block this account?", isPresented: $block) {
             Button("Block @" + post.author.handle, role: .destructive) {
                 Task {
@@ -546,6 +616,8 @@ struct ComposeScreen: View {
     @State private var photoItem: PhotosPickerItem?
     @State private var photo: UIImage?
     @State private var photoData: Data?
+    @State private var videoData: Data?
+    @State private var preparingMedia = false
     @State private var uploaded: String?
     @State private var replyControl = "everyone"
 
@@ -559,10 +631,16 @@ struct ComposeScreen: View {
                     Text("\(bodyText.count) / 2000").font(.caption).foregroundStyle(GiverColors.muted)
                     if let photo {
                         Image(uiImage: photo).resizable().scaledToFit().frame(maxHeight: 220)
-                        Button("Remove photo") { photoItem = nil; self.photo = nil; photoData = nil; uploaded = nil }
                     }
-                    PhotosPicker(selection: $photoItem, matching: .images) { Label("Add a photo", systemImage: "photo") }
-                    Text("Photos are resized and stripped of metadata before posting.").font(.caption).foregroundStyle(GiverColors.muted)
+                    if let videoData { Label("Video selected (\(videoData.count / 1024 / 1024) MB)", systemImage: "video") }
+                    if photoData != nil || videoData != nil {
+                        Button("Remove attachment") {
+                            photoItem = nil; photo = nil; photoData = nil; videoData = nil; uploaded = nil; preparingMedia = false
+                        }
+                    }
+                    PhotosPicker(selection: $photoItem, matching: .any(of: [.images, .videos])) { Label("Add a photo or video", systemImage: "photo.on.rectangle") }
+                    if preparingMedia { ProgressView("Preparing attachment…") }
+                    Text("Photos up to 4 MB; videos up to 30 seconds, 20 MB and 1080p. Metadata is stripped on upload.").font(.caption).foregroundStyle(GiverColors.muted)
                     Picker("Replies", selection: $replyControl) {
                         Text("Everyone").tag("everyone")
                         Text("People I follow").tag("following")
@@ -572,7 +650,7 @@ struct ComposeScreen: View {
                         .font(.caption).foregroundStyle(GiverColors.muted)
                     if let errorText { Text(errorText).foregroundStyle(.red) }
                     Button { submit() } label: { GiverPill(title: waiting ? "Posting…" : "Full Send", selected: true).frame(maxWidth: .infinity, alignment: .trailing) }
-                        .disabled(waiting || (bodyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && photoData == nil && quoteOfId == nil) || bodyText.count > 2000)
+                        .disabled(waiting || preparingMedia || (bodyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && photoData == nil && videoData == nil && quoteOfId == nil) || bodyText.count > 2000)
                 }.padding(18).disabled(waiting)
             }.background(GiverColors.bg).navigationTitle(replyToId != nil ? "Reply" : "New post").navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.disabled(waiting) } }
@@ -580,7 +658,16 @@ struct ComposeScreen: View {
             .task { replyControl = model.member?.replyPolicy ?? "everyone" }
             .task(id: photoItem) {
                 guard let photoItem else { return }
-                errorText = nil; uploaded = nil; photo = nil; photoData = nil
+                errorText = nil; uploaded = nil; photo = nil; photoData = nil; videoData = nil
+                preparingMedia = true
+                defer { if !Task.isCancelled { preparingMedia = false } }
+                if photoItem.supportedContentTypes.contains(where: { $0.conforms(to: .movie) }) {
+                    do {
+                        guard let selected = try await photoItem.loadTransferable(type: SelectedVideo.self), !Task.isCancelled else { return }
+                        videoData = selected.data
+                    } catch { if !Task.isCancelled { errorText = error.localizedDescription } }
+                    return
+                }
                 guard let data = try? await photoItem.loadTransferable(type: Data.self),
                       !Task.isCancelled, let image = UIImage(data: data) else {
                     if !Task.isCancelled { errorText = "Could not open this photo." }; return
@@ -603,6 +690,7 @@ struct ComposeScreen: View {
             defer { waiting = false }
             do {
                 if let photoData, uploaded == nil { uploaded = try await model.api.uploadPhoto(photoData) }
+                if let videoData, uploaded == nil { uploaded = try await model.api.uploadVideo(videoData) }
                 try await model.api.publish(bodyText, replyControl: replyControl, mediaId: uploaded, replyToId: replyToId, quoteOfId: quoteOfId)
                 didPublish(); dismiss()
             } catch {
@@ -613,6 +701,36 @@ struct ComposeScreen: View {
     }
 }
 
+struct SuggestNoteScreen: View {
+    @ObservedObject var model: AppModel
+    let postId: String
+    @Environment(\.dismiss) private var dismiss
+    @State private var note = ""
+    @State private var source = ""
+    @State private var errorText: String?
+    @State private var waiting = false
+    @State private var sent = false
+    var body: some View {
+        NavigationStack {
+            Form {
+                Text("Add useful factual context with a public source. Don’t include private information or personal attacks.")
+                TextField("Your note", text: $note, axis: .vertical).lineLimit(3...8)
+                TextField("https://", text: $source).keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
+                if let errorText { Text(errorText).foregroundStyle(.red) }
+                Button(waiting ? "Sending…" : "Send for review") {
+                    waiting = true
+                    Task {
+                        defer { waiting = false }
+                        do { try await model.api.suggestNote(postId, body: note, source: source); sent = true }
+                        catch { errorText = error.localizedDescription }
+                    }
+                }.disabled(waiting || note.count < 20 || note.count > 500 || source.count > 1000 || !source.hasPrefix("https://"))
+            }.navigationTitle("Context Note").navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.disabled(waiting) } }
+            .alert("Sent for moderator review", isPresented: $sent) { Button("Done") { dismiss() } }
+        }
+    }
+}
 struct ThreadScreen: View {
     @ObservedObject var model: AppModel
     let member: Member
@@ -815,6 +933,9 @@ struct ConversationScreen: View {
     @State private var thread: DMThread?
     @State private var text = ""
     @State private var sending = false
+    @State private var report: DMMessage?
+    @State private var block = false
+    @Environment(\.dismiss) private var dismiss
     var body: some View {
         VStack(spacing: 0) {
             ScrollView {
@@ -825,6 +946,11 @@ struct ConversationScreen: View {
                             Text(linkified(message.body)).padding(12)
                                 .background(message.outgoing ? GiverColors.accent.opacity(0.28) : GiverColors.soft, in: RoundedRectangle(cornerRadius: 14))
                                 .frame(maxWidth: .infinity, alignment: message.outgoing ? .trailing : .leading)
+                            if !message.outgoing {
+                                Button("Report message") { report = message }
+                                    .font(.caption).foregroundStyle(GiverColors.muted)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            }
                         }
                     } else { ProgressView() }
                 }.padding(16)
@@ -844,6 +970,20 @@ struct ConversationScreen: View {
                 }.padding(12).background(GiverColors.panel)
             }
         }.background(GiverColors.bg).navigationTitle("@" + handle).navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Menu("Safety") { Button("Block @"+handle, role: .destructive) { block = true } }
+                }
+            }
+            .sheet(item: $report) { DMReportScreen(model: model, messageId: $0.id) }
+            .confirmationDialog("Block this account?", isPresented: $block) {
+                Button("Block @"+handle, role: .destructive) {
+                    Task {
+                        do { try await model.api.block(handle); didRead(); dismiss() }
+                        catch { model.present(error) }
+                    }
+                }
+            } message: { Text("Blocking ends contact with this account.") }
             .task {
                 while !Task.isCancelled {
                     await load()
@@ -864,6 +1004,40 @@ struct ConversationScreen: View {
     }
 }
 
+struct DMReportScreen: View {
+    @ObservedObject var model: AppModel
+    let messageId: String
+    @Environment(\.dismiss) private var dismiss
+    @State private var category: ReportCategory?
+    @State private var details = ""
+    @State private var waiting = false
+    @State private var sent = false
+    @State private var errorText: String?
+    var body: some View {
+        NavigationStack {
+            Form {
+                Text("Only this reported message and your optional explanation will be shared with moderators.")
+                Picker("Reason", selection: $category) {
+                    Text("Choose a reason").tag(ReportCategory?.none)
+                    ForEach(ReportCategory.allCases) { Text($0.rawValue.capitalized).tag(Optional($0)) }
+                }
+                TextField("Optional explanation", text: $details, axis: .vertical)
+                if let errorText { Text(errorText).foregroundStyle(.red) }
+                Button(waiting ? "Sending…" : "Submit report") {
+                    guard let category else { return }
+                    waiting = true
+                    Task {
+                        defer { waiting = false }
+                        do { try await model.api.reportMessage(messageId, category: category.rawValue, details: details); sent = true }
+                        catch { errorText = error.localizedDescription }
+                    }
+                }.disabled(waiting || category == nil || details.count > 500)
+            }.navigationTitle("Report message").navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.disabled(waiting) } }
+            .alert("Report received", isPresented: $sent) { Button("Done") { dismiss() } } message: { Text("You can view its status in Safety.") }
+        }
+    }
+}
 struct ReportTarget: Identifiable {
     let post: Post
     let profile: Bool
@@ -949,6 +1123,156 @@ struct SafetyScreen: View {
         defer { loading = false }
         do { reports = try await model.api.reports() }
         catch { model.present(error) }
+    }
+}
+
+struct ModerationScreen: View {
+    @ObservedObject var model: AppModel
+    @State private var notesMode = false
+    var body: some View {
+        if model.member?.canModerate == true {
+            VStack(spacing: 0) {
+                HStack {
+                    Button { notesMode = false } label: { GiverPill(title: "Reports", selected: !notesMode) }
+                    Button { notesMode = true } label: { GiverPill(title: "Context Notes", selected: notesMode) }
+                }.buttonStyle(.plain).padding(12)
+                Divider()
+                if notesMode { ContextReviewScreen(model: model) }
+                else { ModReportsScreen(model: model) }
+            }.background(GiverColors.bg).navigationTitle("Mod tools").navigationBarTitleDisplayMode(.inline)
+        } else { Text("Moderator access required.").padding() }
+    }
+}
+struct ModReportsScreen: View {
+    @ObservedObject var model: AppModel
+    @State private var reports: [ModReport]?
+    var body: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 0) {
+                if let reports {
+                    if reports.isEmpty { Text("No reports in the queue.").padding(20) }
+                    ForEach(reports) { item in
+                        ModReportRow(model: model, report: item, refresh: { Task { await load() } })
+                        Divider()
+                    }
+                } else { ProgressView("Loading reports…").padding() }
+            }
+        }.task { await load() }.refreshable { await load() }
+    }
+    private func load() async {
+        do { reports = try await model.api.moderationQueue() }
+        catch { reports = nil; model.present(error) }
+    }
+}
+struct ModReportRow: View {
+    @ObservedObject var model: AppModel
+    let report: ModReport
+    let refresh: () -> Void
+    @State private var note = ""
+    @State private var pending: String?
+    @State private var busy = false
+    private let actions: [(String,String)] = [("review","Mark reviewing"),("hide","Hide post"),("remove","Remove post"),("warn","Warn user"),("suspend","Suspend account"),("dismiss","Dismiss report")]
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack { Text(report.category.capitalized).bold(); Spacer(); Text(report.status.capitalized).font(.caption).foregroundStyle(GiverColors.muted) }
+            Text("Reported by @"+report.reporter_handle+(report.target_handle.map { " · target @"+$0 } ?? "")).font(.caption).foregroundStyle(GiverColors.muted)
+            if let evidence = report.message_evidence { Text("Reported direct message").font(.caption.bold()); Text(evidence) }
+            else if let body = report.post_body { Text(body) }
+            if let mediaID = report.media_id, report.post_removed != true {
+                if report.media_mime == "video/mp4" { VideoAttachment(api:model.api, id:mediaID, reportID:report.id) }
+                else { PhotoAttachment(api:model.api, id:mediaID, reportID:report.id) }
+            }
+            if !report.details.isEmpty { Text("Details: "+report.details).font(.subheadline) }
+            if let outcome = report.outcome { Text("Outcome: "+outcome).font(.caption) }
+            if report.status == "open" || report.status == "reviewing" {
+                TextField("Written reason (required for warnings, suspensions and dismissals)", text: $note, axis: .vertical)
+                    .textFieldStyle(.roundedBorder).lineLimit(2...5)
+                Menu("Choose moderation action") {
+                    ForEach(actions.indices, id: \.self) { index in
+                        let action = actions[index]
+                        if (action.0 != "hide" && action.0 != "remove") || report.post_id != nil {
+                            Button(action.1) { pending = action.0 }
+                                .disabled(["warn","suspend","dismiss"].contains(action.0) && note.trimmingCharacters(in:.whitespacesAndNewlines).count < 4)
+                        }
+                    }
+                }.disabled(busy || note.count > 500)
+            }
+        }.padding(16)
+        .confirmationDialog("Confirm moderation action", isPresented: Binding(get:{pending != nil},set:{if !$0 { pending = nil }}), presenting: pending) { action in
+            Button(actions.first(where:{$0.0 == action})?.1 ?? "Confirm", role: ["remove","suspend"].contains(action) ? .destructive : nil) {
+                busy = true
+                Task {
+                    defer { busy = false }
+                    do { try await model.api.moderate(report.id, action:action, note:note); refresh() }
+                    catch { model.present(error) }
+                }
+            }
+        } message: { _ in Text("This action affects the reported account or post. Review the evidence before confirming.") }
+    }
+}
+struct ContextReviewScreen: View {
+    @ObservedObject var model: AppModel
+    @State private var status = "pending"
+    @State private var page = 1
+    @State private var queue: ReviewQueue?
+    @State private var target: ReviewNote?
+    @State private var action = ""
+    @State private var busy = false
+    var body: some View {
+        ScrollView {
+            LazyVStack(alignment:.leading, spacing: 10) {
+                Picker("Review queue", selection: $status) { Text("Pending").tag("pending"); Text("Published").tag("published") }
+                    .pickerStyle(.segmented).onChange(of:status) { _,_ in page = 1 }.padding()
+                Text("Check that a public source supports the note and that the note adds useful context without personal information.").font(.caption).padding(.horizontal)
+                if let queue {
+                    if queue.notes.isEmpty { Text("No notes here yet.").padding() }
+                    ForEach(queue.notes) { item in
+                        VStack(alignment:.leading, spacing:8) {
+                            Text("Post by @"+item.post_handle).font(.subheadline.bold())
+                            Text(item.post_body.isEmpty ? "Media post" : item.post_body)
+                            Text("Context Note").font(.caption.bold())
+                            Text(item.body)
+                            if let source = URL(string:item.source_url), source.scheme == "https", source.host != nil {
+                                Link("Check source",destination:source)
+                            }
+                            if item.conflict { Text("Another moderator must review this note.").font(.caption).foregroundStyle(GiverColors.muted) }
+                            else if item.status == "pending" {
+                                HStack {
+                                    Button("Publish") { target = item; action = "publish" }.disabled(busy)
+                                    Button("Decline") { target = item; action = "decline" }.disabled(busy)
+                                }
+                            } else { Button("Withdraw") { target = item; action = "withdraw" }.disabled(busy) }
+                        }.padding(16)
+                        Divider()
+                    }
+                    HStack {
+                        Button("Previous") { page -= 1 }.disabled(page <= 1)
+                        Spacer()
+                        Text("Page \(page)").font(.caption)
+                        Spacer()
+                        Button("Next") { page += 1 }.disabled(!queue.hasMore)
+                    }.padding()
+                } else { ProgressView().padding() }
+            }
+        }.task(id:status+String(page)) { await load() }.refreshable { await load() }
+        .confirmationDialog("Confirm note review?", isPresented:Binding(get:{target != nil},set:{if !$0 {target = nil}}),presenting:target) { item in
+            Button(action.capitalized) {
+                busy = true; let selected = action
+                Task {
+                    defer { busy = false }
+                    do { try await model.api.reviewNote(item.id,action:selected); await load() }
+                    catch { model.present(error) }
+                }
+            }
+        }
+    }
+    private func load() async {
+        queue = nil
+        let requested = status, selectedPage = page
+        do {
+            let result = try await model.api.contextReview(status:requested,page:selectedPage)
+            if !Task.isCancelled && status == requested && page == selectedPage { queue = result }
+        } catch { model.present(error) }
     }
 }
 
