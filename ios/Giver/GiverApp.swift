@@ -757,7 +757,7 @@ struct ComposeScreen: View {
     @State private var preparingMedia = false
     @State private var selectedGIF: GiphyItem?
     @State private var gifPicker = false
-    @State private var gifPreviewClient = NativeGiphyClient()
+    private let gifPreviewClient = NativeGiphyClient.shared
     @State private var uploaded: String?
     @State private var replyControl = "everyone"
 

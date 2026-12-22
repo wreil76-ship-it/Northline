@@ -47,7 +47,6 @@ struct GiphyItem: Decodable, Identifiable {
     }
 }
 private struct GiphyList: Decodable { let data: [GiphyItem] }
-private struct GiphySingle: Decodable { let data: GiphyItem }
 private final class GiphyNoRedirect: NSObject, URLSessionTaskDelegate, Sendable {
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
                     newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void) { completionHandler(nil) }
@@ -61,7 +60,12 @@ enum GiphyNativeError: LocalizedError {
         }
     }
 }
-final class NativeGiphyClient {
+@MainActor final class NativeGiphyClient {
+    static let shared = NativeGiphyClient()
+    private typealias Listener = CheckedContinuation<GiphyItem?, Error>
+    private var pending: [String: [String: [Listener]]] = [:]
+    private var active: [String: [String: [Listener]]] = [:]
+    private var batchScheduled = false
     // Separate ephemeral session; no Giv'er cookies, no shared cache or credentials.
     private let session: URLSession
     init() {
@@ -75,7 +79,7 @@ final class NativeGiphyClient {
         session = URLSession(configuration: configuration, delegate: GiphyNoRedirect(), delegateQueue: nil)
     }
     deinit { session.invalidateAndCancel() }
-    static func requestURL(path: String, key: String, query: [URLQueryItem] = []) -> URL? {
+    nonisolated static func requestURL(path: String, key: String, query: [URLQueryItem] = []) -> URL? {
         guard !key.isEmpty else { return nil }
         var components = URLComponents()
         components.scheme = "https"
@@ -93,9 +97,54 @@ final class NativeGiphyClient {
         return result.data.filter { $0.allowed && $0.thumbnail != nil }
     }
     func item(_ id: String, key: String) async throws -> GiphyItem? {
-        guard GiphyItem.validID(id), let url = Self.requestURL(path: "/v1/gifs/" + id, key: key, query: [.init(name: "rating", value: "pg-13")]) else { return nil }
-        let result: GiphySingle = try await read(url)
-        return result.data.id == id && result.data.allowed ? result.data : nil
+        guard GiphyItem.validID(id), !key.isEmpty else { return nil }
+        // Coalesce requests reaching the same display window; never keep results.
+        return try await withCheckedThrowingContinuation { (listener: Listener) in
+            if active[key]?[id] != nil {
+                active[key, default: [:]][id, default: []].append(listener)
+                return
+            }
+            pending[key, default: [:]][id, default: []].append(listener)
+            if !batchScheduled {
+                batchScheduled = true
+                Task {
+                    try? await Task.sleep(for: .milliseconds(60))
+                    await flush()
+                }
+            }
+        }
+    }
+    private func flush() async {
+        let requests = pending
+        pending.removeAll()
+        batchScheduled = false
+        for (key, items) in requests {
+            for (id, listeners) in items { active[key, default: [:]][id, default: []].append(contentsOf: listeners) }
+        }
+        for (key, items) in requests {
+            let ids = Array(items.keys)
+            for start in stride(from: 0, to: ids.count, by: 20) {
+                let slice = Array(ids[start..<min(start + 20, ids.count)])
+                do {
+                    guard let url = Self.requestURL(path: "/v1/gifs", key: key, query: [.init(name: "ids", value: slice.joined(separator: ",")), .init(name: "rating", value: "pg-13")]) else { throw GiphyNativeError.unavailable }
+                    let result: GiphyList = try await read(url)
+                    var allowed: [String: GiphyItem] = [:]
+                    for gif in result.data where gif.allowed && slice.contains(gif.id) { allowed[gif.id] = gif }
+                    for id in slice {
+                        for listener in takeListeners(key: key, id: id) { listener.resume(returning: allowed[id]) }
+                    }
+                } catch {
+                    for id in slice {
+                        for listener in takeListeners(key: key, id: id) { listener.resume(throwing: error) }
+                    }
+                }
+            }
+        }
+    }
+    private func takeListeners(key: String, id: String) -> [Listener] {
+        let listeners = active[key]?.removeValue(forKey: id) ?? []
+        if active[key]?.isEmpty == true { active.removeValue(forKey: key) }
+        return listeners
     }
     func image(_ url: URL) async throws -> Data {
         guard GiphyItem.mediaURL(url.absoluteString) != nil else { throw GiphyNativeError.invalidResponse }

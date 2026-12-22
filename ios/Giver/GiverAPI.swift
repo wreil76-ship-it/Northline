@@ -193,6 +193,7 @@ private final class NoRedirects: NSObject, URLSessionTaskDelegate, Sendable {
     private let base: URL
     private let session: URLSession
     private var csrf: String?
+    private var nativeGiphyConfigTask: Task<GiphyNativeConfig, Error>?
     init(base: URL = GiverAPI.production, configuration: URLSessionConfiguration = .default) {
         self.base = base
         configuration.urlCache = nil
@@ -243,7 +244,13 @@ private final class NoRedirects: NSObject, URLSessionTaskDelegate, Sendable {
         return try await read("/api/users/\(handle)", query: [.init(name: "tab", value: tab)])
     }
     func nativeGiphyConfig() async throws -> GiphyNativeConfig {
-        try await read("/api/giphy/config", query: [.init(name: "platform", value: "ios")])
+        if let request = nativeGiphyConfigTask { return try await request.value }
+        let request = Task<GiphyNativeConfig, Error> {
+            try await read("/api/giphy/config", query: [.init(name: "platform", value: "ios")])
+        }
+        nativeGiphyConfigTask = request
+        defer { nativeGiphyConfigTask = nil }
+        return try await request.value
     }
     func feed(_ tab: FeedTab, canadaOnly: Bool = false) async throws -> [Post] {
         var query = [URLQueryItem(name: "tab", value: tab == .campfire ? "latest" : tab.rawValue)]

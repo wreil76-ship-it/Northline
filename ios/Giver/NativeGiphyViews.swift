@@ -39,7 +39,7 @@ struct NativeGIFPicker: View {
     @State private var loading = true
     @State private var errorText: String?
     @State private var refreshID = UUID()
-    @State private var client = NativeGiphyClient()
+    private let client = NativeGiphyClient.shared
     private let columns = [GridItem(.flexible()), GridItem(.flexible())]
 
     var body: some View {
@@ -91,7 +91,7 @@ struct NativeGIFPicker: View {
         defer { if requested == refreshID && !Task.isCancelled { loading = false } }
         do {
             let config = try await api.nativeGiphyConfig()
-            guard let key = config.pickerKey, !key.isEmpty else { throw GiphyNativeError.unavailable }
+            guard let key = config.pickerKey, !key.isEmpty, let feedKey = config.feedKey, !feedKey.isEmpty, feedKey != key else { throw GiphyNativeError.unavailable }
             let result = try await client.search(term, key: key)
             guard requested == refreshID, !Task.isCancelled else { return }
             gifs = result
@@ -152,7 +152,7 @@ struct NativeGiphyAttachment: View {
     @State private var choice: Bool?
     @State private var failed = false
     @State private var visible = false
-    @State private var client = NativeGiphyClient()
+    private let client = NativeGiphyClient.shared
     private var wantsPlayback: Bool { choice ?? !reduceMotion }
     private var playing: Bool { visible && phase == .active && wantsPlayback }
     var body: some View {
@@ -178,7 +178,7 @@ struct NativeGiphyAttachment: View {
             gif = nil; failed = false; choice = nil; visible = true
             do {
                 let config = try await api.nativeGiphyConfig()
-                guard let key = config.feedKey, !key.isEmpty else { throw GiphyNativeError.unavailable }
+                guard let key = config.feedKey, !key.isEmpty, key != config.pickerKey else { throw GiphyNativeError.unavailable }
                 let result = try await client.item(id, key: key)
                 guard !Task.isCancelled else { return }
                 gif = result; failed = result == nil
