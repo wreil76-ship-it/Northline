@@ -100,6 +100,8 @@ function applySecurityHeaders(response: NextResponse, nonce: string) {
   ].join("; ");
 
   response.headers.set("Content-Security-Policy", csp);
+  // Browsers receiving this on HTTPS should not fall back to HTTP.
+  if (!dev) response.headers.set("Strict-Transport-Security", "max-age=31536000");
   response.headers.set("X-Content-Type-Options", "nosniff");
   response.headers.set("Referrer-Policy", "strict-origin-when-cross-origin");
   response.headers.set("X-Frame-Options", "DENY");
