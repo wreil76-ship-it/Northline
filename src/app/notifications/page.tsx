@@ -1,0 +1,103 @@
+"use client";
+
+import Link from "next/link";
+import { useEffect, useState } from "react";
+import { Avatar } from "@/components/Avatar";
+import { useMe } from "@/components/AppFrame";
+import { timeAgo } from "@/components/RichText";
+import { api } from "@/lib/client";
+import { NOTIFICATIONS_READ_EVENT, type Notification, type NotificationInbox } from "@/lib/notification-types";
+import { REACTIONS } from "@/lib/reactions";
+
+function detail(item: Notification) {
+  switch (item.kind) {
+    case "reaction":
+      return item.reaction === "like" ? "liked your post"
+        : `reacted to your post ${REACTIONS.find((r) => r.value === item.reaction)?.emoji ?? ""}`.trim();
+    case "reply": return "replied to your post";
+    case "mention": return "tagged you in a post";
+    case "boost": return "boosted your post";
+  }
+}
+
+function Inbox() {
+  const [data, setData] = useState<NotificationInbox | null>(null);
+  const [error, setError] = useState("");
+  const [revision, setRevision] = useState(0);
+  const [loading, setLoading] = useState(true);
+  const [marking, setMarking] = useState(false);
+  const [status, setStatus] = useState("");
+  const unread = data?.items.some((item) => item.unread) ?? false;
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void api<NotificationInbox>("/api/notifications", { signal: controller.signal, cache: "no-store" })
+      .then((inbox) => { if (!controller.signal.aborted) setData(inbox); })
+      .catch((err: Error) => { if (!controller.signal.aborted) setError(err.message); })
+      .finally(() => { if (!controller.signal.aborted) setLoading(false); });
+    return () => controller.abort();
+  }, [revision]);
+
+  function refresh() {
+    setError("");
+    setLoading(true);
+    setRevision((value) => value + 1);
+  }
+
+  async function markRead() {
+    if (!data?.through || marking || loading) return;
+    setError("");
+    setMarking(true);
+    try {
+      await api("/api/notifications", { method: "POST", body: JSON.stringify({ through: data.through }) });
+      setData({ ...data, items: data.items.map((item) => ({ ...item, unread: false })) });
+      setStatus("Notifications marked as read.");
+      window.dispatchEvent(new Event(NOTIFICATIONS_READ_EVENT));
+      refresh();
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setMarking(false);
+    }
+  }
+
+  return (
+    <>
+      <div className="topbar spread">
+        <h1>Notifications</h1>
+        <div className="row">
+          <button className="ghost" type="button" disabled={loading || marking} onClick={refresh}>Refresh</button>
+          <button className="ghost" type="button" disabled={!unread || loading || marking} onClick={() => void markRead()}>
+            Mark all as read
+          </button>
+        </div>
+      </div>
+      <p className="panel small muted">Recent likes, reactions, replies, tags and boosts. Messages have their own inbox.</p>
+      <div className="sr-only" role="status">{status}</div>
+      {error ? <p className="panel error" role="alert">{error}</p> : null}
+      {loading && !data ? <p className="empty" role="status">Loading notifications…</p> : null}
+      {!loading && !error && !data?.items.length ? <p className="empty">No notifications yet.</p> : null}
+      {data?.items.length ? (
+        <ul className="notifications-list" aria-label="Recent activity">
+          {data.items.map((item) => (
+            <li key={item.id} data-unread={item.unread}>
+              <Link className="notification-row" href={`/p/${item.postId}`} prefetch={false}>
+                <Avatar name={item.displayName} color={item.avatarColor} src={item.avatarUrl} />
+                <span className="notification-description">
+                  <b>{item.displayName}</b> {detail(item)}
+                  <span className="small muted">@{item.handle} · <time dateTime={item.createdAt}>{timeAgo(item.createdAt)}</time></span>
+                </span>
+                {item.unread ? <span className="badge">New</span> : null}
+              </Link>
+            </li>
+          ))}
+        </ul>
+      ) : null}
+    </>
+  );
+}
+
+export default function NotificationsPage() {
+  const { me } = useMe();
+  return me ? <Inbox key={me.id} /> : null;
+}
