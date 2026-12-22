@@ -46,6 +46,7 @@ export default function CharterPage() {
         <li>The composer warns when a post looks like it contains that information.</li>
         <li>Image uploads are re-encoded on the server so EXIF and GPS metadata are stripped before storage.</li>
         <li>Hard block, mute, and keyword mute are available to every account.</li>
+        <li>To discourage repeat signups during a suspension, Giv’er uses a random cookie on this site and links its hash to the account for 90 days. It is not used for advertising, and sharing an internet connection is not a reason to block signups.</li>
         <li>Reports use clear categories: doxxing, harassment, threats, impersonation, and spam.</li>
         <li>Moderators can hide or remove posts, warn or suspend accounts, or dismiss a report with a written reason.</li>
         <li>The person who filed a report can see its status and outcome in Safety Center.</li>
