@@ -38,3 +38,7 @@ The client does not store passwords or credentials in source, print credentials,
 - Verify app name and bundle ID in the publisher’s account. Sign and upload a build to App Store Connect, then start TestFlight. Keep signing credentials out of GitHub and chat.
 
 [Apple’s App Review Guidelines](https://developer.apple.com/app-store/review/guidelines/) · [Apple Developer Program](https://developer.apple.com/programs/whats-included)
+
+## Cloud upload without a Mac at home
+
+The separate cloud upload workflow is triggered only by an explicit `giver-internal-v*` tag. Keep the `giver-testflight` GitHub environment limited to the corresponding release tag, with a required reviewer where available. Install only a dedicated Apple key, authorized for this run, as the encrypted environment secret `GIVER_TESTFLIGHT_AUTH`. Its JSON fields are `team_id`, `key_id`, `issuer_id`, and `private_key`. Never put it in files in this repository, chat messages, logs, or workflow artifacts. Once the upload is confirmed in App Store Connect, remove the secret and revoke the dedicated API key. Normal branch and pull request builds remain unsigned and cannot run this upload workflow.
