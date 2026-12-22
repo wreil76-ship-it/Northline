@@ -3,7 +3,7 @@
 import { useParams } from "next/navigation";
 import { useEffect, useState } from "react";
 import { Composer } from "@/components/Composer";
-import { PostCard, type Post } from "@/components/PostCard";
+import { PostCard, applyPostUpdate, updatePostList, type Post } from "@/components/PostCard";
 import { useMe } from "@/components/AppFrame";
 import { api } from "@/lib/client";
 
@@ -38,6 +38,17 @@ function ThreadContent({ id, replyPolicy }: { id: string; replyPolicy: string })
     });
     return () => controller.abort();
   }, [id]);
+  function onChange(next: Post) {
+    setPost((current) => current ? {
+      ...applyPostUpdate(current, next),
+      ...(next.removed && next.replyToId === current.id && next.id !== current.id
+        ? { replyCount: Math.max(0, current.replyCount - 1) } : {}),
+    } : current);
+    setParent((current) => current && current.id === next.id && next.removed ? null
+      : current ? applyPostUpdate(current, next) : current);
+    setReplies((current) => updatePostList(current, next));
+  }
+
   return (
     <>
       <div className="topbar"><h1>Thread</h1></div>
@@ -46,7 +57,7 @@ function ThreadContent({ id, replyPolicy }: { id: string; replyPolicy: string })
         parent ? (
           <section aria-label="Original post">
             <div className="panel small muted">Original post</div>
-            <PostCard post={parent} onChange={setParent} />
+            <PostCard post={parent} onChange={onChange} />
             <div className="panel small muted">Reply</div>
           </section>
         ) : <div className="panel small muted">Original post unavailable</div>
@@ -54,10 +65,10 @@ function ThreadContent({ id, replyPolicy }: { id: string; replyPolicy: string })
       {post ? (
         <PostCard
           post={post}
-          onChange={setPost}
+          onChange={onChange}
         />
       ) : null}
-      {post ? (
+      {post && !post.removed ? (
         <Composer
           replyToId={post.id}
           defaultReplyControl={replyPolicy}
@@ -71,7 +82,7 @@ function ThreadContent({ id, replyPolicy }: { id: string; replyPolicy: string })
         <PostCard
           key={reply.id}
           post={reply}
-          onChange={(next) => setReplies((current) => current.map((item) => (item.id === next.id ? next : item)))}
+          onChange={onChange}
         />
       ))}
     </>
