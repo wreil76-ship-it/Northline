@@ -24,7 +24,6 @@ export type Post = {
   removed: boolean;
   piiFlags: string[];
   contextNote?: PublicContextNote | null;
-  replyContext?: { id: string; authorHandle: string };
   canSuggestNote?: boolean;
   mediaId: string | null;
   mediaKind?: "video" | "image" | null;
@@ -135,11 +134,6 @@ export function PostCard({
             Open
           </Link>
         </div>
-        {post.replyContext && !post.removed && !post.hidden ? (
-          <Link href={`/p/${post.replyContext.id}`} className="small muted reply-context" prefetch={false}>
-            Replying to @{post.replyContext.authorHandle}
-          </Link>
-        ) : null}
         {post.removed ? <p className="muted">This post was removed.</p> : <p><RichText text={post.body} /></p>}
         {post.piiFlags.length > 0 ? <span className="badge warn">Personal-info safeguard flagged this post</span> : null}
         {post.hidden ? <span className="badge warn">Hidden by moderation</span> : null}
