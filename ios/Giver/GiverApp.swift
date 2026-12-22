@@ -803,7 +803,8 @@ struct ComposeScreen: View {
                     }
                     if let videoData { Label("Video selected (\(videoData.count / 1024 / 1024) MB)", systemImage: "video") }
                     if let selectedGIF {
-                        NativeGiphyStill(url: selectedGIF.still ?? selectedGIF.thumbnail, client: gifPreviewClient, label: selectedGIF.title ?? "Selected GIF").frame(maxHeight: 200)
+                        NativeGiphyStill(url: selectedGIF.still ?? selectedGIF.thumbnail, client: gifPreviewClient, label: selectedGIF.accessibleDescription).frame(maxHeight: 200)
+                        NativeGiphyAttribution(gif: selectedGIF)
                         NativeGiphyCredit()
                     }
                     if photoData != nil || videoData != nil || selectedGIF != nil {
