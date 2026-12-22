@@ -21,6 +21,7 @@ export type FeedPost = {
   contextNote: PublicContextNote | null;
   canSuggestNote: boolean;
   replyToId: string | null;
+  replyContext?: { id: string; authorHandle: string };
   quoteOfId: string | null;
   mediaId: string | null;
   mediaKind: "video" | "image" | null;
@@ -77,6 +78,7 @@ type PostRow = {
   context_note_source: string | null;
   can_suggest_note: boolean;
   reply_to_id: string | null;
+  replied_to_handle?: string | null;
   quote_of_id: string | null;
   media_id: string | null;
   media_mime: string | null;
@@ -175,6 +177,9 @@ export function mapPost(row: PostRow, boostedBy: string | null = null): FeedPost
       : null,
     canSuggestNote: row.can_suggest_note,
     replyToId: row.reply_to_id,
+    ...(row.reply_to_id && row.replied_to_handle ? {
+      replyContext: { id: row.reply_to_id, authorHandle: row.replied_to_handle },
+    } : {}),
     quoteOfId: row.quote_of_id,
     mediaId: row.removed ? null : row.media_id,
     mediaKind: row.removed || !row.media_id ? null : row.media_mime === "video/mp4" ? "video" : "image",
@@ -344,22 +349,47 @@ export async function recordPostView(viewerId: string, postId: string): Promise<
   return row ? Number(row.total) : null;
 }
 
+// A Crew reply only belongs in Home if the reader can see its entire conversation.
+const CREW_REPLY_JOINS = `
+  left join lateral (
+    with recursive ancestors(id, reply_to_id, depth) as (
+      select parent.id, parent.reply_to_id, 1
+      from posts parent
+      where parent.id = p.reply_to_id
+        and exists (select 1 from follows f where f.follower_id = $1 and f.followee_id = p.author_id and f.status = 'accepted')
+      union all
+      select parent.id, parent.reply_to_id, a.depth + 1
+      from ancestors a join posts parent on parent.id = a.reply_to_id
+      where a.depth < 64
+    )
+    select max(u.handle) filter (where a.depth = 1) as replied_to_handle
+    from ancestors a join posts p on p.id = a.id join users u on u.id = p.author_id
+    having bool_or(a.reply_to_id is null)
+       and bool_and(not p.hidden and not p.removed and not u.suspended
+         and ${visibilitySql("$1")} ${safetySql("$1")})
+  ) reply_context on p.reply_to_id is not null
+`;
+
 export async function getFeed(opts: {
   viewer: SessionUser;
   tab: "latest" | "following";
   province: string | null;
   limit?: number;
   canadaOnly?: boolean;
+  crewReplies?: boolean;
 }): Promise<FeedPost[]> {
   const limit = opts.limit ?? 50;
   const province = opts.province && opts.province !== "ALL" ? opts.province : null;
   const canadaPattern = opts.canadaOnly ? CANADIAN_LOCATION_PATTERN : null;
+  const replyJoins = opts.crewReplies ? CREW_REPLY_JOINS : "";
+  const replySelect = opts.crewReplies ? "reply_context.replied_to_handle" : "null::text as replied_to_handle";
+  const replyFilter = opts.crewReplies ? "(p.reply_to_id is null or reply_context.replied_to_handle is not null)" : "p.reply_to_id is null";
   if (opts.tab === "following") {
     const rows = await sql<PostRow & { boosted_by: string | null; sort_at: string }>(
       `select * from (
-         select ${POST_SELECT}, null::text as boosted_by, p.created_at as sort_at
-         ${POST_JOINS}
-         where p.removed = false and p.hidden = false and p.reply_to_id is null
+         select ${POST_SELECT}, ${replySelect}, null::text as boosted_by, p.created_at as sort_at
+         ${POST_JOINS} ${replyJoins}
+         where p.removed = false and p.hidden = false and ${replyFilter}
            and (
              p.author_id = $1
              or exists (select 1 from follows f where f.follower_id = $1 and f.followee_id = p.author_id and f.status = 'accepted')
@@ -370,7 +400,7 @@ export async function getFeed(opts: {
            ${suspendedSql(opts.viewer)}
            ${safetySql("$1")}
          union all
-         select ${POST_SELECT}, bu.handle as boosted_by, b.created_at as sort_at
+         select ${POST_SELECT}, null::text as replied_to_handle, bu.handle as boosted_by, b.created_at as sort_at
          ${POST_JOINS}
          join boosts b on b.post_id = p.id
          join users bu on bu.id = b.user_id
@@ -407,9 +437,9 @@ export async function getFeed(opts: {
   }
 
   const rows = await sql<PostRow>(
-    `select ${POST_SELECT}
-     ${POST_JOINS}
-     where p.removed = false and p.hidden = false and p.reply_to_id is null
+    `select ${POST_SELECT}, ${replySelect}
+     ${POST_JOINS} ${replyJoins}
+     where p.removed = false and p.hidden = false and ${replyFilter}
        and ($2::text is null or lower(p.province) = lower($2))
            and ($4::text is null or p.province ~* $4)
        and ${visibilitySql("$1")}
