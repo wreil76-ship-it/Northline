@@ -118,3 +118,27 @@ extension ContractTests {
         XCTAssertEqual(try JSONDecoder().decode(AdminMutationResponse.self, from:Data(response.utf8)).status,"suspended")
     }
 }
+
+extension ContractTests {
+    func testSignupAndResetPayloadsMatchWebsite() throws {
+        let signup = SignupInput(handle: "newmember", displayName: "New Member", email: "example@example.invalid", password: "synthetic123")
+        let payload = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(signup)) as? [String: String])
+        XCTAssertEqual(Set(payload.keys), ["handle", "displayName", "email", "password"])
+        let reset = ResetPasswordInput(login: "newmember", recoveryCode: "test-code", password: "replacement123")
+        let resetPayload = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(reset)) as? [String: String])
+        XCTAssertEqual(Set(resetPayload.keys), ["login", "recoveryCode", "password"])
+    }
+    func testSignupReturnsMemberAndRecoveryCodes() throws {
+        let raw = #"{"user":{"id":"synthetic","handle":"newmember","displayName":"New Member","role":"user"},"recoveryCodes":["TEST-CODE-1","TEST-CODE-2"]}"#
+        let result = try JSONDecoder().decode(SignupResult.self, from: Data(raw.utf8))
+        XCTAssertEqual(result.user.handle, "newmember")
+        XCTAssertEqual(result.recoveryCodes, ["TEST-CODE-1", "TEST-CODE-2"])
+        XCTAssertFalse(result.user.canModerate)
+    }
+    func testRecoveryResult() throws {
+        let raw = #"{"ok":true,"message":"Your password is updated. Sign in with the new password."}"#
+        let result = try JSONDecoder().decode(RecoveryResult.self, from: Data(raw.utf8))
+        XCTAssertTrue(result.ok)
+        XCTAssertTrue(result.message.contains("Sign in"))
+    }
+}

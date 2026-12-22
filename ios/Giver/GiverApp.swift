@@ -77,7 +77,7 @@ struct SignInScreen: View {
                 Section {
                     Image("GiverMark").resizable().scaledToFit().frame(width: 58, height: 58)
                     Text("A quieter town square").font(.system(.title2, design: .serif).bold())
-                    Text("Sign in with your existing Giv’er account.").foregroundStyle(.secondary)
+                    Text("Sign in or join the Giv’er community.").foregroundStyle(.secondary)
                 }
                 Section("Sign in") {
                     TextField("Handle or email", text: $login)
@@ -97,8 +97,118 @@ struct SignInScreen: View {
                         }
                     }.disabled(waiting || login.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || password.isEmpty)
                 }.disabled(waiting)
+                Section("New to Giv’er?") {
+                    NavigationLink("Create an account") { SignUpScreen(model: model) }
+                    NavigationLink("Reset your password") { ResetPasswordScreen(model: model) }
+                }.disabled(waiting)
+                Section("Privacy & community") {
+                    Link("Privacy & Safety Charter", destination: URL(string: "https://joingiver.ca/charter")!)
+                }
             }.navigationTitle("Giv’er")
         }.preferredColorScheme(.dark)
+    }
+}
+
+struct SignUpScreen: View {
+    @ObservedObject var model: AppModel
+    @State private var handle = ""
+    @State private var displayName = ""
+    @State private var email = ""
+    @State private var password = ""
+    @State private var confirmed = false
+    @State private var waiting = false
+    @State private var result: SignupResult?
+    @State private var savedCodes = false
+    @State private var errorText: String?
+
+    var body: some View {
+        Form {
+            if let result {
+                Section("Save your recovery codes") {
+                    Text("Your account was created. Keep these one-time codes somewhere safe. They are the way to reset your password if you forget it. Do not share them.")
+                    ForEach(result.recoveryCodes.indices, id: \.self) { index in
+                        Text(result.recoveryCodes[index]).font(.system(.body, design: .monospaced)).textSelection(.enabled)
+                    }
+                    Toggle("I have saved my recovery codes", isOn: $savedCodes)
+                    Button("Continue to Giv’er") {
+                        model.member = result.user
+                        self.result = nil
+                    }.disabled(!savedCodes)
+                }
+            } else {
+                Section("Join Giv’er") {
+                    TextField("Handle", text: $handle)
+                        .textContentType(.username).textInputAutocapitalization(.never).autocorrectionDisabled()
+                    Text("3–20 letters, numbers, dots or underscores").font(.caption).foregroundStyle(.secondary)
+                    TextField("Display name", text: $displayName).textContentType(.nickname)
+                    TextField("Email", text: $email)
+                        .textContentType(.emailAddress).keyboardType(.emailAddress)
+                        .textInputAutocapitalization(.never).autocorrectionDisabled()
+                    SecureField("Password", text: $password).textContentType(.newPassword)
+                    Text("At least 10 characters, with a letter and a number.").font(.caption).foregroundStyle(.secondary)
+                }.disabled(waiting)
+                Section("Community rules") {
+                    Link("Read our Privacy & Safety Charter", destination: URL(string: "https://joingiver.ca/charter")!)
+                    Toggle("I agree to the Charter and will not post private information, harassment, threats or other abusive content.", isOn: $confirmed)
+                }.disabled(waiting)
+                Section {
+                    Button(waiting ? "Creating account…" : "Create account") {
+                        waiting = true; errorText = nil
+                        Task {
+                            defer { waiting = false }
+                            do {
+                                result = try await model.api.signUp(handle: handle, displayName: displayName, email: email, password: password)
+                                password = ""
+                            } catch { errorText = error.localizedDescription }
+                        }
+                    }.disabled(waiting || !confirmed || handle.isEmpty || displayName.isEmpty || email.isEmpty || password.count < 10)
+                    if let errorText { Text(errorText).foregroundStyle(.red) }
+                }
+            }
+        }
+        .navigationTitle(result == nil ? "Create account" : "Recovery codes")
+        .navigationBarBackButtonHidden(waiting || result != nil)
+    }
+}
+
+struct ResetPasswordScreen: View {
+    @Environment(\.dismiss) private var dismiss
+    @ObservedObject var model: AppModel
+    @State private var login = ""
+    @State private var recoveryCode = ""
+    @State private var password = ""
+    @State private var waiting = false
+    @State private var errorText: String?
+    @State private var success: String?
+    var body: some View {
+        Form {
+            if let success {
+                Section {
+                    Text(success)
+                    Button("Back to sign in") { dismiss() }
+                }
+            } else {
+                Section("Recover your account") {
+                    Text("Enter your handle or email and one unused recovery code.")
+                    TextField("Handle or email", text: $login)
+                        .textContentType(.username).textInputAutocapitalization(.never).autocorrectionDisabled()
+                    SecureField("Recovery code", text: $recoveryCode).textContentType(.oneTimeCode)
+                    SecureField("New password", text: $password).textContentType(.newPassword)
+                    Text("At least 10 characters, with a letter and a number.").font(.caption).foregroundStyle(.secondary)
+                    Button(waiting ? "Resetting…" : "Reset password") {
+                        waiting = true; errorText = nil
+                        Task {
+                            defer { waiting = false }
+                            do {
+                                success = try await model.api.resetPassword(login: login, recoveryCode: recoveryCode, password: password)
+                                password = ""; recoveryCode = ""
+                            } catch { errorText = error.localizedDescription }
+                        }
+                    }.disabled(waiting || login.isEmpty || recoveryCode.isEmpty || password.count < 10)
+                    if let errorText { Text(errorText).foregroundStyle(.red) }
+                }.disabled(waiting)
+            }
+        }.navigationTitle("Reset password").navigationBarBackButtonHidden(waiting)
     }
 }
 
@@ -1580,6 +1690,9 @@ struct AccountScreen: View {
                         } catch { model.present(error) }
                     }
                 }.disabled(savingPolicy)
+            }
+            Section("Privacy & community") {
+                Link("Privacy & Safety Charter", destination: URL(string: "https://joingiver.ca/charter")!)
             }
             Section("Account data") {
                 Button("Delete account", role: .destructive) { showDelete = true }.disabled(waiting)

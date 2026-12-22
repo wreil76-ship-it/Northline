@@ -10,6 +10,20 @@ struct Member: Decodable, Identifiable {
     var canModerate: Bool { role == "moderator" || isAdmin == true }
 }
 struct Viewer: Decodable { let user: Member?; let csrf: String }
+struct SignupInput: Encodable {
+    let handle, displayName, email, password: String
+}
+struct ResetPasswordInput: Encodable {
+    let login, recoveryCode, password: String
+}
+struct SignupResult: Decodable {
+    let user: Member
+    let recoveryCodes: [String]
+}
+struct RecoveryResult: Decodable {
+    let ok: Bool
+    let message: String
+}
 struct Profile: Decodable {
     let displayName, handle, bio: String
     let canView: Bool
@@ -199,6 +213,22 @@ private final class NoRedirects: NSObject, URLSessionTaskDelegate, Sendable {
             throw APIError(status: 401, message: "Sign in could not be completed.")
         }
         return member
+    }
+    func signUp(handle: String, displayName: String, email: String, password: String) async throws -> SignupResult {
+        // The live website owns validation, rate limits, and suspension checks.
+        let result: SignupResult = try await write("/api/auth/signup", SignupInput(
+            handle: handle, displayName: displayName, email: email, password: password
+        ), protected: false)
+        csrf = nil
+        return result
+    }
+    func resetPassword(login: String, recoveryCode: String, password: String) async throws -> String {
+        let result: RecoveryResult = try await write("/api/auth/reset", ResetPasswordInput(
+            login: login, recoveryCode: recoveryCode, password: password
+        ), protected: false)
+        guard result.ok else { throw APIError(status: 400, message: "Password reset could not be completed.") }
+        csrf = nil
+        return result.message
     }
     func signOut() async throws {
         let _: Reply = try await write("/api/auth/logout", [String: String]())
