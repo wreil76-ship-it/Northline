@@ -442,9 +442,20 @@ export async function canViewPost(viewer: SessionUser, postId: string): Promise<
   return Boolean(await getPost(viewer, postId));
 }
 
-export async function getThread(viewer: SessionUser, postId: string): Promise<{ post: FeedPost; replies: FeedPost[] } | null> {
+export async function getThread(viewer: SessionUser, postId: string): Promise<{ post: FeedPost; parent: FeedPost | null; replies: FeedPost[] } | null> {
   const post = await getPost(viewer, postId);
   if (!post) return null;
+  // A reply may be opened from an alert, profile or direct link. Show the
+  // parent only when it passes the normal feed visibility and safety rules.
+  const parentRow = post.replyToId ? await sqlOne<PostRow>(
+    `select ${POST_SELECT}
+     ${POST_JOINS}
+     where p.id = $2 and not p.removed and not p.hidden and not u.suspended
+       and ${visibilitySql("$1")}
+       ${safetySql("$1")}`,
+    [viewer.id, post.replyToId],
+  ) : null;
+  const parent = parentRow ? await presentPost(viewer, parentRow) : null;
   const rows = await sql<PostRow>(
     `select ${POST_SELECT}
      ${POST_JOINS}
@@ -457,7 +468,7 @@ export async function getThread(viewer: SessionUser, postId: string): Promise<{ 
      limit 100`,
     [viewer.id, postId, viewer.role === "moderator"],
   );
-  return { post, replies: await presentPosts(viewer, rows) };
+  return { post, parent, replies: await presentPosts(viewer, rows) };
 }
 
 export async function createPost(opts: {
