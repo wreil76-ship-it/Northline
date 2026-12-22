@@ -66,3 +66,16 @@ extension ContractTests {
         XCTAssertEqual(response.messages.first?.unread, true)
     }
 }
+
+extension ContractTests {
+    func testReplyThreadCarriesOriginalPost() throws {
+        let raw = """
+        {"post":{"id":"reply","replyToId":"root","body":"Reply","author":{"id":"a","handle":"peer","displayName":"Peer"},"likeCount":0,"replyCount":0},"parent":{"id":"root","body":"Original","author":{"id":"b","handle":"owner","displayName":"Owner"},"likeCount":0,"replyCount":1},"replies":[]}
+        """
+        let thread = try JSONDecoder().decode(ThreadResponse.self, from: Data(raw.utf8))
+        XCTAssertEqual(thread.post.replyToId, thread.parent?.id)
+        XCTAssertEqual(thread.parent?.body, "Original")
+        let old = raw.replacingOccurrences(of: #","parent":{"id":"root","body":"Original","author":{"id":"b","handle":"owner","displayName":"Owner"},"likeCount":0,"replyCount":1}"#, with: "")
+        XCTAssertNil(try JSONDecoder().decode(ThreadResponse.self, from: Data(old.utf8)).parent)
+    }
+}

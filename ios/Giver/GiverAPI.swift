@@ -22,7 +22,7 @@ struct Post: Decodable, Identifiable {
     let author: Member
     let giphyId, mediaId, boostedBy: String?
     let likeCount, replyCount: Int
-    let createdAt, mediaKind, reaction, province: String?
+    let createdAt, mediaKind, reaction, province, replyToId: String?
     let boostCount, viewCount: Int?
     let boosted, bookmarked, hidden, removed: Bool?
     let piiFlags: [String]?
@@ -36,7 +36,7 @@ struct QuotedPost: Decodable {
 }
 struct ContextNote: Decodable { let body, sourceUrl: String? }
 struct PostResponse: Decodable { let post: Post }
-struct ThreadResponse: Decodable { let post: Post; let replies: [Post] }
+struct ThreadResponse: Decodable { let post: Post; let parent: Post?; let replies: [Post] }
 struct FollowResponse: Decodable { let status: String? }
 struct SearchResponse: Decodable { let people: [Member]; let posts: [Post] }
 struct AlertEntry: Decodable, Identifiable {

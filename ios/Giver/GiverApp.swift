@@ -607,6 +607,17 @@ struct ThreadScreen: View {
         ScrollView {
             LazyVStack(spacing: 0) {
                 if let data {
+                    if data.post.replyToId != nil {
+                        if let parent = data.parent {
+                            Text("Original post").font(.caption).foregroundStyle(GiverColors.muted)
+                                .frame(maxWidth: .infinity, alignment: .leading).padding(12)
+                            PostTile(model: model, member: member, post: parent, didBlock: { _ in Task { await load() } })
+                            Text("Reply").font(.caption).foregroundStyle(GiverColors.muted)
+                                .frame(maxWidth: .infinity, alignment: .leading).padding(12)
+                        } else {
+                            Text("Original post unavailable").font(.caption).foregroundStyle(GiverColors.muted).padding(12)
+                        }
+                    }
                     PostTile(model: model, member: member, post: data.post, didBlock: { _ in Task { await load() } })
                     Button("Write a reply") { reply = true }.padding()
                     ForEach(data.replies) { post in
