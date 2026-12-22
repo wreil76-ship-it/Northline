@@ -169,3 +169,19 @@ extension ContractTests {
         XCTAssertNil(legacy.feedKey)
     }
 }
+
+
+extension ContractTests {
+    func testGiphyCreatorAndSourceAttributionOnlyWhenProvided() throws {
+        let raw = #"{"id":"Abc1234","rating":"g","title":"Title","alt_text":"Accessible description","username":"top","user":{"username":"creator","display_name":"Creator name"},"source_post_url":"https://source.example.org/path?x=1","source_tld":"other.example.org"}"#
+        let gif = try JSONDecoder().decode(GiphyItem.self, from: Data(raw.utf8))
+        XCTAssertEqual(gif.creator, "@creator")
+        XCTAssertEqual(gif.sourceHost, "source.example.org")
+        XCTAssertEqual(gif.attribution, "GIPHY: @creator · Source: source.example.org")
+        XCTAssertEqual(gif.accessibleDescription, "Accessible description")
+        let fallback = try JSONDecoder().decode(GiphyItem.self, from: Data(#"{"id":"Abc1234","rating":"g","username":"top","source_tld":"example.org"}"#.utf8))
+        XCTAssertEqual(fallback.attribution, "GIPHY: @top · Source: example.org")
+        let missing = try JSONDecoder().decode(GiphyItem.self, from: Data(#"{"id":"Abc1234","rating":"g","source":"javascript:alert(1)"}"#.utf8))
+        XCTAssertNil(missing.attribution)
+    }
+}

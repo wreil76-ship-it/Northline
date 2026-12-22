@@ -10,6 +10,20 @@ struct NativeGiphyCredit: View {
     }
 }
 
+struct NativeGiphyAttribution: View {
+    let gif: GiphyItem
+    var body: some View {
+        if let creator = gif.creator {
+            Text("GIPHY: " + creator).font(.caption2).foregroundStyle(GiverColors.muted)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        if let source = gif.sourceHost {
+            Text("Source: " + source).font(.caption2).foregroundStyle(GiverColors.muted)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
 struct NativeGiphyStill: View {
     let url: URL?
     let client: NativeGiphyClient
@@ -64,11 +78,14 @@ struct NativeGIFPicker: View {
                                 select(gif)
                                 dismiss()
                             } label: {
-                                NativeGiphyStill(url: gif.thumbnail, client: client, label: gif.title ?? "GIF preview")
-                                    .frame(height: 116).frame(maxWidth: .infinity)
-                                    .background(GiverColors.soft).clipShape(RoundedRectangle(cornerRadius: 8))
+                                VStack(alignment: .leading, spacing: 3) {
+                                    NativeGiphyStill(url: gif.thumbnail, client: client, label: gif.accessibleDescription)
+                                        .frame(height: 116).frame(maxWidth: .infinity)
+                                        .background(GiverColors.soft).clipShape(RoundedRectangle(cornerRadius: 8))
+                                    NativeGiphyAttribution(gif: gif)
+                                }
                             }.buttonStyle(.plain)
-                                .accessibilityLabel(gif.title ?? "Attach GIF")
+                                .accessibilityLabel([gif.accessibleDescription, gif.attribution].compactMap { $0 }.joined(separator: ", "))
                         }
                     }
                 }.padding(16)
@@ -161,12 +178,13 @@ struct NativeGiphyAttachment: View {
                 if playing, let clip = gif.clip {
                     GIFPlayerView(url: clip, playing: playing).frame(height: 220)
                         .background(GiverColors.soft)
-                        .accessibilityLabel(gif.title ?? "Animated GIF")
+                        .accessibilityLabel(gif.accessibleDescription)
                 } else {
-                    NativeGiphyStill(url: gif.still ?? gif.thumbnail, client: client, label: gif.title ?? "GIF")
+                    NativeGiphyStill(url: gif.still ?? gif.thumbnail, client: client, label: gif.accessibleDescription)
                         .frame(height: 160).frame(maxWidth: .infinity)
                 }
                 if gif.clip != nil { Button(wantsPlayback ? "Pause GIF" : "Play GIF") { choice = !wantsPlayback }.font(.caption) }
+                NativeGiphyAttribution(gif: gif)
             } else if failed {
                 Text("GIF unavailable").font(.caption).foregroundStyle(GiverColors.muted)
             } else {
