@@ -103,6 +103,7 @@ struct SignInScreen: View {
                 }.disabled(waiting)
                 Section("Privacy & community") {
                     Link("Privacy & Safety Charter", destination: URL(string: "https://joingiver.ca/charter")!)
+                    Link("Contact Giv’er support", destination: URL(string: "mailto:wreil76@gmail.com")!)
                 }
             }.navigationTitle("Giv’er")
         }.preferredColorScheme(.dark)
@@ -1693,6 +1694,7 @@ struct AccountScreen: View {
             }
             Section("Privacy & community") {
                 Link("Privacy & Safety Charter", destination: URL(string: "https://joingiver.ca/charter")!)
+                Link("Contact Giv’er support", destination: URL(string: "mailto:wreil76@gmail.com")!)
             }
             Section("Account data") {
                 Button("Delete account", role: .destructive) { showDelete = true }.disabled(waiting)

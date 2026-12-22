@@ -85,7 +85,7 @@ grep -Fq 'testFlightInternalTestingOnly' "$work/xcode-help.txt" || {
 xcodebuild -project ios/Giver.xcodeproj -scheme Giver -configuration Release \
   -destination 'generic/platform=iOS' -archivePath "$work/Giver.xcarchive" \
   CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY="Apple Distribution" PROVISIONING_PROFILE_SPECIFIER="$profile_uuid" \
-  DEVELOPMENT_TEAM="$team_id" CURRENT_PROJECT_VERSION="$GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT" \
+  DEVELOPMENT_TEAM="$team_id" CURRENT_PROJECT_VERSION="100.$GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT" \
   archive
 xcodebuild -exportArchive -archivePath "$work/Giver.xcarchive" \
   -exportOptionsPlist "$work/ExportOptions.plist" -exportPath "$work/export" "${auth[@]}"
