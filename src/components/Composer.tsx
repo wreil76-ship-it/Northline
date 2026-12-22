@@ -119,7 +119,7 @@ export function Composer({
         value={body}
         maxLength={2000}
         onChange={(e) => setBody(e.target.value)}
-        placeholder={replyToId ? "Write a reply" : "What is happening where you are?"}
+        placeholder={replyToId ? "Write a reply" : "What’s the word, eh?"}
       />
       {preview || gif ? (
         <div className="media">
