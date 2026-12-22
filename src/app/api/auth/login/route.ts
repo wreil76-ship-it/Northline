@@ -1,4 +1,4 @@
-import { createSession, publicUser, sessionResponse, type SessionUser } from "@/lib/auth";
+import { createPasswordSession, publicUser, sessionResponse, type SessionUser } from "@/lib/auth";
 import { newToken, verifyPassword } from "@/lib/crypto";
 import { sqlOne } from "@/lib/db";
 import { assertSameOrigin, error, readJson } from "@/lib/http";
@@ -33,7 +33,8 @@ export async function POST(request: Request) {
   }
   if (user.suspended) return error("This account is suspended.", 403);
 
-  const token = await createSession(user.id, request.headers.get("user-agent") ?? "");
+  const token = await createPasswordSession(user.id, user.password_hash, request.headers.get("user-agent") ?? "");
+  if (!token) return error("Those sign-in details did not match.", 401);
   const { password_hash: _, ...safe } = user;
   const response = sessionResponse({ user: publicUser(safe) }, token, newToken(), request);
   await rememberSignupBrowser(response, request, user.id);
