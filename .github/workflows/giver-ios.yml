@@ -9,10 +9,10 @@ permissions:
   contents: read
 jobs:
   simulator:
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 20
     env:
-      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
+      DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
       - name: Verify Apple upload toolchain
@@ -41,8 +41,11 @@ jobs:
         continue-on-error: true
         run: |
           set -eu
-          device="$(xcrun simctl list devices available --json | python3 -c 'import json,sys; dev=[d for group in json.load(sys.stdin)["devices"].values() for d in group if d.get("isAvailable") and d["name"].startswith("iPhone")]; print((next((d for d in dev if d["state"] == "Booted"), None) or next((d for d in dev if d["name"] == "iPhone 17 Pro"), None) or dev[0])["udid"])')"
-          xcrun simctl boot "$device" || true
+          echo "Discovering installed iOS 26.5 simulators"
+          device="$(python3 -c 'import json,subprocess; groups=json.loads(subprocess.check_output(["xcrun","simctl","list","devices","available","--json"],timeout=45))["devices"]; dev=[d for runtime,group in groups.items() if runtime.endswith("iOS-26-5") for d in group if d.get("isAvailable") and d["name"].startswith("iPhone")]; print((next((d for d in dev if d["state"] == "Booted"),None) or next((d for d in dev if d["name"]=="iPhone 17 Pro"),None) or dev[0])["udid"])')"
+          echo "Booting selected device"
+          python3 -c 'import subprocess,sys; subprocess.run(["xcrun","simctl","boot",sys.argv[1]],timeout=35)' "$device" || true
+          echo "Waiting for simulator to finish booting"
           python3 -c 'import subprocess,sys; subprocess.run(["xcrun","simctl","bootstatus",sys.argv[1],"-b"],check=True,timeout=100)' "$device"
           xcrun simctl status_bar "$device" override --time "9:41" --dataNetwork wifi --wifiMode active --wifiBars 3 --cellularMode active --cellularBars 4 --batteryState unplugged --batteryLevel 100 || true
           xcrun simctl install "$device" "$RUNNER_TEMP/GiverPreviewBuild/Build/Products/Debug-iphonesimulator/Giver.app"
