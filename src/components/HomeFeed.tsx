@@ -93,7 +93,7 @@ function HomeInner({ me }: { me: Me }) {
 
   useEffect(() => {
     const controller = new AbortController();
-    const query = new URLSearchParams({ tab: tab === "campfire" ? "latest" : tab, replies: "crew" });
+    const query = new URLSearchParams({ tab: tab === "campfire" ? "latest" : tab });
     if (canadaOnly) query.set("scope", "canada");
     if (location) query.set("location", location);
     setLoading(true);
@@ -189,7 +189,7 @@ function HomeInner({ me }: { me: Me }) {
             onQuote={setQuote}
             authorAction={followAction(post, me.handle)}
             trackCampfire={tab === "campfire"}
-            onChange={(next) => setPosts((current) => current.map((item) => (item.id === next.id ? { ...next, boostedBy: item.boostedBy, replyContext: item.replyContext } : item)))}
+            onChange={(next) => setPosts((current) => current.map((item) => (item.id === next.id ? { ...next, boostedBy: item.boostedBy } : item)))}
           />
         ))}
       </div>
