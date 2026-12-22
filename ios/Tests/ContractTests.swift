@@ -37,3 +37,32 @@ final class ContractTests: XCTestCase {
         XCTAssertNil(try JSONDecoder().decode(Viewer.self, from: data).user)
     }
 }
+
+extension ContractTests {
+    func testCurrentFeedFieldsAndCampfireOrdering() throws {
+        let raw = """
+        {"posts":[
+          {"id":"a","body":"A","createdAt":"2026-12-22T06:00:00.123Z","author":{"id":"1","handle":"alpha","displayName":"Alpha","avatarColor":"#333333","followStatus":"accepted"},"likeCount":1,"replyCount":2,"boostCount":3,"viewCount":42,"reaction":"love","mediaKind":"image","contextNote":{"body":"Context","sourceUrl":"https://example.com/note"}},
+          {"id":"b","body":"B","createdAt":"2026-12-22T05:00:00.000Z","author":{"id":"1","handle":"alpha","displayName":"Alpha"},"likeCount":0,"replyCount":0},
+          {"id":"c","body":"C","createdAt":"2026-12-22T04:00:00.000Z","author":{"id":"2","handle":"bravo","displayName":"Bravo"},"likeCount":0,"replyCount":0}
+        ]}
+        """
+        let posts = try JSONDecoder().decode(Feed.self, from: Data(raw.utf8)).posts
+        XCTAssertEqual(posts.first?.viewCount, 42)
+        XCTAssertEqual(posts.first?.author.followStatus, "accepted")
+        XCTAssertEqual(posts.first?.contextNote?.sourceUrl, "https://example.com/note")
+        let now = try XCTUnwrap(parsePostDate("2026-12-22T07:00:00.000Z"))
+        XCTAssertEqual(orderCampfire(posts, seen: [], now: now).map(\.id), ["a", "c", "b"])
+        XCTAssertEqual(orderCampfire(posts, seen: ["a"], now: now).map(\.id), ["b", "c", "a"])
+    }
+    func testAlertsAndInboxContracts() throws {
+        let alerts = #"{"items":[{"id":"n","kind":"reply","postId":"p","handle":"test","displayName":"Test","avatarColor":"#000000","avatarUrl":null,"createdAt":"2026-12-21T00:00:00Z","unread":true}],"through":"2026-12-22T00:00:00.123456Z"}"#
+        let inbox = try JSONDecoder().decode(AlertInbox.self, from: Data(alerts.utf8))
+        XCTAssertTrue(try XCTUnwrap(inbox.items.first).unread)
+        XCTAssertEqual(inbox.items.first?.action, "replied to your post")
+        let thread = #"{"canSend":false,"older":false,"messages":[{"id":"m","body":"Hello","outgoing":false,"unread":true,"createdAt":"2026-12-21T00:00:00Z"}]}"#
+        let response = try JSONDecoder().decode(DMThread.self, from: Data(thread.utf8))
+        XCTAssertFalse(response.canSend)
+        XCTAssertEqual(response.messages.first?.unread, true)
+    }
+}

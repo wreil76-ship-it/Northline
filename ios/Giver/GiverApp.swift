@@ -1,8 +1,10 @@
 import SwiftUI
+import PhotosUI
+import UIKit
 
 @main struct GiverApp: App {
     var body: some Scene {
-        WindowGroup { GiverRoot().tint(Color(red: 0.72, green: 0.16, blue: 0.19)) }
+        WindowGroup { GiverRoot().tint(GiverColors.accent) }
     }
 }
 
@@ -36,14 +38,7 @@ struct GiverRoot: View {
             if model.starting {
                 ProgressView("Connecting to Giv’er…")
             } else if let member = model.member {
-                TabView {
-                    NavigationStack { FeedScreen(model: model, member: member) }
-                        .tabItem { Label("Home", systemImage: "house") }
-                    NavigationStack { SafetyScreen(model: model) }
-                        .tabItem { Label("Safety", systemImage: "shield") }
-                    NavigationStack { AccountScreen(model: model, member: member) }
-                        .tabItem { Label("Account", systemImage: "person.crop.circle") }
-                }.id(member.id)
+                GiverHome(model: model, member: member).id(member.id)
             } else {
                 SignInScreen(model: model)
             }
@@ -66,8 +61,8 @@ struct SignInScreen: View {
         NavigationStack {
             Form {
                 Section {
-                    Image(systemName: "leaf.fill").font(.largeTitle).foregroundStyle(.tint)
-                    Text("A Canadian town square").font(.title2.bold())
+                    Image("GiverMark").resizable().scaledToFit().frame(width: 58, height: 58)
+                    Text("A quieter town square").font(.system(.title2, design: .serif).bold())
                     Text("Sign in with your existing Giv’er account.").foregroundStyle(.secondary)
                 }
                 Section("Sign in") {
@@ -89,158 +84,755 @@ struct SignInScreen: View {
                     }.disabled(waiting || login.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || password.isEmpty)
                 }.disabled(waiting)
             }.navigationTitle("Giv’er")
-        }
+        }.preferredColorScheme(.dark)
     }
 }
 
+struct GiverColors {
+    static func color(_ dark: UInt32, _ light: UInt32) -> Color {
+        Color(uiColor: UIColor { traits in
+            let hex = traits.userInterfaceStyle == .dark ? dark : light
+            return UIColor(red: CGFloat((hex >> 16) & 255) / 255,
+                           green: CGFloat((hex >> 8) & 255) / 255,
+                           blue: CGFloat(hex & 255) / 255, alpha: 1)
+        })
+    }
+    static let bg = color(0x101318, 0xf4f1ec)
+    static let panel = color(0x171c24, 0xfffdf9)
+    static let soft = color(0x1e2530, 0xebe6de)
+    static let line = color(0x2c3544, 0xd7d0c6)
+    static let ink = color(0xe7ebf1, 0x1c2128)
+    static let muted = color(0x9aa6b6, 0x5d6774)
+    static let accent = color(0xc4454f, 0xa3323c)
+    static let warning = color(0xd7b36a, 0x8a6230)
+}
+struct GiverPill: View {
+    let title: String
+    let selected: Bool
+    var body: some View {
+        Text(title).font(.subheadline.weight(.medium)).lineLimit(1)
+            .padding(.horizontal, 12).frame(minHeight: 44)
+            .foregroundStyle(selected ? Color.white : GiverColors.ink)
+            .background(selected ? GiverColors.accent : Color.clear, in: Capsule())
+            .overlay(Capsule().stroke(selected ? GiverColors.accent : GiverColors.line, lineWidth: 1))
+    }
+}
+enum MainArea: String, CaseIterable, Identifiable {
+    case home = "Home", search = "Search", messages = "Messages", alerts = "Alerts",
+         saved = "Saved", safety = "Safety", privacy = "Privacy"
+    var id: String { rawValue }
+}
+struct GiverHome: View {
+    @ObservedObject var model: AppModel
+    let member: Member
+    @AppStorage("giver-native-light") private var light = false
+    @Environment(\.scenePhase) private var phase
+    @State private var section: MainArea = .home
+    @State private var alerts = 0
+    @State private var messages = 0
+    @State private var profile = false
+    @State private var signingOut = false
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 8) {
+                Button { section = .home } label: {
+                    HStack(spacing: 7) {
+                        Image("GiverMark").resizable().scaledToFit().frame(width: 32, height: 32)
+                        Text("Giv’er").font(.system(size: 23, weight: .semibold, design: .serif))
+                    }.foregroundStyle(GiverColors.ink)
+                }.buttonStyle(.plain)
+                Spacer()
+                Button { profile = true } label: {
+                    MemberAvatar(api: model.api, name: member.displayName, path: member.avatarUrl, color: member.avatarColor, size: 32)
+                }.accessibilityLabel("Your profile")
+                Button { light.toggle() } label: { GiverPill(title: light ? "Dark" : "Light", selected: false) }
+                Button {
+                    signingOut = true
+                    Task {
+                        defer { signingOut = false }
+                        do { try await model.api.signOut(); model.member = nil }
+                        catch { model.present(error) }
+                    }
+                } label: { GiverPill(title: "Sign out", selected: false) }.disabled(signingOut)
+            }.padding(.horizontal, 12).padding(.vertical, 5)
+                .background(GiverColors.panel)
+            Divider().overlay(GiverColors.line)
+            NavigationStack {
+                Group {
+                    switch section {
+                    case .home: FeedScreen(model: model, member: member)
+                    case .search: SearchScreen(model: model, member: member)
+                    case .messages: MessagesScreen(model: model, didRead: { Task { await refreshBadges() } })
+                    case .alerts: AlertsScreen(model: model, member: member, didRead: { Task { await refreshBadges() } })
+                    case .saved: SavedScreen(model: model, member: member)
+                    case .safety: SafetyScreen(model: model)
+                    case .privacy: AccountScreen(model: model, member: member)
+                    }
+                }.background(GiverColors.bg)
+            }.id(section)
+            Divider().overlay(GiverColors.line)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 0) {
+                    ForEach(MainArea.allCases) { item in
+                        Button { section = item } label: {
+                            HStack(spacing: 3) {
+                                Text(item.rawValue).font(.caption.weight(.semibold))
+                                let n = item == .alerts ? alerts : (item == .messages ? messages : 0)
+                                if n > 0 {
+                                    Text(n > 99 ? "99+" : String(n)).font(.caption2.bold())
+                                        .padding(4).foregroundStyle(.white)
+                                        .background(GiverColors.accent, in: Capsule())
+                                }
+                            }.foregroundStyle(section == item ? GiverColors.accent : GiverColors.muted)
+                                .padding(.horizontal, 10).frame(minHeight: 48)
+                        }.buttonStyle(.plain)
+                            .accessibilityAddTraits(section == item ? .isSelected : [])
+                    }
+                }.padding(.horizontal, 4)
+            }.background(GiverColors.panel)
+        }
+        .background(GiverColors.bg)
+        .preferredColorScheme(light ? .light : .dark)
+        .sheet(isPresented: $profile) {
+            NavigationStack { ProfileScreen(model: model, member: member).toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Done") { profile = false } }
+            } }
+        }
+        .task(id: phase) {
+            guard phase == .active else { return }
+            while !Task.isCancelled {
+                await refreshBadges()
+                do { try await Task.sleep(for: .seconds(15)) } catch { return }
+            }
+        }
+    }
+    private func refreshBadges() async {
+        if let count = try? await model.api.alertCount(), !Task.isCancelled { alerts = count }
+        if let count = try? await model.api.dmCount(), !Task.isCancelled { messages = count }
+    }
+}
+
+struct MemberAvatar: View {
+    let api: GiverAPI
+    let name: String
+    let path: String?
+    let color: String?
+    let size: CGFloat
+    @State private var photo: UIImage?
+    private var background: Color {
+        guard let color, let code = UInt32(color.trimmingCharacters(in: CharacterSet(charactersIn: "#")), radix: 16) else { return GiverColors.soft }
+        return Color(red: Double((code >> 16) & 255) / 255, green: Double((code >> 8) & 255) / 255, blue: Double(code & 255) / 255)
+    }
+    var body: some View {
+        ZStack {
+            Circle().fill(background)
+            if let photo { Image(uiImage: photo).resizable().scaledToFill() }
+            else { Text(String(name.prefix(1)).uppercased()).font(.headline).foregroundStyle(.white) }
+        }.frame(width: size, height: size).clipShape(Circle())
+            .accessibilityHidden(true)
+            .task(id: path) {
+                photo = nil
+                guard let path, let data = try? await api.imageData(path: path), !Task.isCancelled else { return }
+                photo = UIImage(data: data)
+            }
+    }
+}
+struct PhotoAttachment: View {
+    let api: GiverAPI
+    let id: String
+    @State private var photo: UIImage?
+    @State private var failed = false
+    @State private var enlarged = false
+    var body: some View {
+        Group {
+            if let photo {
+                Button { enlarged = true } label: {
+                    Image(uiImage: photo).resizable().scaledToFit().frame(maxHeight: 350)
+                        .frame(maxWidth: .infinity).background(GiverColors.soft)
+                        .overlay(alignment: .bottomTrailing) {
+                            Image(systemName: "arrow.up.left.and.arrow.down.right").padding(8)
+                                .background(.black.opacity(0.7), in: RoundedRectangle(cornerRadius: 8))
+                                .foregroundStyle(.white).padding(6)
+                        }
+                }.buttonStyle(.plain).accessibilityLabel("Enlarge posted photo")
+                .fullScreenCover(isPresented: $enlarged) {
+                    ZStack(alignment: .topTrailing) {
+                        Color.black.ignoresSafeArea()
+                        Image(uiImage: photo).resizable().scaledToFit().frame(maxWidth: .infinity, maxHeight: .infinity)
+                        Button { enlarged = false } label: { Image(systemName: "xmark.circle.fill").font(.largeTitle).foregroundStyle(.white).padding() }
+                            .accessibilityLabel("Close photo")
+                    }
+                }
+            } else if failed { Label("Photo unavailable", systemImage: "photo").font(.caption).foregroundStyle(GiverColors.muted) }
+            else { ProgressView().frame(maxWidth: .infinity, minHeight: 90) }
+        }.clipShape(RoundedRectangle(cornerRadius: 14))
+        .task(id: id) {
+            photo = nil; failed = false
+            guard UUID(uuidString: id) != nil,
+                  let data = try? await api.imageData(path: "/api/media/" + id), !Task.isCancelled,
+                  let decoded = UIImage(data: data) else { if !Task.isCancelled { failed = true }; return }
+            photo = decoded
+        }
+    }
+}
 struct FeedScreen: View {
     @ObservedObject var model: AppModel
     let member: Member
     @State private var tab: FeedTab = .latest
+    @State private var canadaOnly = false
     @State private var posts: [Post] = []
     @State private var loading = true
     @State private var compose = false
-    @State private var reportTarget: ReportTarget?
-    @State private var blockTarget: Member?
-    @State private var blocking = false
     @State private var generation = 0
     @State private var hiddenAuthors: Set<String> = []
+    @State private var seen: [String: Double] = [:]
+    private var seenKey: String { "giver-native-seen-" + member.id }
 
     var body: some View {
-        VStack(spacing: 0) {
-            Picker("Feed", selection: $tab) {
-                ForEach(FeedTab.allCases) { Text($0.rawValue.capitalized).tag($0) }
-            }.pickerStyle(.segmented).padding()
-            List {
-                if loading && posts.isEmpty { ProgressView("Loading posts…") }
+        ScrollView {
+            LazyVStack(spacing: 0) {
+                HStack {
+                    Text("Home").font(.system(size: 22, weight: .semibold, design: .serif))
+                    Spacer()
+                }.padding(.horizontal, 16).padding(.top, 14)
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(FeedTab.allCases) { item in
+                            Button { tab = item } label: { GiverPill(title: item.label, selected: tab == item) }.buttonStyle(.plain)
+                        }
+                    }.padding(.horizontal, 16).padding(.vertical, 10)
+                }
+                Divider().overlay(GiverColors.line)
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Button { canadaOnly = false } label: { GiverPill(title: "Anywhere", selected: !canadaOnly) }
+                        Button { canadaOnly = true } label: { GiverPill(title: "🇨🇦 Canada only", selected: canadaOnly) }
+                    }.buttonStyle(.plain)
+                    if canadaOnly { Text("Uses the author’s shared location. No GPS used.").font(.caption).foregroundStyle(GiverColors.muted) }
+                    if tab == .campfire { Text("Recent posts you haven’t seen here come first.").font(.caption).foregroundStyle(GiverColors.muted) }
+                }.frame(maxWidth: .infinity, alignment: .leading).padding(16)
+                Divider().overlay(GiverColors.line)
+                Button { compose = true } label: {
+                    VStack(alignment: .leading, spacing: 12) {
+                        Text("What is happening where you are?")
+                            .font(.body).foregroundStyle(GiverColors.muted).frame(maxWidth: .infinity, minHeight: 65, alignment: .topLeading)
+                            .padding(12).overlay(RoundedRectangle(cornerRadius: 12).stroke(GiverColors.line))
+                        HStack {
+                            Label("Photo", systemImage: "photo").foregroundStyle(GiverColors.muted)
+                            Spacer()
+                            GiverPill(title: "Full Send", selected: true)
+                        }
+                    }.padding(16)
+                }.buttonStyle(.plain)
+                Divider().overlay(GiverColors.line)
+                if let warning = member.warningNote { Text("Moderator warning: " + warning).foregroundStyle(GiverColors.warning).padding(16) }
+                if loading && posts.isEmpty { ProgressView("Loading feed…").padding(24) }
                 if !loading && posts.isEmpty {
-                    ContentUnavailableView("No posts yet", systemImage: "text.bubble",
-                                           description: Text("Pull down to check for new posts."))
+                    Text(canadaOnly ? "No Canadian posts here yet. Switch to Anywhere to see more." : "The feed is quiet.").foregroundStyle(GiverColors.muted).padding(24)
                 }
                 ForEach(posts) { post in
-                    VStack(alignment: .leading, spacing: 9) {
-                        HStack {
-                            NavigationLink {
-                                ProfileScreen(model: model, member: post.author)
-                            } label: {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(post.author.displayName).font(.headline)
-                                    Text("@\(post.author.handle)").font(.subheadline).foregroundStyle(.secondary)
-                                }
-                            }.buttonStyle(.plain)
-                            Spacer()
-                            if member.id != post.author.id {
-                                Menu {
-                                    Button("Report post", systemImage: "flag") {
-                                        reportTarget = ReportTarget(post: post, profile: false)
-                                    }
-                                    Button("Report account", systemImage: "flag") {
-                                        reportTarget = ReportTarget(post: post, profile: true)
-                                    }
-                                    Button(role: .destructive) {
-                                        blockTarget = post.author
-                                    } label: { Label("Block @\(post.author.handle)", systemImage: "hand.raised") }
-                                        .disabled(blocking)
-                                } label: { Image(systemName: "ellipsis.circle").font(.title3).padding(6) }
-                                    .accessibilityLabel("Safety actions for @\(post.author.handle)")
-                            }
-                        }
-                        if !post.body.isEmpty { Text(post.body).textSelection(.enabled) }
-                        if post.giphyId != nil || post.mediaId != nil {
-                            Label(post.giphyId != nil ? "GIF available on the web" : "Image available on the web",
-                                  systemImage: "photo").foregroundStyle(.secondary).font(.footnote)
-                        }
-                        Text("\(post.replyCount) replies · \(post.likeCount) reactions")
-                            .font(.caption).foregroundStyle(.secondary)
-                    }.padding(.vertical, 6)
-                }
-            }.listStyle(.plain).refreshable { await load(tab) }
-        }
-        .navigationTitle("Giv’er")
-        .toolbar {
-            Button("New post", systemImage: "square.and.pencil") { compose = true }
-        }
-        .task(id: tab) { await load(tab, clear: true) }
-        .sheet(isPresented: $compose) {
-            ComposeScreen(model: model) { Task { await load(tab) } }
-        }
-        .sheet(item: $reportTarget) { ReportScreen(model: model, target: $0) }
-        .confirmationDialog("Block this account?", isPresented: Binding(
-            get: { blockTarget != nil }, set: { if !$0 { blockTarget = nil } }
-        ), presenting: blockTarget) { author in
-            Button("Block @\(author.handle)", role: .destructive) {
-                blocking = true
-                Task {
-                    defer { blocking = false }
-                    do {
-                        try await model.api.block(author.handle)
-                        hiddenAuthors.insert(author.id)
-                        posts.removeAll { $0.author.id == author.id }
-                    } catch { model.present(error) }
+                    PostTile(model: model, member: member, post: post, didBlock: { author in
+                        hiddenAuthors.insert(author.id); posts.removeAll { $0.author.id == author.id }
+                    })
+                    .task(id: tab) {
+                        guard tab == .campfire else { return }
+                        do { try await Task.sleep(for: .milliseconds(800)) } catch { return }
+                        seen[post.id] = Date().timeIntervalSince1970
+                        seen = Dictionary(uniqueKeysWithValues: seen.sorted { $0.value > $1.value }.prefix(250).map { ($0.key, $0.value) })
+                        UserDefaults.standard.set(seen, forKey: seenKey)
+                    }
+                    Divider().overlay(GiverColors.line)
                 }
             }
-        } message: { _ in Text("Blocking removes existing follow connections between you.") }
+        }.background(GiverColors.bg)
+        .toolbar(.hidden, for: .navigationBar)
+        .refreshable { await load() }
+        .task(id: tab.rawValue + String(canadaOnly)) { await load(clear: true) }
+        .sheet(isPresented: $compose) { ComposeScreen(model: model) { Task { await load() } } }
     }
-
-    private func load(_ selection: FeedTab, clear: Bool = false) async {
-        generation += 1
-        let request = generation
+    private func load(clear: Bool = false) async {
+        generation += 1; let request = generation; let selection = tab
         if clear { posts = [] }
-        loading = true
-        defer { if request == generation { loading = false } }
+        loading = true; defer { if request == generation { loading = false } }
         do {
-            let result = try await model.api.feed(selection)
+            let result = try await model.api.feed(selection, canadaOnly: canadaOnly)
             guard !Task.isCancelled, request == generation else { return }
-            var seen = Set<String>()
-            posts = result.filter { !hiddenAuthors.contains($0.author.id) && seen.insert($0.id).inserted }
-        } catch {
-            if request == generation { model.present(error) }
+            var ids = Set<String>()
+            let visible = result.filter { !hiddenAuthors.contains($0.author.id) && ids.insert($0.id).inserted }
+            let now = Date().timeIntervalSince1970
+            seen = (UserDefaults.standard.dictionary(forKey: seenKey) as? [String: Double] ?? seen).filter { $0.value > now - 604800 && $0.value <= now }
+            posts = selection == .campfire ? orderCampfire(visible, seen: Set(seen.keys)) : visible
+        } catch { if request == generation { model.present(error) } }
+    }
+}
+struct PostTile: View {
+    @ObservedObject var model: AppModel
+    let member: Member
+    @State var post: Post
+    var didBlock: (Member) -> Void = { _ in }
+    @State private var status: String?
+    @State private var busy = false
+    @State private var report: ReportTarget?
+    @State private var block = false
+    @State private var quote = false
+    @State private var views: Int?
+    private let reactions = [("like", "👍"), ("love", "❤️"), ("laugh", "😂"), ("wow", "😮"), ("sad", "😢"), ("cheer", "🙌")]
+    var body: some View {
+        HStack(alignment: .top, spacing: 11) {
+            NavigationLink { AnyView(ProfileScreen(model: model, member: post.author)) } label: {
+                MemberAvatar(api: model.api, name: post.author.displayName, path: post.author.avatarUrl, color: post.author.avatarColor, size: 42)
+            }.buttonStyle(.plain)
+            VStack(alignment: .leading, spacing: 7) {
+                if let by = post.boostedBy { Text("Boosted by @" + by).font(.caption).foregroundStyle(GiverColors.muted) }
+                HStack(alignment: .center, spacing: 6) {
+                    NavigationLink { AnyView(ProfileScreen(model: model, member: post.author)) } label: {
+                        Text(post.author.displayName).font(.subheadline.bold()).foregroundStyle(GiverColors.ink).lineLimit(1)
+                    }.buttonStyle(.plain)
+                    if member.id != post.author.id && post.removed != true && post.hidden != true {
+                        let follow = status ?? post.author.followStatus
+                        Button {
+                            guard follow == nil, !busy else { return }
+                            busy = true
+                            Task {
+                                defer { busy = false }
+                                do { status = try await model.api.follow(post.author.handle) }
+                                catch { model.present(error) }
+                            }
+                        } label: {
+                            Text(follow == "accepted" ? "Following" : follow == "pending" ? "Requested" : "Follow")
+                                .font(.caption2.weight(.semibold)).padding(.horizontal, 7).padding(.vertical, 6)
+                                .overlay(Capsule().stroke(GiverColors.line))
+                        }.buttonStyle(.plain).disabled(busy || follow != nil)
+                    }
+                    Spacer(minLength: 0)
+                    NavigationLink { AnyView(ThreadScreen(model: model, member: member, id: post.id)) } label: {
+                        Text("Open").font(.caption).foregroundStyle(GiverColors.muted)
+                    }.buttonStyle(.plain)
+                }
+                Text("@" + post.author.handle + (post.province.map { " · " + $0 } ?? ""))
+                    .font(.caption).foregroundStyle(GiverColors.muted)
+                if let date = parsePostDate(post.createdAt) {
+                    Text(date, style: .relative).font(.caption2).foregroundStyle(GiverColors.muted)
+                }
+                if post.removed == true { Text("This post was removed.").foregroundStyle(GiverColors.muted) }
+                else {
+                    if !post.body.isEmpty { Text(linkified(post.body)).font(.body).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }
+                    if post.hidden == true { Text("Hidden by moderation").font(.caption).foregroundStyle(GiverColors.warning) }
+                    if !(post.piiFlags ?? []).isEmpty { Text("Personal-info safeguard flagged this post").font(.caption).foregroundStyle(GiverColors.warning) }
+                    if let id = post.mediaId {
+                        if post.mediaKind == "video" { Label("Video attachment (web playback for now)", systemImage: "video").font(.caption).foregroundStyle(GiverColors.muted) }
+                        else { PhotoAttachment(api: model.api, id: id) }
+                    }
+                    if post.giphyId != nil { Label("GIF attachment (web playback for now)", systemImage: "photo.on.rectangle").font(.caption).foregroundStyle(GiverColors.muted) }
+                    if let quoted = post.quote {
+                        VStack(alignment: .leading, spacing: 5) {
+                            if quoted.unavailable == true { Text("Quoted post unavailable.").foregroundStyle(GiverColors.muted) }
+                            else {
+                                Text(quoted.authorName + " @" + quoted.authorHandle).font(.caption.bold())
+                                Text(quoted.removed == true ? "Quoted post removed" : quoted.body).font(.subheadline)
+                            }
+                        }.padding(10).frame(maxWidth: .infinity, alignment: .leading)
+                            .overlay(RoundedRectangle(cornerRadius: 12).stroke(GiverColors.line))
+                    }
+                    if let note = post.contextNote, let body = note.body {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("Context note").font(.caption.bold())
+                            Text(linkified(body)).font(.subheadline)
+                            if let source = note.sourceUrl { Text(linkified(source)).font(.caption) }
+                        }.padding(10).frame(maxWidth: .infinity, alignment: .leading)
+                            .background(GiverColors.soft, in: RoundedRectangle(cornerRadius: 10))
+                    }
+                    HStack(spacing: 16) {
+                        Menu {
+                            ForEach(reactions.indices, id: \.self) { index in
+                                let choice = reactions[index]
+                                Button(choice.1 + " " + choice.0.capitalized) { update("reaction", choice.0) }
+                            }
+                            if post.reaction != nil { Button("Remove reaction") { update("reaction") } }
+                        } label: { Text((reactions.first(where: { $0.0 == post.reaction })?.1 ?? "👍") + " " + String(post.likeCount)) }
+                        Button { update("boost") } label: {
+                            Label(String(post.boostCount ?? 0), systemImage: "arrow.2.squarepath")
+                                .foregroundStyle(post.boosted == true ? GiverColors.accent : GiverColors.muted)
+                        }
+                        NavigationLink { AnyView(ThreadScreen(model: model, member: member, id: post.id)) } label: {
+                            Label(String(post.replyCount), systemImage: "bubble")
+                        }
+                        Button { update("bookmark") } label: { Image(systemName: post.bookmarked == true ? "bookmark.fill" : "bookmark") }
+                            .accessibilityLabel("Bookmark")
+                    }.font(.caption).foregroundStyle(GiverColors.muted).buttonStyle(.plain).frame(minHeight: 36)
+                    HStack {
+                        Button("Quote") { quote = true }.disabled(post.removed == true)
+                        Spacer()
+                        if member.id != post.author.id {
+                            Menu("Report") {
+                                Button("Report post") { report = ReportTarget(post: post, profile: false) }
+                                Button("Report account") { report = ReportTarget(post: post, profile: true) }
+                                Button("Block @"+post.author.handle, role: .destructive) { block = true }
+                            }
+                        }
+                        Spacer()
+                        Text("\(max(views ?? 0, post.viewCount ?? 0)) views")
+                    }.font(.caption).foregroundStyle(GiverColors.muted).buttonStyle(.plain).frame(minHeight: 32)
+                }
+            }.frame(maxWidth: .infinity, alignment: .leading)
+        }.padding(16).background(GiverColors.panel)
+        .sheet(item: $report) { ReportScreen(model: model, target: $0) }
+        .sheet(isPresented: $quote) { ComposeScreen(model: model, quoteOfId: post.id) {} }
+        .confirmationDialog("Block this account?", isPresented: $block) {
+            Button("Block @" + post.author.handle, role: .destructive) {
+                Task {
+                    do { try await model.api.block(post.author.handle); didBlock(post.author) }
+                    catch { model.present(error) }
+                }
+            }
+        } message: { Text("Blocking removes existing follow connections between you.") }
+        .task(id: post.id) {
+            guard member.id != post.author.id, post.hidden != true, post.removed != true else { return }
+            do { try await Task.sleep(for: .milliseconds(800)) } catch { return }
+            if let count = try? await model.api.viewed(post.id), !Task.isCancelled { views = count }
+        }
+    }
+    private func update(_ action: String, _ reaction: String? = nil) {
+        guard !busy else { return }; busy = true
+        Task {
+            defer { busy = false }
+            do { post = try await model.api.react(post.id, action: action, reaction: reaction) }
+            catch { model.present(error) }
         }
     }
 }
 
+func linkified(_ value: String) -> AttributedString {
+    var result = AttributedString(value)
+    if let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue) {
+        for match in detector.matches(in: value, range: NSRange(location: 0, length: (value as NSString).length)) {
+            guard let url = match.url, ["http", "https"].contains(url.scheme?.lowercased() ?? ""),
+                  let range = Range(match.range, in: value),
+                  let start = AttributedString.Index(range.lowerBound, within: result),
+                  let end = AttributedString.Index(range.upperBound, within: result) else { continue }
+            result[start..<end].link = url
+        }
+    }
+    return result
+}
+
 struct ComposeScreen: View {
     @ObservedObject var model: AppModel
+    var replyToId: String? = nil
+    var quoteOfId: String? = nil
     let didPublish: () -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var bodyText = ""
     @State private var waiting = false
     @State private var errorText: String?
+    @State private var photoItem: PhotosPickerItem?
+    @State private var photo: UIImage?
+    @State private var photoData: Data?
+    @State private var uploaded: String?
+    @State private var replyControl = "everyone"
 
     var body: some View {
         NavigationStack {
-            Form {
-                Section("Your post") {
-                    TextEditor(text: $bodyText).frame(minHeight: 130).accessibilityLabel("Post text")
-                    Text("\(bodyText.count) / 2000").foregroundStyle(.secondary)
-                    if let errorText { Text(errorText).foregroundStyle(.red) }
-                }.disabled(waiting)
-                Section {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    TextEditor(text: $bodyText).frame(minHeight: 125).scrollContentBackground(.hidden)
+                        .padding(8).overlay(RoundedRectangle(cornerRadius: 12).stroke(GiverColors.line))
+                        .accessibilityLabel("Post text")
+                    Text("\(bodyText.count) / 2000").font(.caption).foregroundStyle(GiverColors.muted)
+                    if let photo {
+                        Image(uiImage: photo).resizable().scaledToFit().frame(maxHeight: 220)
+                        Button("Remove photo") { photoItem = nil; self.photo = nil; photoData = nil; uploaded = nil }
+                    }
+                    PhotosPicker(selection: $photoItem, matching: .images) { Label("Add a photo", systemImage: "photo") }
+                    Text("Photos are resized and stripped of metadata before posting.").font(.caption).foregroundStyle(GiverColors.muted)
+                    Picker("Replies", selection: $replyControl) {
+                        Text("Everyone").tag("everyone")
+                        Text("People I follow").tag("following")
+                        Text("Mentioned only").tag("mentioned")
+                    }.pickerStyle(.menu)
                     Text("If a post may contain private information, Giv’er asks you to edit it before trying again.")
-                        .font(.footnote).foregroundStyle(.secondary)
+                        .font(.caption).foregroundStyle(GiverColors.muted)
+                    if let errorText { Text(errorText).foregroundStyle(.red) }
+                    Button { submit() } label: { GiverPill(title: waiting ? "Posting…" : "Full Send", selected: true).frame(maxWidth: .infinity, alignment: .trailing) }
+                        .disabled(waiting || (bodyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && photoData == nil && quoteOfId == nil) || bodyText.count > 2000)
+                }.padding(18).disabled(waiting)
+            }.background(GiverColors.bg).navigationTitle(replyToId != nil ? "Reply" : "New post").navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.disabled(waiting) } }
+            .interactiveDismissDisabled(waiting)
+            .task { replyControl = model.member?.replyPolicy ?? "everyone" }
+            .task(id: photoItem) {
+                guard let photoItem else { return }
+                errorText = nil; uploaded = nil; photo = nil; photoData = nil
+                guard let data = try? await photoItem.loadTransferable(type: Data.self),
+                      !Task.isCancelled, let image = UIImage(data: data) else {
+                    if !Task.isCancelled { errorText = "Could not open this photo." }; return
+                }
+                let scale = min(1, 1600 / max(image.size.width, image.size.height))
+                let size = CGSize(width: image.size.width * scale, height: image.size.height * scale)
+                let format = UIGraphicsImageRendererFormat(); format.scale = 1; format.opaque = true
+                let renderer = UIGraphicsImageRenderer(size: size, format: format)
+                let resized = renderer.image { _ in image.draw(in: CGRect(origin: .zero, size: size)) }
+                guard let jpg = resized.jpegData(compressionQuality: 0.8), jpg.count <= 4 * 1024 * 1024 else {
+                    errorText = "Photo is too large."; return
+                }
+                photo = resized; photoData = jpg
+            }
+        }
+    }
+    private func submit() {
+        waiting = true
+        Task {
+            defer { waiting = false }
+            do {
+                if let photoData, uploaded == nil { uploaded = try await model.api.uploadPhoto(photoData) }
+                try await model.api.publish(bodyText, replyControl: replyControl, mediaId: uploaded, replyToId: replyToId, quoteOfId: quoteOfId)
+                didPublish(); dismiss()
+            } catch {
+                if (error as? APIError)?.status == 401 { dismiss(); model.present(error) }
+                else { errorText = error.localizedDescription }
+            }
+        }
+    }
+}
+
+struct ThreadScreen: View {
+    @ObservedObject var model: AppModel
+    let member: Member
+    let id: String
+    @State private var data: ThreadResponse?
+    @State private var reply = false
+    @State private var failed = false
+    var body: some View {
+        ScrollView {
+            LazyVStack(spacing: 0) {
+                if let data {
+                    PostTile(model: model, member: member, post: data.post, didBlock: { _ in Task { await load() } })
+                    Button("Write a reply") { reply = true }.padding()
+                    ForEach(data.replies) { post in
+                        Divider()
+                        PostTile(model: model, member: member, post: post, didBlock: { _ in Task { await load() } })
+                    }
+                } else if failed { Text("This conversation is unavailable.").padding() }
+                else { ProgressView("Opening conversation…").padding() }
+            }
+        }.background(GiverColors.bg).navigationTitle("Conversation").navigationBarTitleDisplayMode(.inline)
+            .task { await load() }.refreshable { await load() }
+            .sheet(isPresented: $reply) { ComposeScreen(model: model, replyToId: id) { Task { await load() } } }
+    }
+    private func load() async {
+        do { data = try await model.api.thread(id); failed = false }
+        catch { data = nil; failed = true; model.present(error) }
+    }
+}
+
+struct SearchScreen: View {
+    @ObservedObject var model: AppModel
+    let member: Member
+    @State private var query = ""
+    @State private var result: SearchResponse?
+    var body: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    TextField("Posts and accounts", text: $query).textFieldStyle(.roundedBorder).submitLabel(.search)
+                        .onSubmit { Task { await load() } }
+                    Button("Search") { Task { await load() } }
+                }.padding(16)
+                if let result {
+                    ForEach(result.people) { person in
+                        NavigationLink { ProfileScreen(model: model, member: person) } label: {
+                            HStack {
+                                MemberAvatar(api: model.api, name: person.displayName, path: person.avatarUrl, color: person.avatarColor, size: 42)
+                                VStack(alignment: .leading) { Text(person.displayName).bold(); Text("@"+person.handle).font(.caption).foregroundStyle(GiverColors.muted) }
+                                Spacer()
+                            }.padding(.horizontal, 16)
+                        }.buttonStyle(.plain)
+                    }
+                    ForEach(result.posts) { post in
+                        PostTile(model: model, member: member, post: post, didBlock: { _ in Task { await load() } })
+                        Divider()
+                    }
+                    if result.people.isEmpty && result.posts.isEmpty { Text("Nothing found.").padding(16) }
                 }
             }
-            .navigationTitle("New post").navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.disabled(waiting) }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button(waiting ? "Posting…" : "Full Send") {
-                        waiting = true
-                        Task {
-                            defer { waiting = false }
-                            do {
-                                try await model.api.publish(bodyText)
-                                didPublish()
-                                dismiss()
-                            } catch {
-                                if (error as? APIError)?.status == 401 { dismiss(); model.present(error) }
-                                else { errorText = error.localizedDescription }
-                            }
-                        }
-                    }.disabled(waiting || bodyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || bodyText.count > 2000)
+        }.background(GiverColors.bg).navigationTitle("Search").navigationBarTitleDisplayMode(.inline)
+    }
+    private func load() async {
+        let value = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !value.isEmpty else { result = nil; return }
+        do {
+            let response = try await model.api.search(String(value.prefix(80)))
+            if query.trimmingCharacters(in: .whitespacesAndNewlines) == value { result = response }
+        } catch { model.present(error) }
+    }
+}
+
+struct SavedScreen: View {
+    @ObservedObject var model: AppModel
+    let member: Member
+    @State private var posts: [Post]?
+    var body: some View {
+        ScrollView {
+            LazyVStack(spacing: 0) {
+                if let posts {
+                    if posts.isEmpty { Text("No saved posts yet.").padding(20) }
+                    ForEach(posts) { post in
+                        PostTile(model: model, member: member, post: post, didBlock: { _ in Task { await load() } })
+                        Divider()
+                    }
+                } else { ProgressView().padding() }
+            }
+        }.background(GiverColors.bg).navigationTitle("Saved").navigationBarTitleDisplayMode(.inline)
+            .task { await load() }.refreshable { await load() }
+    }
+    private func load() async {
+        do { posts = try await model.api.saved() } catch { model.present(error) }
+    }
+}
+
+struct AlertsScreen: View {
+    @ObservedObject var model: AppModel
+    let member: Member
+    let didRead: () -> Void
+    @State private var items: [AlertEntry]?
+    var body: some View {
+        ScrollView {
+            LazyVStack(spacing: 0) {
+                if let items {
+                    if items.isEmpty { Text("No notifications yet.").padding(20) }
+                    ForEach(items) { entry in
+                        NavigationLink { ThreadScreen(model: model, member: member, id: entry.postId) } label: {
+                            HStack(alignment: .top) {
+                                MemberAvatar(api: model.api, name: entry.displayName, path: entry.avatarUrl, color: entry.avatarColor, size: 42)
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(entry.displayName + " " + entry.action)
+                                    Text("@" + entry.handle).font(.caption).foregroundStyle(GiverColors.muted)
+                                }
+                                Spacer()
+                                if entry.unread { Circle().fill(GiverColors.accent).frame(width: 8, height: 8) }
+                            }.padding(16).frame(maxWidth: .infinity, alignment: .leading)
+                        }.buttonStyle(.plain)
+                        Divider()
+                    }
+                } else { ProgressView().padding() }
+            }
+        }.background(GiverColors.bg).navigationTitle("Alerts").navigationBarTitleDisplayMode(.inline)
+            .task { await load() }.refreshable { await load() }
+    }
+    private func load() async {
+        do {
+            let response = try await model.api.alerts()
+            guard !Task.isCancelled else { return }
+            items = response.items
+            if !response.through.isEmpty {
+                try await model.api.markAlerts(response.through)
+                didRead()
+            }
+        } catch { model.present(error) }
+    }
+}
+
+struct MessagesScreen: View {
+    @ObservedObject var model: AppModel
+    let didRead: () -> Void
+    @State private var entries: [DMEntry]?
+    @State private var handle = ""
+    @State private var target: String?
+    var body: some View {
+        ScrollView {
+            LazyVStack(spacing: 0) {
+                HStack {
+                    TextField("@handle", text: $handle).textFieldStyle(.roundedBorder)
+                        .textInputAutocapitalization(.never).autocorrectionDisabled()
+                    Button("Open chat") {
+                        let value = handle.trimmingCharacters(in: CharacterSet(charactersIn: "@ ").union(.whitespacesAndNewlines)).lowercased()
+                        if value.range(of: "^[a-z0-9._]{3,20}$", options: .regularExpression) != nil { target = value }
+                    }
+                }.padding(16)
+                if let entries {
+                    if entries.isEmpty { Text("No conversations yet.").padding(20) }
+                    ForEach(entries) { item in
+                        NavigationLink {
+                            ConversationScreen(model: model, handle: item.handle, didRead: didRead)
+                        } label: {
+                            HStack {
+                                MemberAvatar(api: model.api, name: item.displayName, path: item.avatarUrl, color: item.avatarColor, size: 42)
+                                VStack(alignment: .leading) { Text(item.displayName).bold(); Text("@"+item.handle).font(.caption).foregroundStyle(GiverColors.muted) }
+                                Spacer()
+                                if item.unread { Text("New").foregroundStyle(GiverColors.accent).font(.caption.bold()) }
+                            }.padding(16)
+                        }.buttonStyle(.plain)
+                        Divider()
+                    }
+                } else { ProgressView().padding() }
+            }
+        }.background(GiverColors.bg).navigationTitle("Messages").navigationBarTitleDisplayMode(.inline)
+            .navigationDestination(item: $target) { name in ConversationScreen(model: model, handle: name, didRead: didRead) }
+            .task {
+                while !Task.isCancelled {
+                    await load()
+                    do { try await Task.sleep(for: .seconds(15)) } catch { return }
                 }
-            }.interactiveDismissDisabled(waiting)
-        }
+            }.refreshable { await load() }
+    }
+    private func load() async {
+        do { entries = try await model.api.messages() } catch { model.present(error) }
+    }
+}
+struct ConversationScreen: View {
+    @ObservedObject var model: AppModel
+    let handle: String
+    let didRead: () -> Void
+    @State private var thread: DMThread?
+    @State private var text = ""
+    @State private var sending = false
+    var body: some View {
+        VStack(spacing: 0) {
+            ScrollView {
+                LazyVStack(spacing: 10) {
+                    if let thread {
+                        if thread.older { Text("Showing the latest messages.").font(.caption).foregroundStyle(GiverColors.muted) }
+                        ForEach(thread.messages) { message in
+                            Text(linkified(message.body)).padding(12)
+                                .background(message.outgoing ? GiverColors.accent.opacity(0.28) : GiverColors.soft, in: RoundedRectangle(cornerRadius: 14))
+                                .frame(maxWidth: .infinity, alignment: message.outgoing ? .trailing : .leading)
+                        }
+                    } else { ProgressView() }
+                }.padding(16)
+            }.refreshable { await load() }
+            if thread?.canSend == false { Text("This account isn’t accepting messages from you.").foregroundStyle(GiverColors.muted).padding() }
+            else if thread?.canSend == true {
+                HStack {
+                    TextField("Write a message", text: $text, axis: .vertical).textFieldStyle(.roundedBorder).lineLimit(1...4)
+                    Button("Send") {
+                        sending = true; let body = text
+                        Task {
+                            defer { sending = false }
+                            do { try await model.api.sendMessage(handle, body: body); text = ""; await load() }
+                            catch { model.present(error) }
+                        }
+                    }.disabled(sending || text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || text.count > 2000)
+                }.padding(12).background(GiverColors.panel)
+            }
+        }.background(GiverColors.bg).navigationTitle("@" + handle).navigationBarTitleDisplayMode(.inline)
+            .task {
+                while !Task.isCancelled {
+                    await load()
+                    do { try await Task.sleep(for: .seconds(15)) } catch { return }
+                }
+            }
+    }
+    private func load() async {
+        do {
+            let response = try await model.api.conversation(handle)
+            guard !Task.isCancelled else { return }
+            thread = response
+            if let latest = response.messages.last(where: { !$0.outgoing && $0.unread == true }) {
+                try await model.api.markConversation(handle, through: latest.id)
+                didRead()
+            }
+        } catch { model.present(error) }
     }
 }
 
@@ -337,6 +929,8 @@ struct AccountScreen: View {
     let member: Member
     @State private var waiting = false
     @State private var showDelete = false
+    @State private var dmPolicy = "following"
+    @State private var savingPolicy = false
     var body: some View {
         Form {
             Section("Signed in") {
@@ -359,10 +953,28 @@ struct AccountScreen: View {
                     }
                 }.disabled(waiting)
             }
+            Section("Direct messages") {
+                Picker("Who can message you", selection: $dmPolicy) {
+                    Text("Everyone").tag("everyone")
+                    Text("People I follow").tag("following")
+                    Text("Off").tag("off")
+                }
+                Button(savingPolicy ? "Saving…" : "Save message privacy") {
+                    savingPolicy = true
+                    Task {
+                        defer { savingPolicy = false }
+                        do {
+                            try await model.api.setDMPolicy(dmPolicy)
+                            model.member = try await model.api.viewer()
+                        } catch { model.present(error) }
+                    }
+                }.disabled(savingPolicy)
+            }
             Section("Account data") {
                 Button("Delete account", role: .destructive) { showDelete = true }.disabled(waiting)
             }
-        }.navigationTitle("Account")
+        }.navigationTitle("Privacy & Security")
+            .task { dmPolicy = model.member?.dmPolicy ?? "following" }
             .sheet(isPresented: $showDelete) { DeleteAccountScreen(model: model, member: member) }
     }
 }
@@ -372,44 +984,73 @@ struct ProfileScreen: View {
     let member: Member
     @State private var data: ProfileResponse?
     @State private var failed = false
-
+    @State private var mode = "posts"
+    @State private var busy = false
     var body: some View {
-        List {
-            Section {
-                Text(member.displayName).font(.title.bold())
-                Text("@\(member.handle)").foregroundStyle(.secondary)
-                if let profile = data?.profile {
-                    if !profile.bio.isEmpty { Text(profile.bio) }
-                    if let following = profile.following, let followers = profile.followers {
-                        Text("\(following) Crew · \(followers) Crowd").font(.subheadline)
-                            .accessibilityLabel("Crew: \(following) accounts this person follows. Crowd: \(followers) accounts following this person.")
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 0) {
+                Rectangle().fill(GiverColors.soft).frame(height: 100)
+                    .overlay(alignment: .bottomLeading) {
+                        MemberAvatar(api: model.api, name: member.displayName, path: data?.profile.avatarUrl ?? member.avatarUrl, color: data?.profile.avatarColor ?? member.avatarColor, size: 72)
+                            .overlay(Circle().stroke(GiverColors.bg, lineWidth: 4)).offset(x: 16, y: 32)
                     }
-                    if !profile.canView { Label("Posts are private", systemImage: "lock") }
-                } else if failed {
-                    Button("Try again") { Task { await load() } }
-                } else {
-                    ProgressView("Loading profile…")
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(member.displayName).font(.system(.title2, design: .serif).bold())
+                    Text("@"+member.handle).foregroundStyle(GiverColors.muted)
+                    if let profile = data?.profile {
+                        if !profile.bio.isEmpty { Text(profile.bio) }
+                        if let province = profile.province { Text(province).font(.caption).foregroundStyle(GiverColors.muted) }
+                        if let crew = profile.following, let crowd = profile.followers {
+                            HStack(spacing: 12) {
+                                Text("\(crew) Crew").bold(); Text("\(crowd) Crowd").bold()
+                            }.font(.subheadline).foregroundStyle(GiverColors.muted)
+                        }
+                        if model.member?.id != member.id {
+                            HStack {
+                                Button {
+                                    busy = true
+                                    Task {
+                                        defer { busy = false }
+                                        do { _ = try await model.api.follow(member.handle, follow: profile.followStatus == nil); await load() }
+                                        catch { model.present(error) }
+                                    }
+                                } label: {
+                                    GiverPill(title: profile.followStatus == "accepted" ? "Following" : profile.followStatus == "pending" ? "Requested" : "Follow", selected: profile.followStatus == nil)
+                                }.buttonStyle(.plain).disabled(busy)
+                                NavigationLink {
+                                    ConversationScreen(model: model, handle: member.handle, didRead: {})
+                                } label: { GiverPill(title: "Message", selected: false) }.buttonStyle(.plain)
+                            }
+                        }
+                        if !profile.canView { Label("Posts are private", systemImage: "lock").foregroundStyle(GiverColors.muted) }
+                    } else if failed { Button("Try again") { Task { await load() } } }
+                    else { ProgressView("Loading profile…") }
+                }.padding(.horizontal, 16).padding(.top, 42).padding(.bottom, 16)
+                if let data, data.profile.canView {
+                    HStack {
+                        ForEach(["posts", "replies", "media"], id: \.self) { value in
+                            Button { mode = value } label: { GiverPill(title: value.capitalized, selected: mode == value) }
+                        }
+                    }.buttonStyle(.plain).padding(.horizontal, 16).padding(.bottom, 12)
+                    Divider()
+                    if data.posts.isEmpty { Text("Nothing here yet.").padding(16).foregroundStyle(GiverColors.muted) }
+                    if let viewer = model.member {
+                        ForEach(data.posts) { post in
+                            PostTile(model: model, member: viewer, post: post, didBlock: { _ in Task { await load() } })
+                            Divider()
+                        }
+                    }
                 }
             }
-            if let data, data.profile.canView {
-                Section("Posts") {
-                    if data.posts.isEmpty { Text("No posts yet.").foregroundStyle(.secondary) }
-                    ForEach(data.posts) { post in
-                        if !post.body.isEmpty { Text(post.body) }
-                        else { Label("Media post", systemImage: "photo") }
-                    }
-                }
-            }
-        }.navigationTitle("Profile").task { await load() }.refreshable { await load() }
+        }.background(GiverColors.bg).navigationTitle("Profile").navigationBarTitleDisplayMode(.inline)
+            .task(id: mode) { await load() }.refreshable { await load() }
     }
-
     private func load() async {
-        failed = false
-        do { data = try await model.api.profile(member.handle) }
-        catch {
-            failed = true
-            model.present(error)
-        }
+        failed = false; let requested = mode
+        do {
+            let response = try await model.api.profile(member.handle, tab: requested)
+            guard !Task.isCancelled, requested == mode else { return }; data = response
+        } catch { if !Task.isCancelled { data = nil; failed = true; model.present(error) } }
     }
 }
 

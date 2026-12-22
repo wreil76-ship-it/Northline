@@ -3,12 +3,17 @@ import Foundation
 import FoundationNetworking
 #endif
 
-struct Member: Decodable { let id, handle, displayName: String }
+struct Member: Decodable, Identifiable {
+    let id, handle, displayName: String
+    let avatarColor, avatarUrl, followStatus, province, replyPolicy, dmPolicy, warningNote: String?
+}
 struct Viewer: Decodable { let user: Member?; let csrf: String }
 struct Profile: Decodable {
     let displayName, handle, bio: String
     let canView: Bool
     let followers, following: Int?
+    let avatarUrl, avatarColor, followStatus, province: String?
+
 }
 struct ProfileResponse: Decodable { let profile: Profile; let posts: [Post] }
 struct Feed: Decodable { let posts: [Post] }
@@ -17,7 +22,50 @@ struct Post: Decodable, Identifiable {
     let author: Member
     let giphyId, mediaId, boostedBy: String?
     let likeCount, replyCount: Int
+    let createdAt, mediaKind, reaction, province: String?
+    let boostCount, viewCount: Int?
+    let boosted, bookmarked, hidden, removed: Bool?
+    let piiFlags: [String]?
+    let contextNote: ContextNote?
+    let quote: QuotedPost?
+
 }
+struct QuotedPost: Decodable {
+    let id, body, authorHandle, authorName: String
+    let unavailable, removed: Bool?
+}
+struct ContextNote: Decodable { let body, sourceUrl: String? }
+struct PostResponse: Decodable { let post: Post }
+struct ThreadResponse: Decodable { let post: Post; let replies: [Post] }
+struct FollowResponse: Decodable { let status: String? }
+struct SearchResponse: Decodable { let people: [Member]; let posts: [Post] }
+struct AlertEntry: Decodable, Identifiable {
+    let id, kind, postId, handle, displayName, createdAt: String
+    let avatarUrl, avatarColor, reaction: String?
+    let unread: Bool
+    var action: String {
+        switch kind {
+        case "reply": return "replied to your post"
+        case "mention": return "mentioned you"
+        case "boost": return "boosted your post"
+        default: return "reacted to your post"
+        }
+    }
+}
+struct AlertInbox: Decodable { let items: [AlertEntry]; let through: String }
+struct AlertCount: Decodable { let unread: Int }
+struct DMCount: Decodable { let unreadConversations: Int }
+struct DMEntry: Decodable, Identifiable {
+    let handle, displayName, updatedAt: String
+    let avatarUrl, avatarColor: String?
+    let unread: Bool
+    var id: String { handle }
+}
+struct DMInbox: Decodable { let conversations: [DMEntry] }
+struct DMMessage: Decodable, Identifiable { let id, body, createdAt: String; let outgoing: Bool; let unread: Bool? }
+struct DMThread: Decodable { let canSend, older: Bool; let messages: [DMMessage] }
+struct MediaResponse: Decodable { let id: String }
+struct ViewCount: Decodable { let viewCount: Int }
 struct Reports: Decodable { let reports: [SafetyReport] }
 struct SafetyReport: Decodable, Identifiable {
     let id, category, status: String
@@ -33,8 +81,32 @@ enum ReportCategory: String, CaseIterable, Identifiable {
     case doxxing, harassment, threats, impersonation, spam
     var id: String { rawValue }
 }
+func parsePostDate(_ value: String?) -> Date? {
+    guard let value else { return nil }
+    let f = ISO8601DateFormatter()
+    f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+    if let date = f.date(from: value) { return date }
+    f.formatOptions = [.withInternetDateTime]
+    return f.date(from: value)
+}
+func orderCampfire(_ posts: [Post], seen: Set<String>, now: Date = Date()) -> [Post] {
+    let threshold = now.addingTimeInterval(-604800)
+    var fresh: [Post] = []; var rest: [Post] = []
+    for post in posts {
+        if !seen.contains(post.id), let date = parsePostDate(post.createdAt), date > threshold { fresh.append(post) }
+        else { rest.append(post) }
+    }
+    var ordered: [Post] = []
+    while !fresh.isEmpty {
+        let last = ordered.last?.author.handle
+        let index = fresh.prefix(4).firstIndex { $0.author.handle != last } ?? 0
+        ordered.append(fresh.remove(at: index))
+    }
+    return ordered + rest
+}
 enum FeedTab: String, CaseIterable, Identifiable {
-    case latest, following
+    case latest, following, campfire
+    var label: String { self == .campfire ? "The Campfire" : rawValue.capitalized }
     var id: String { rawValue }
 }
 struct APIError: LocalizedError {
@@ -86,16 +158,132 @@ private final class NoRedirects: NSObject, URLSessionTaskDelegate, Sendable {
         let _: Reply = try await write("/api/account", ["confirm": confirmation], method: "DELETE")
         csrf = nil
     }
-    func profile(_ handle: String) async throws -> ProfileResponse {
+    func profile(_ handle: String, tab: String = "posts") async throws -> ProfileResponse {
         try validateHandle(handle)
-        return try await read("/api/users/\(handle)")
+        return try await read("/api/users/\(handle)", query: [.init(name: "tab", value: tab)])
     }
-    func feed(_ tab: FeedTab) async throws -> [Post] {
-        let result: Feed = try await read("/api/feed", query: [URLQueryItem(name: "tab", value: tab.rawValue)])
+    func feed(_ tab: FeedTab, canadaOnly: Bool = false) async throws -> [Post] {
+        var query = [URLQueryItem(name: "tab", value: tab == .campfire ? "latest" : tab.rawValue)]
+        if canadaOnly { query.append(URLQueryItem(name: "scope", value: "canada")) }
+        let result: Feed = try await read("/api/feed", query: query)
         return result.posts
     }
-    func publish(_ body: String) async throws {
-        let _: Reply = try await write("/api/posts", ["body": body])
+    func publish(_ body: String, replyControl: String? = nil, mediaId: String? = nil,
+                 replyToId: String? = nil, quoteOfId: String? = nil) async throws {
+        var payload = ["body": body]
+        payload["replyControl"] = replyControl
+        payload["mediaId"] = mediaId
+        payload["replyToId"] = replyToId
+        payload["quoteOfId"] = quoteOfId
+        let _: Reply = try await write("/api/posts", payload)
+    }
+    func follow(_ handle: String, follow: Bool = true) async throws -> String? {
+        try validateHandle(handle)
+        let result: FollowResponse = try await write("/api/users/\(handle)/relate", ["action": follow ? "follow" : "unfollow"])
+        return result.status
+    }
+    func react(_ id: String, action: String, reaction: String? = nil) async throws -> Post {
+        try validateID(id)
+        struct Input: Encodable {
+            let action: String
+            let reaction: String?
+            enum CodingKeys: String, CodingKey { case action, reaction }
+            func encode(to encoder: Encoder) throws {
+                var values = encoder.container(keyedBy: CodingKeys.self)
+                try values.encode(action, forKey: .action)
+                if let reaction { try values.encode(reaction, forKey: .reaction) }
+                else { try values.encodeNil(forKey: .reaction) }
+            }
+        }
+        let result: PostResponse = try await write("/api/posts/\(id)/react", Input(action: action, reaction: reaction))
+        return result.post
+    }
+    func thread(_ id: String) async throws -> ThreadResponse {
+        try validateID(id)
+        return try await read("/api/posts/\(id)")
+    }
+    func viewed(_ id: String) async throws -> Int {
+        try validateID(id)
+        let result: ViewCount = try await write("/api/posts/\(id)/view", [String: String]())
+        return result.viewCount
+    }
+    func search(_ q: String) async throws -> SearchResponse {
+        try await read("/api/search", query: [.init(name: "q", value: q)])
+    }
+    func saved() async throws -> [Post] {
+        let result: Feed = try await read("/api/bookmarks")
+        return result.posts
+    }
+    func alerts() async throws -> AlertInbox { try await read("/api/notifications") }
+    func alertCount() async throws -> Int {
+        let count: AlertCount = try await read("/api/notifications", query: [.init(name: "unread", value: "1")])
+        return count.unread
+    }
+    func markAlerts(_ through: String) async throws {
+        let _: Reply = try await write("/api/notifications", ["through": through])
+    }
+    func dmCount() async throws -> Int {
+        let count: DMCount = try await read("/api/dm-unread")
+        return count.unreadConversations
+    }
+    func messages() async throws -> [DMEntry] {
+        let inbox: DMInbox = try await read("/api/messages")
+        return inbox.conversations
+    }
+    func conversation(_ handle: String) async throws -> DMThread {
+        try validateHandle(handle)
+        return try await read("/api/messages/\(handle)")
+    }
+    func sendMessage(_ handle: String, body: String) async throws {
+        try validateHandle(handle)
+        let _: Reply = try await write("/api/messages/\(handle)", ["body": body])
+    }
+    func markConversation(_ handle: String, through: String) async throws {
+        try validateHandle(handle); try validateID(through)
+        let _: Reply = try await write("/api/messages/\(handle)", ["through": through], method: "PATCH")
+    }
+    func setDMPolicy(_ value: String) async throws {
+        let _: Reply = try await write("/api/me", ["dmPolicy": value], method: "PATCH")
+    }
+    func imageData(path: String) async throws -> Data {
+        guard path.hasPrefix("/api/avatars/") || path.hasPrefix("/api/media/"),
+              let url = URL(string: path, relativeTo: base)?.absoluteURL,
+              url.scheme == base.scheme, url.host == base.host, url.port == base.port else {
+            throw URLError(.badURL)
+        }
+        var request = URLRequest(url: url)
+        request.setValue("image/*", forHTTPHeaderField: "Accept")
+        let (data, response) = try await session.data(for: request)
+        guard let response = response as? HTTPURLResponse, response.statusCode == 200,
+              response.mimeType?.hasPrefix("image/") == true, data.count <= 8 * 1024 * 1024 else {
+            throw URLError(.cannotDecodeContentData)
+        }
+        return data
+    }
+    func uploadPhoto(_ data: Data) async throws -> String {
+        guard !data.isEmpty, data.count <= 4 * 1024 * 1024 else {
+            throw APIError(status: 413, message: "Photos must be 4 MB or smaller.")
+        }
+        if csrf == nil { _ = try await viewer() }
+        guard let csrf else { throw APIError(status: 401, message: "Sign in to continue.") }
+        let boundary = "Giver-" + UUID().uuidString
+        var body = Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"file\"; filename=\"photo.jpg\"\r\nContent-Type: image/jpeg\r\n\r\n".utf8)
+        body.append(data); body.append(Data("\r\n--\(boundary)--\r\n".utf8))
+        var request = URLRequest(url: base.appendingPathComponent("api/media"))
+        request.httpMethod = "POST"; request.httpBody = body
+        request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        request.setValue(base.absoluteString, forHTTPHeaderField: "Origin")
+        request.setValue(csrf, forHTTPHeaderField: "X-CSRF-Token")
+        let (responseData, response) = try await session.data(for: request)
+        guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
+        guard (200..<300).contains(http.statusCode) else {
+            throw APIError(status: http.statusCode, message: (try? JSONDecoder().decode(ServerError.self, from: responseData))?.error ?? "Could not upload photo.")
+        }
+        return try JSONDecoder().decode(MediaResponse.self, from: responseData).id
+    }
+    private func validateID(_ id: String) throws {
+        guard UUID(uuidString: id) != nil else { throw APIError(status: 400, message: "Invalid reference.") }
     }
     func reports() async throws -> [SafetyReport] {
         let result: Reports = try await read("/api/reports")
