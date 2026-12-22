@@ -1,6 +1,7 @@
 import SwiftUI
 import PhotosUI
 import UIKit
+import ImageIO
 import AVKit
 import UniformTypeIdentifiers
 import CoreTransferable
@@ -359,6 +360,8 @@ struct GiverHome: View {
         }
         .task(id: phase) {
             guard phase == .active else { return }
+            // Give the visible screen's initial request the head start.
+            do { try await Task.sleep(for: .seconds(1)) } catch { return }
             while !Task.isCancelled {
                 await refreshBadges()
                 do { try await Task.sleep(for: .seconds(15)) } catch { return }
@@ -366,9 +369,31 @@ struct GiverHome: View {
         }
     }
     private func refreshBadges() async {
-        if let count = try? await model.api.alertCount(), !Task.isCancelled { alerts = count }
-        if let count = try? await model.api.dmCount(), !Task.isCancelled { messages = count }
+        async let nextAlerts = try? model.api.alertCount()
+        async let nextMessages = try? model.api.dmCount()
+        let (alertValue, messageValue) = await (nextAlerts, nextMessages)
+        guard !Task.isCancelled else { return }
+        if let alertValue { alerts = alertValue }
+        if let messageValue { messages = messageValue }
     }
+}
+
+// Decode off the UI thread, sizing the image to its rendered purpose.
+private func downsampleImage(_ data: Data, maxPixels: Int) async -> UIImage? {
+    let image = await Task.detached(priority: .utility) { () -> CGImage? in
+        guard let source = CGImageSourceCreateWithData(data as CFData, [
+            kCGImageSourceShouldCache: false
+        ] as CFDictionary) else { return nil }
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxPixels,
+            kCGImageSourceShouldCacheImmediately: true,
+        ]
+        return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
+    }.value
+    guard !Task.isCancelled, let image else { return nil }
+    return UIImage(cgImage: image)
 }
 
 struct MemberAvatar: View {
@@ -377,6 +402,7 @@ struct MemberAvatar: View {
     let path: String?
     let color: String?
     let size: CGFloat
+    @Environment(\.displayScale) private var displayScale
     @State private var photo: UIImage?
     private var background: Color {
         guard let color, let code = UInt32(color.trimmingCharacters(in: CharacterSet(charactersIn: "#")), radix: 16) else { return GiverColors.soft }
@@ -391,8 +417,10 @@ struct MemberAvatar: View {
             .accessibilityHidden(true)
             .task(id: path) {
                 photo = nil
-                guard let path, let data = try? await api.imageData(path: path), !Task.isCancelled else { return }
-                photo = UIImage(data: data)
+                guard let path, let data = try? await api.imageData(path: path), !Task.isCancelled,
+                      let decoded = await downsampleImage(data, maxPixels: max(1, Int(size * displayScale))),
+                      !Task.isCancelled else { return }
+                photo = decoded
             }
     }
 }
@@ -430,7 +458,8 @@ struct PhotoAttachment: View {
             photo = nil; failed = false
             guard UUID(uuidString: id) != nil,
                   let data = try? await api.imageData(path: "/api/media/" + id + (reportID.map { "?report=" + $0 } ?? "")), !Task.isCancelled,
-                  let decoded = UIImage(data: data) else { if !Task.isCancelled { failed = true }; return }
+                  let decoded = await downsampleImage(data, maxPixels: 2400),
+                  !Task.isCancelled else { if !Task.isCancelled { failed = true }; return }
             photo = decoded
         }
     }
@@ -625,7 +654,7 @@ struct PostTile: View {
                         }.buttonStyle(.plain).disabled(busy || follow != nil)
                     }
                     Spacer(minLength: 0)
-                    NavigationLink { AnyView(ThreadScreen(model: model, member: member, id: post.id)) } label: {
+                    NavigationLink { AnyView(ThreadScreen(model: model, member: member, id: post.id, initialPost: post)) } label: {
                         Text("Open").font(.caption).foregroundStyle(GiverColors.muted)
                     }.buttonStyle(.plain)
                 }
@@ -643,7 +672,7 @@ struct PostTile: View {
                         if post.mediaKind == "video" { VideoAttachment(api: model.api, id: id) }
                         else { PhotoAttachment(api: model.api, id: id) }
                     }
-                    if post.giphyId != nil { Label("GIF attachment (web playback for now)", systemImage: "photo.on.rectangle").font(.caption).foregroundStyle(GiverColors.muted) }
+                    if let giphyId = post.giphyId { NativeGiphyAttachment(api: model.api, id: giphyId) }
                     if let quoted = post.quote {
                         VStack(alignment: .leading, spacing: 5) {
                             if quoted.unavailable == true { Text("Quoted post unavailable.").foregroundStyle(GiverColors.muted) }
@@ -674,7 +703,7 @@ struct PostTile: View {
                             Label(String(post.boostCount ?? 0), systemImage: "arrow.2.squarepath")
                                 .foregroundStyle(post.boosted == true ? GiverColors.accent : GiverColors.muted)
                         }
-                        NavigationLink { AnyView(ThreadScreen(model: model, member: member, id: post.id)) } label: {
+                        NavigationLink { AnyView(ThreadScreen(model: model, member: member, id: post.id, initialPost: post)) } label: {
                             Label(String(post.replyCount), systemImage: "bubble")
                         }
                         Button { update("bookmark") } label: { Image(systemName: post.bookmarked == true ? "bookmark.fill" : "bookmark") }
@@ -714,7 +743,7 @@ struct PostTile: View {
         .task(id: post.id) {
             guard member.id != post.author.id, post.hidden != true, post.removed != true else { return }
             do { try await Task.sleep(for: .milliseconds(800)) } catch { return }
-            if let count = try? await model.api.viewed(post.id), !Task.isCancelled { views = count }
+            if let count = try? await model.api.viewedOnce(post.id), !Task.isCancelled { views = count }
         }
     }
     private func update(_ action: String, _ reaction: String? = nil) {
@@ -755,6 +784,9 @@ struct ComposeScreen: View {
     @State private var photoData: Data?
     @State private var videoData: Data?
     @State private var preparingMedia = false
+    @State private var selectedGIF: GiphyItem?
+    @State private var gifPicker = false
+    private let gifPreviewClient = NativeGiphyClient.shared
     @State private var uploaded: String?
     @State private var replyControl = "everyone"
 
@@ -770,12 +802,18 @@ struct ComposeScreen: View {
                         Image(uiImage: photo).resizable().scaledToFit().frame(maxHeight: 220)
                     }
                     if let videoData { Label("Video selected (\(videoData.count / 1024 / 1024) MB)", systemImage: "video") }
-                    if photoData != nil || videoData != nil {
+                    if let selectedGIF {
+                        NativeGiphyStill(url: selectedGIF.still ?? selectedGIF.thumbnail, client: gifPreviewClient, label: selectedGIF.accessibleDescription).frame(maxHeight: 200)
+                        NativeGiphyAttribution(gif: selectedGIF)
+                        NativeGiphyCredit()
+                    }
+                    if photoData != nil || videoData != nil || selectedGIF != nil {
                         Button("Remove attachment") {
-                            photoItem = nil; photo = nil; photoData = nil; videoData = nil; uploaded = nil; preparingMedia = false
+                            photoItem = nil; photo = nil; photoData = nil; videoData = nil; uploaded = nil; preparingMedia = false; selectedGIF = nil
                         }
                     }
                     PhotosPicker(selection: $photoItem, matching: .any(of: [.images, .videos])) { Label("Add a photo or video", systemImage: "photo.on.rectangle") }
+                    Button { gifPicker = true } label: { Label("Add GIF", systemImage: "photo.stack") }.disabled(preparingMedia)
                     if preparingMedia { ProgressView("Preparing attachment…") }
                     Text("Photos up to 4 MB; videos up to 30 seconds, 20 MB and 1080p. Metadata is stripped on upload.").font(.caption).foregroundStyle(GiverColors.muted)
                     Picker("Replies", selection: $replyControl) {
@@ -787,15 +825,21 @@ struct ComposeScreen: View {
                         .font(.caption).foregroundStyle(GiverColors.muted)
                     if let errorText { Text(errorText).foregroundStyle(.red) }
                     Button { submit() } label: { GiverPill(title: waiting ? "Posting…" : "Full Send", selected: true).frame(maxWidth: .infinity, alignment: .trailing) }
-                        .disabled(waiting || preparingMedia || (bodyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && photoData == nil && videoData == nil && quoteOfId == nil) || bodyText.count > 2000)
+                        .disabled(waiting || preparingMedia || (bodyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && photoData == nil && videoData == nil && selectedGIF == nil && quoteOfId == nil) || bodyText.count > 2000)
                 }.padding(18).disabled(waiting)
             }.background(GiverColors.bg).navigationTitle(replyToId != nil ? "Reply" : "New post").navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.disabled(waiting) } }
             .interactiveDismissDisabled(waiting)
             .task { replyControl = model.member?.replyPolicy ?? "everyone" }
+            .sheet(isPresented: $gifPicker) {
+                NativeGIFPicker(api: model.api) { gif in
+                    photoItem = nil; photo = nil; photoData = nil; videoData = nil; uploaded = nil; preparingMedia = false
+                    selectedGIF = gif
+                }
+            }
             .task(id: photoItem) {
                 guard let photoItem else { return }
-                errorText = nil; uploaded = nil; photo = nil; photoData = nil; videoData = nil
+                errorText = nil; uploaded = nil; photo = nil; photoData = nil; videoData = nil; selectedGIF = nil
                 preparingMedia = true
                 defer { if !Task.isCancelled { preparingMedia = false } }
                 if photoItem.supportedContentTypes.contains(where: { $0.conforms(to: .movie) }) {
@@ -828,7 +872,7 @@ struct ComposeScreen: View {
             do {
                 if let photoData, uploaded == nil { uploaded = try await model.api.uploadPhoto(photoData) }
                 if let videoData, uploaded == nil { uploaded = try await model.api.uploadVideo(videoData) }
-                try await model.api.publish(bodyText, replyControl: replyControl, mediaId: uploaded, replyToId: replyToId, quoteOfId: quoteOfId)
+                try await model.api.publish(bodyText, replyControl: replyControl, mediaId: uploaded, replyToId: replyToId, quoteOfId: quoteOfId, giphyId: selectedGIF?.id)
                 didPublish(); dismiss()
             } catch {
                 if (error as? APIError)?.status == 401 { dismiss(); model.present(error) }
@@ -872,6 +916,9 @@ struct ThreadScreen: View {
     @ObservedObject var model: AppModel
     let member: Member
     let id: String
+    // A read-only preview of the card the viewer just tapped. Fetch the current
+    // thread and its permissions before showing actions and replies.
+    var initialPost: Post? = nil
     @State private var data: ThreadResponse?
     @State private var reply = false
     @State private var failed = false
@@ -897,7 +944,15 @@ struct ThreadScreen: View {
                         PostTile(model: model, member: member, post: post, didBlock: { _ in Task { await load() } })
                     }
                 } else if failed { Text("This conversation is unavailable.").padding() }
-                else { ProgressView("Opening conversation…").padding() }
+                else {
+                    if let post = initialPost, post.hidden != true, post.removed != true {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text(post.author.displayName + " @" + post.author.handle).font(.headline)
+                            Text(post.body).frame(maxWidth: .infinity, alignment: .leading)
+                        }.padding(16).background(GiverColors.panel)
+                    }
+                    ProgressView("Opening conversation…").padding()
+                }
             }
         }.background(GiverColors.bg).navigationTitle("Conversation").navigationBarTitleDisplayMode(.inline)
             .task { await load() }.refreshable { await load() }
@@ -1611,11 +1666,12 @@ struct AdminScreen: View {
             guard !Task.isCancelled else { return }
             model.member = viewer
             guard viewer?.isAdmin == true else { clear(); return }
-            let nextOverview = try await model.api.adminOverview()
-            let nextMembers = try await model.api.adminMembers(query:request.query,status:request.status,page:request.page)
-            let nextModerators = try await model.api.adminModerators()
+            async let nextOverview = model.api.adminOverview()
+            async let nextMembers = model.api.adminMembers(query:request.query,status:request.status,page:request.page)
+            async let nextModerators = model.api.adminModerators()
+            let (overviewValue, membersValue, moderatorsValue) = try await (nextOverview, nextMembers, nextModerators)
             guard !Task.isCancelled && request == filter else { return }
-            overview = nextOverview; members = nextMembers; moderators = nextModerators
+            overview = overviewValue; members = membersValue; moderators = moderatorsValue
         } catch { if !Task.isCancelled && request == filter { handleError(error) } }
     }
     private func perform(_ action: AdminAction) async {

@@ -142,3 +142,115 @@ extension ContractTests {
         XCTAssertTrue(result.message.contains("Sign in"))
     }
 }
+
+
+extension ContractTests {
+    func testNativeGIFRatingsAndExactMediaOrigin() throws {
+        let raw = #"{"id":"Abc1234","title":"Test","rating":"pg-13","images":{"fixed_width_still":{"url":"https://media1.giphy.com/media/test/100_s.gif?cid=abc"},"fixed_width":{"mp4":"https://media1.giphy.com/media/test/100.mp4?cid=abc"}}}"#
+        let gif = try JSONDecoder().decode(GiphyItem.self, from: Data(raw.utf8))
+        XCTAssertTrue(gif.allowed)
+        XCTAssertEqual(gif.still?.absoluteString, "https://media1.giphy.com/media/test/100_s.gif?cid=abc")
+        XCTAssertNotNil(gif.clip)
+        for value in ["http://media1.giphy.com/a.gif", "https://media1.giphy.com.evil.invalid/a", "https://evil@media1.giphy.com/a", "https://media1.giphy.com:444/a", "file:///tmp/a"] {
+            XCTAssertNil(GiphyItem.mediaURL(value))
+        }
+        let unsafe = raw.replacingOccurrences(of: "pg-13", with: "r")
+        XCTAssertFalse(try JSONDecoder().decode(GiphyItem.self, from: Data(unsafe.utf8)).allowed)
+        XCTAssertFalse(GiphyItem.validID("../bad"))
+    }
+    func testNativeGIFSearchPreservesInputAndSeparateConfig() throws {
+        let request = try XCTUnwrap(NativeGiphyClient.requestURL(path: "/v1/gifs/search", key: "synthetic-key", query: [.init(name:"rating", value:"pg-13"), .init(name:"q", value:"hi & eh?")]))
+        let parts = try XCTUnwrap(URLComponents(url: request, resolvingAgainstBaseURL: false))
+        XCTAssertEqual(parts.host, "api.giphy.com")
+        XCTAssertEqual(parts.queryItems?.first(where: { $0.name == "q" })?.value, "hi & eh?")
+        XCTAssertEqual(parts.queryItems?.first(where: { $0.name == "rating" })?.value, "pg-13")
+        let legacy = try JSONDecoder().decode(GiphyNativeConfig.self, from: Data(#"{"key":"web-key"}"#.utf8))
+        XCTAssertNil(legacy.pickerKey)
+        XCTAssertNil(legacy.feedKey)
+    }
+}
+
+
+// A synthetic transport proves repeated app navigation does not make duplicate
+// view writes or cache images after a request. No live account is touched.
+private final class PerformanceProtocol: URLProtocol {
+    private static let lock = NSLock()
+    private static var counts: [String: Int] = [:]
+    static func reset() { lock.lock(); defer { lock.unlock() }; counts = [:] }
+    static func count(_ path: String) -> Int { lock.lock(); defer { lock.unlock() }; return counts[path, default: 0] }
+    override class func canInit(with request: URLRequest) -> Bool { request.url?.host == "perf.example.invalid" }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        guard let url = request.url else { return }
+        let path = url.path
+        Self.lock.lock(); Self.counts[path, default: 0] += 1; Self.lock.unlock()
+        let content: String
+        let mime: String
+        if path == "/api/me" {
+            content = #"{"user":{"id":"synthetic","handle":"tester","displayName":"Tester"},"csrf":"test-csrf"}"#; mime = "application/json"
+        } else if path.hasSuffix("/view") {
+            content = #"{"viewCount":3}"#; mime = "application/json"
+        } else if path.hasPrefix("/api/avatars/") {
+            content = "synthetic image bytes"; mime = "image/png"
+        } else { content = #"{"ok":true}"#; mime = "application/json" }
+        let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type":mime])!
+        // Delay the test transport so two view loads overlap deterministically.
+        DispatchQueue.global().asyncAfter(deadline: .now() + 0.12) { [self] in
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: Data(content.utf8))
+            client?.urlProtocolDidFinishLoading(self)
+        }
+    }
+    override func stopLoading() {}
+}
+
+extension ContractTests {
+    @MainActor func testOneViewWritePerPostPerSession() async throws {
+        PerformanceProtocol.reset()
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [PerformanceProtocol.self]
+        let api = GiverAPI(base: URL(string:"https://perf.example.invalid")!, configuration: configuration)
+        _ = try await api.viewer()
+        let id = "11111111-1111-4111-8111-111111111111"
+        let first = try await api.viewedOnce(id)
+        let repeated = try await api.viewedOnce(id)
+        XCTAssertEqual(first, 3)
+        XCTAssertNil(repeated)
+        XCTAssertEqual(PerformanceProtocol.count("/api/posts/"+id+"/view"), 1)
+        try await api.signOut()
+        _ = try await api.viewer()
+        let nextSession = try await api.viewedOnce(id)
+        XCTAssertEqual(nextSession, 3)
+        XCTAssertEqual(PerformanceProtocol.count("/api/posts/"+id+"/view"), 2)
+    }
+    @MainActor func testConcurrentImageLoadsShareNetworkRequestButDoNotCache() async throws {
+        PerformanceProtocol.reset()
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [PerformanceProtocol.self]
+        let api = GiverAPI(base: URL(string:"https://perf.example.invalid")!, configuration: configuration)
+        let path = "/api/avatars/tester"
+        async let first = api.imageData(path:path)
+        async let second = api.imageData(path:path)
+        let (a,b) = try await (first,second)
+        XCTAssertEqual(a,b)
+        XCTAssertEqual(PerformanceProtocol.count(path), 1)
+        _ = try await api.imageData(path:path)
+        XCTAssertEqual(PerformanceProtocol.count(path), 2)
+    }
+}
+
+
+extension ContractTests {
+    func testGiphyCreatorAndSourceAttributionOnlyWhenProvided() throws {
+        let raw = #"{"id":"Abc1234","rating":"g","title":"Title","alt_text":"Accessible description","username":"top","user":{"username":"creator","display_name":"Creator name"},"source_post_url":"https://source.example.org/path?x=1","source_tld":"other.example.org"}"#
+        let gif = try JSONDecoder().decode(GiphyItem.self, from: Data(raw.utf8))
+        XCTAssertEqual(gif.creator, "@creator")
+        XCTAssertEqual(gif.sourceHost, "source.example.org")
+        XCTAssertEqual(gif.attribution, "GIPHY: @creator · Source: source.example.org")
+        XCTAssertEqual(gif.accessibleDescription, "Accessible description")
+        let fallback = try JSONDecoder().decode(GiphyItem.self, from: Data(#"{"id":"Abc1234","rating":"g","username":"top","source_tld":"example.org"}"#.utf8))
+        XCTAssertEqual(fallback.attribution, "GIPHY: @top · Source: example.org")
+        let missing = try JSONDecoder().decode(GiphyItem.self, from: Data(#"{"id":"Abc1234","rating":"g","source":"javascript:alert(1)"}"#.utf8))
+        XCTAssertNil(missing.attribution)
+    }
+}
