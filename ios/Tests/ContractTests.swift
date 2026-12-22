@@ -94,3 +94,27 @@ extension ContractTests {
         XCTAssertNil(report.post_id)
     }
 }
+
+extension ContractTests {
+    func testOwnerOnlyAdminContracts() throws {
+        let moderator = Data(#"{"id":"a","handle":"mod","displayName":"Mod","role":"moderator","isAdmin":false}"#.utf8)
+        let regular = Data(#"{"id":"b","handle":"normal","displayName":"Normal","role":"user"}"#.utf8)
+        let owner = Data(#"{"id":"c","handle":"owner","displayName":"Owner","role":"user","isAdmin":true}"#.utf8)
+        XCTAssertNotEqual(try JSONDecoder().decode(Member.self, from: moderator).isAdmin, true)
+        XCTAssertNotEqual(try JSONDecoder().decode(Member.self, from: regular).isAdmin, true)
+        XCTAssertEqual(try JSONDecoder().decode(Member.self, from: owner).isAdmin, true)
+        let raw = #"{"stats":{"totalMembers":42,"signups24h":5,"signups7d":14,"signups30d":20,"totalPosts":80,"openReports":1},"dailySignups":[{"day":"2026-12-22","signups":5}],"reports":[{"id":"report1","category":"spam","status":"open","targetType":"message","reporterHandle":"peer","targetHandle":null,"createdAt":"2026-12-22T00:00:00Z"}]}"#
+        let overview = try JSONDecoder().decode(AdminOverview.self, from: Data(raw.utf8))
+        XCTAssertEqual(overview.stats.totalMembers, 42)
+        XCTAssertEqual(overview.dailySignups.first?.signups, 5)
+        XCTAssertNil(overview.reports.first?.targetHandle)
+        let people = ##"{"members":[{"handle":"owner","displayName":"Owner","avatarColor":"#112233","avatarUrl":null,"joinedAt":"2026-12-22T00:00:00Z","postCount":7,"status":"active","self":true},{"handle":"peer","displayName":"Peer","avatarColor":null,"avatarUrl":null,"joinedAt":"2026-12-22T00:00:00Z","postCount":1,"status":"suspended","self":false}],"total":2,"page":1,"pageSize":20}"##
+        let members = try JSONDecoder().decode(AdminMembers.self, from: Data(people.utf8))
+        XCTAssertTrue(try XCTUnwrap(members.members.first).isSelf)
+        XCTAssertEqual(members.members.last?.status, "suspended")
+        let roles = #"{"moderators":[{"handle":"peer","suspended":false}]}"#
+        XCTAssertEqual(try JSONDecoder().decode(AdminModerators.self, from:Data(roles.utf8)).moderators.first?.handle,"peer")
+        let response = #"{"ok":true,"handle":"peer","status":"suspended"}"#
+        XCTAssertEqual(try JSONDecoder().decode(AdminMutationResponse.self, from:Data(response.utf8)).status,"suspended")
+    }
+}

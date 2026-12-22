@@ -86,6 +86,42 @@ struct SafetyReport: Decodable, Identifiable {
     let target_type: String
     let target_handle, outcome, moderator_note: String?
 }
+struct AdminStats: Decodable {
+    let totalMembers, signups24h, signups7d, signups30d, totalPosts, openReports: Int
+}
+struct AdminSignup: Decodable, Identifiable {
+    let day: String
+    let signups: Int
+    var id: String { day }
+}
+struct AdminMember: Decodable, Identifiable {
+    let handle, displayName, joinedAt, status: String
+    let avatarColor, avatarUrl: String?
+    let postCount: Int
+    let isSelf: Bool
+    var id: String { handle }
+    enum CodingKeys: String, CodingKey { case handle, displayName, joinedAt, status, avatarColor, avatarUrl, postCount; case isSelf = "self" }
+}
+struct AdminReport: Decodable, Identifiable {
+    let id, category, status, targetType, reporterHandle, createdAt: String
+    let targetHandle: String?
+}
+struct AdminOverview: Decodable {
+    let stats: AdminStats
+    let dailySignups: [AdminSignup]
+    let reports: [AdminReport]
+}
+struct AdminMembers: Decodable {
+    let members: [AdminMember]
+    let total, page, pageSize: Int
+}
+struct AdminModerator: Decodable, Identifiable {
+    let handle: String
+    let suspended: Bool
+    var id: String { handle }
+}
+struct AdminModerators: Decodable { let moderators: [AdminModerator] }
+struct AdminMutationResponse: Decodable { let ok: Bool; let handle: String; let status, role: String? }
 struct Reply: Decodable { let ok: Bool? }
 struct ReportInput: Encodable {
     let targetType, category, details: String
@@ -277,6 +313,32 @@ private final class NoRedirects: NSObject, URLSessionTaskDelegate, Sendable {
     func reviewNote(_ id: String, action: String) async throws {
         try validateID(id)
         let _: Reply = try await write("/api/context-notes/review", ["id":id, "action":action])
+    }
+    func adminOverview() async throws -> AdminOverview {
+        try await read("/api/admin/overview")
+    }
+    func adminMembers(query: String, status: String, page: Int) async throws -> AdminMembers {
+        try await read("/api/admin/members", query: [.init(name: "q", value: query), .init(name: "status", value: status), .init(name: "page", value: String(page))])
+    }
+    func adminModerators() async throws -> [AdminModerator] {
+        let result: AdminModerators = try await read("/api/admin/moderator")
+        return result.moderators
+    }
+    func adminSetSuspended(_ handle: String, suspended: Bool) async throws {
+        try validateHandle(handle)
+        struct Input: Encodable { let handle: String; let suspended: Bool }
+        let result: AdminMutationResponse = try await write("/api/admin/suspend", Input(handle:handle, suspended:suspended))
+        guard result.ok, result.handle == handle, result.status == (suspended ? "suspended" : "active") else {
+            throw APIError(status:500,message:"Could not verify the account status change.")
+        }
+    }
+    func adminSetModerator(_ handle: String, grant: Bool) async throws {
+        try validateHandle(handle)
+        let role = grant ? "moderator" : "user"
+        let result: AdminMutationResponse = try await write("/api/admin/moderator", ["handle":handle, "role":role])
+        guard result.ok, result.handle == handle, result.role == role else {
+            throw APIError(status:500,message:"Could not verify the moderator role change.")
+        }
     }
     func videoData(id: String, reportID: String? = nil) async throws -> Data {
         try validateID(id)

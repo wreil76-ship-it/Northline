@@ -135,6 +135,14 @@ enum MainArea: String, CaseIterable, Identifiable {
     case home = "Home", search = "Search", messages = "Messages", alerts = "Alerts",
          saved = "Saved", safety = "Safety", privacy = "Privacy", modTools = "Mod tools"
     var id: String { rawValue }
+    var navigationIcon: String? {
+        switch self {
+        case .search: return "magnifyingglass"
+        case .messages: return "envelope"
+        case .alerts: return "flame"
+        default: return nil
+        }
+    }
 }
 struct GiverHome: View {
     @ObservedObject var model: AppModel
@@ -145,6 +153,7 @@ struct GiverHome: View {
         #if DEBUG
         if ProcessInfo.processInfo.arguments.contains("--giver-preview-alerts") { return .alerts }
         if ProcessInfo.processInfo.arguments.contains("--giver-preview-messages") { return .messages }
+        if ProcessInfo.processInfo.arguments.contains("--giver-preview-admin") { return .privacy }
         #endif
         return .home
     }()
@@ -187,7 +196,16 @@ struct GiverHome: View {
                     case .alerts: AlertsScreen(model: model, member: member, didRead: { Task { await refreshBadges() } })
                     case .saved: SavedScreen(model: model, member: member)
                     case .safety: SafetyScreen(model: model)
-                    case .privacy: AccountScreen(model: model, member: member)
+                    case .privacy:
+                        #if DEBUG
+                        if ProcessInfo.processInfo.arguments.contains("--giver-preview-admin") && member.isAdmin == true {
+                            AdminScreen(model: model)
+                        } else {
+                            AccountScreen(model: model, member: member)
+                        }
+                        #else
+                        AccountScreen(model: model, member: member)
+                        #endif
                     case .modTools: ModerationScreen(model: model)
                     }
                 }.background(GiverColors.bg)
@@ -196,18 +214,26 @@ struct GiverHome: View {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 0) {
                     ForEach(MainArea.allCases.filter { $0 != .modTools || member.canModerate }) { item in
+                        let n = item == .alerts ? alerts : (item == .messages ? messages : 0)
                         Button { section = item } label: {
                             HStack(spacing: 3) {
-                                Text(item.rawValue).font(.caption.weight(.semibold))
-                                let n = item == .alerts ? alerts : (item == .messages ? messages : 0)
+                                if let icon = item.navigationIcon {
+                                    Image(systemName: icon)
+                                        .font(.system(size: 19, weight: .semibold))
+                                        .accessibilityHidden(true)
+                                } else {
+                                    Text(item.rawValue).font(.caption.weight(.semibold))
+                                }
                                 if n > 0 {
                                     Text(n > 99 ? "99+" : String(n)).font(.caption2.bold())
                                         .padding(4).foregroundStyle(.white)
                                         .background(GiverColors.accent, in: Capsule())
                                 }
                             }.foregroundStyle(section == item ? GiverColors.accent : GiverColors.muted)
-                                .padding(.horizontal, 10).frame(minHeight: 48)
+                                .padding(.horizontal, 10).frame(minWidth: 44, minHeight: 48)
                         }.buttonStyle(.plain)
+                            .accessibilityLabel(Text(item.rawValue))
+                            .accessibilityValue(Text(n > 0 ? "\(n) unread" : ""))
                             .accessibilityAddTraits(section == item ? .isSelected : [])
                     }
                 }.padding(.horizontal, 4)
@@ -396,7 +422,7 @@ struct FeedScreen: View {
                 Divider().overlay(GiverColors.line)
                 Button { compose = true } label: {
                     VStack(alignment: .leading, spacing: 12) {
-                        Text("What is happening where you are?")
+                        Text("What’s the word, eh?")
                             .font(.body).foregroundStyle(GiverColors.muted).frame(maxWidth: .infinity, minHeight: 65, alignment: .topLeading)
                             .padding(12).overlay(RoundedRectangle(cornerRadius: 12).stroke(GiverColors.line))
                         HStack {
@@ -1128,6 +1154,7 @@ struct SafetyScreen: View {
 
 struct ModerationScreen: View {
     @ObservedObject var model: AppModel
+    var showAdminLink = true
     @State private var notesMode = false
     var body: some View {
         if model.member?.canModerate == true {
@@ -1135,6 +1162,9 @@ struct ModerationScreen: View {
                 HStack {
                     Button { notesMode = false } label: { GiverPill(title: "Reports", selected: !notesMode) }
                     Button { notesMode = true } label: { GiverPill(title: "Context Notes", selected: notesMode) }
+                    if showAdminLink && model.member?.isAdmin == true {
+                        NavigationLink { AdminScreen(model: model) } label: { GiverPill(title: "Admin", selected: false) }
+                    }
                 }.buttonStyle(.plain).padding(12)
                 Divider()
                 if notesMode { ContextReviewScreen(model: model) }
@@ -1276,6 +1306,230 @@ struct ContextReviewScreen: View {
     }
 }
 
+private struct AdminFilter: Equatable {
+    var query = ""
+    var status = "all"
+    var page = 1
+}
+private struct AdminAction: Identifiable {
+    enum Kind: Equatable { case suspend, unsuspend, grantModerator, revokeModerator }
+    let kind: Kind
+    let handle: String
+    var id: String { title + handle }
+    var title: String {
+        switch kind {
+        case .suspend: return "Suspend"
+        case .unsuspend: return "Unsuspend"
+        case .grantModerator: return "Grant moderator access"
+        case .revokeModerator: return "Revoke moderator access"
+        }
+    }
+    var destructive: Bool { kind == .suspend || kind == .revokeModerator }
+    var detail: String {
+        switch kind {
+        case .suspend: return "This signs @\(handle) out and prevents access until you unsuspend the account."
+        case .unsuspend: return "This restores access for @\(handle)."
+        case .grantModerator: return "This allows @\(handle) to review reports and context notes. Owner access stays separate."
+        case .revokeModerator: return "This removes moderator tools from @\(handle)."
+        }
+    }
+}
+struct AdminScreen: View {
+    @ObservedObject var model: AppModel
+    @State private var overview: AdminOverview?
+    @State private var members: AdminMembers?
+    @State private var moderators: [AdminModerator] = []
+    @State private var query = ""
+    @State private var filter = AdminFilter()
+    @State private var moderatorHandle = ""
+    @State private var pending: AdminAction?
+    @State private var busy = false
+    @State private var loading = true
+    @State private var denied = false
+    @State private var errorText: String?
+    private var exactHandle: String {
+        let value = moderatorHandle.trimmingCharacters(in: .whitespacesAndNewlines)
+        return value.hasPrefix("@") ? String(value.dropFirst()) : value
+    }
+    private var canGrant: Bool {
+        exactHandle != model.member?.handle && exactHandle.range(of: "^[a-z0-9._]{3,20}$", options: .regularExpression) != nil
+    }
+    var body: some View {
+        Group {
+            if model.member?.isAdmin == true && !denied {
+                Form {
+                    Section {
+                        Text("Your dashboard shows public profile details and totals only. Email addresses, device information and private activity stay hidden.")
+                            .font(.footnote).foregroundStyle(.secondary)
+                        if loading { ProgressView("Updating Admin…") }
+                        if let errorText { Text(errorText).foregroundStyle(.red); Button("Try again") { Task { await load() } }.disabled(busy) }
+                    }
+                    if let overview { stats(overview.stats); signups(overview.dailySignups) }
+                    moderatorSection
+                    memberSection
+                    if let overview { reportSection(overview.reports) }
+                }.refreshable { await load() }
+            } else {
+                ContentUnavailableView("Owner access required", systemImage:"lock.shield")
+            }
+        }
+        .navigationTitle("Admin").navigationBarTitleDisplayMode(.inline)
+        .task(id: filter) { await load() }
+        .confirmationDialog("Confirm account change", isPresented: Binding(get:{ pending != nil }, set:{ if !$0 { pending = nil } }), titleVisibility: .visible, presenting: pending) { action in
+            Button(action.title + " @" + action.handle, role: action.destructive ? .destructive : nil) {
+                busy = true
+                Task { await perform(action) }
+            }
+            Button("Cancel", role: .cancel) { }
+        } message: { action in Text(action.detail) }
+    }
+    private func stats(_ stats: AdminStats) -> some View {
+        Section("Giv’er at a glance") {
+            LabeledContent("Members", value: String(stats.totalMembers))
+            LabeledContent("New in 24 hours", value: String(stats.signups24h))
+            LabeledContent("New in 7 days", value: String(stats.signups7d))
+            LabeledContent("New in 30 days", value: String(stats.signups30d))
+            LabeledContent("Posts", value: String(stats.totalPosts))
+            LabeledContent("Open reports", value: String(stats.openReports))
+        }
+    }
+    private func signups(_ items: [AdminSignup]) -> some View {
+        Section("Daily signups · last 14 days") {
+            let peak = max(1, items.map(\.signups).max() ?? 1)
+            HStack(alignment: .bottom, spacing: 3) {
+                ForEach(items) { item in
+                    VStack(spacing: 4) {
+                        Text(String(item.signups)).font(.caption2).minimumScaleFactor(0.5).lineLimit(1)
+                        RoundedRectangle(cornerRadius: 3).fill(GiverColors.accent).frame(height: max(3, CGFloat(item.signups) / CGFloat(peak) * 70))
+                        Text(String(item.day.suffix(2))).font(.system(size: 8))
+                    }.frame(maxWidth: .infinity)
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel("\(item.day), \(item.signups) signups")
+                }
+            }.padding(.vertical, 6)
+        }
+    }
+    private var moderatorSection: some View {
+        Section("Moderator access") {
+            TextField("Exact @handle", text: $moderatorHandle).textInputAutocapitalization(.never).autocorrectionDisabled()
+            Button("Grant moderator access") { pending = AdminAction(kind: .grantModerator, handle: exactHandle) }.disabled(!canGrant || busy || loading)
+            if !loading && moderators.isEmpty { Text("No moderators.").foregroundStyle(.secondary) }
+            ForEach(moderators) { moderator in
+                HStack {
+                    VStack(alignment: .leading) {
+                        Text("@" + moderator.handle)
+                        if moderator.suspended { Text("Suspended").font(.caption).foregroundStyle(.secondary) }
+                    }
+                    Spacer()
+                    if moderator.handle != model.member?.handle {
+                        Button("Revoke", role:.destructive) { pending = AdminAction(kind:.revokeModerator,handle:moderator.handle) }.buttonStyle(.borderless).disabled(busy || loading)
+                    }
+                }
+            }
+        }
+    }
+    private var memberSection: some View {
+        Section("Recent members") {
+            TextField("Search handle or display name", text:$query).autocorrectionDisabled().onSubmit(search)
+            Button("Search", action:search).disabled(busy || loading)
+            Picker("Accounts", selection: Binding(get:{filter.status},set:{value in filter = AdminFilter(query:filter.query,status:value,page:1)})) {
+                Text("All").tag("all"); Text("Active").tag("active"); Text("Suspended").tag("suspended")
+            }.pickerStyle(.segmented).disabled(busy || loading)
+            if let members {
+                if members.members.isEmpty { Text("No members match.").foregroundStyle(.secondary) }
+                ForEach(members.members) { member in
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack(spacing: 8) {
+                            MemberAvatar(api:model.api,name:member.displayName,path:member.avatarUrl,color:member.avatarColor,size:36)
+                            VStack(alignment:.leading) {
+                                Text(member.displayName).bold(); Text("@"+member.handle).font(.caption).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Text(member.status.capitalized).font(.caption).foregroundStyle(.secondary)
+                        }
+                        Text("Joined \(formattedDate(member.joinedAt)) · \(member.postCount) posts").font(.caption).foregroundStyle(.secondary)
+                        if member.isSelf { Text("You").font(.caption).foregroundStyle(.secondary) }
+                        else {
+                            let suspended = member.status == "suspended"
+                            Button(suspended ? "Unsuspend" : "Suspend", role: suspended ? nil : .destructive) {
+                                pending = AdminAction(kind: suspended ? .unsuspend : .suspend, handle:member.handle)
+                            }.buttonStyle(.borderless).disabled(busy || loading)
+                        }
+                    }
+                }
+                if members.pageSize > 0 && members.total > members.pageSize {
+                    let count = max(1, Int(ceil(Double(members.total)/Double(members.pageSize))))
+                    HStack {
+                        Button("Previous") { filter.page -= 1 }.disabled(busy || loading || filter.page <= 1)
+                        Spacer(); Text("Page \(filter.page) of \(count)").font(.caption); Spacer()
+                        Button("Next") { filter.page += 1 }.disabled(busy || loading || filter.page >= count)
+                    }.buttonStyle(.borderless)
+                }
+            }
+        }
+    }
+    private func reportSection(_ reports: [AdminReport]) -> some View {
+        Section("Moderation queue") {
+            NavigationLink { ModerationScreen(model:model, showAdminLink:false) } label: { Label("Review reports and context notes", systemImage:"checkmark.shield") }
+            if reports.isEmpty { Text("No open reports.").foregroundStyle(.secondary) }
+            ForEach(reports) { report in
+                VStack(alignment:.leading,spacing:4) {
+                    Text(report.category.capitalized).bold()
+                    Text("\(report.targetType.capitalized) report · \(report.status.capitalized)").font(.caption)
+                    Text("From @\(report.reporterHandle)" + (report.targetHandle.map { " · for @"+$0 } ?? "")).font(.caption).foregroundStyle(.secondary)
+                    Text(formattedDate(report.createdAt)).font(.caption).foregroundStyle(.secondary)
+                    if let target = report.targetHandle, target != model.member?.handle {
+                        Button("Suspend @"+target, role:.destructive) { pending = AdminAction(kind:.suspend,handle:target) }.buttonStyle(.borderless).disabled(busy || loading)
+                    }
+                }
+            }
+        }
+    }
+    private func formattedDate(_ raw: String) -> String { parsePostDate(raw)?.formatted(date: .abbreviated, time: .omitted) ?? raw }
+    private func search() {
+        let requested = AdminFilter(query:String(query.trimmingCharacters(in:.whitespacesAndNewlines).prefix(50)),status:filter.status,page:1)
+        if requested == filter { Task { await load() } } else { filter = requested }
+    }
+    private func load() async {
+        guard model.member?.isAdmin == true else { return }
+        let request = filter
+        loading = true; errorText = nil
+        defer { if request == filter { loading = false } }
+        do {
+            let viewer = try await model.api.viewer()
+            guard !Task.isCancelled else { return }
+            model.member = viewer
+            guard viewer?.isAdmin == true else { clear(); return }
+            let nextOverview = try await model.api.adminOverview()
+            let nextMembers = try await model.api.adminMembers(query:request.query,status:request.status,page:request.page)
+            let nextModerators = try await model.api.adminModerators()
+            guard !Task.isCancelled && request == filter else { return }
+            overview = nextOverview; members = nextMembers; moderators = nextModerators
+        } catch { if !Task.isCancelled && request == filter { handleError(error) } }
+    }
+    private func perform(_ action: AdminAction) async {
+        defer { busy = false }
+        guard model.member?.isAdmin == true && !denied, action.handle != model.member?.handle else { return }
+        do {
+            let viewer = try await model.api.viewer()
+            model.member = viewer
+            guard viewer?.isAdmin == true, action.handle != viewer?.handle else { clear(); return }
+            switch action.kind {
+            case .suspend: try await model.api.adminSetSuspended(action.handle,suspended:true)
+            case .unsuspend: try await model.api.adminSetSuspended(action.handle,suspended:false)
+            case .grantModerator: try await model.api.adminSetModerator(action.handle,grant:true); moderatorHandle = ""
+            case .revokeModerator: try await model.api.adminSetModerator(action.handle,grant:false)
+            }
+            await load()
+        } catch { handleError(error) }
+    }
+    private func clear() { overview = nil; members = nil; moderators = []; denied = true }
+    private func handleError(_ error: Error) {
+        if let apiError = error as? APIError, [401,403].contains(apiError.status) { clear(); model.present(error) }
+        else { errorText = error.localizedDescription }
+    }
+}
+
 struct AccountScreen: View {
     @ObservedObject var model: AppModel
     let member: Member
@@ -1293,6 +1547,11 @@ struct AccountScreen: View {
                         Text(member.displayName).font(.headline)
                         Text("@\(member.handle)").foregroundStyle(.secondary)
                     }
+                }
+            }
+            if model.member?.isAdmin == true {
+                Section("Owner tools") {
+                    NavigationLink { AdminScreen(model: model) } label: { Label("Admin", systemImage: "shield.lefthalf.filled") }
                 }
             }
             Section {
@@ -1456,7 +1715,8 @@ final class GiverPreviewProtocol: URLProtocol, @unchecked Sendable {
     override func startLoading() {
         guard let url = request.url, let client else { return }
         let now = ISO8601DateFormatter().string(from: Date().addingTimeInterval(-120))
-        let owner: [String: Any] = ["id": "demo-owner", "handle": "demo", "displayName": "Demo Member", "avatarColor": "#ad4756", "dmPolicy": "following"]
+        let adminPreview = ProcessInfo.processInfo.arguments.contains("--giver-preview-admin")
+        let owner: [String: Any] = ["id": "demo-owner", "handle": "demo", "displayName": "Demo Member", "avatarColor": "#ad4756", "dmPolicy": "following", "isAdmin":adminPreview]
         let maya: [String: Any] = ["id":"demo-maya","handle":"mayar","displayName":"Maya R.","avatarColor":"#417d68","province":"Ontario"]
         let marc: [String: Any] = ["id":"demo-marc","handle":"marcqc","displayName":"Marc T.","avatarColor":"#426e9f","province":"Québec", "followStatus": "accepted"]
         let first: [String: Any] = [
@@ -1475,6 +1735,16 @@ final class GiverPreviewProtocol: URLProtocol, @unchecked Sendable {
         let data: [String: Any]
         switch url.path {
         case "/api/me": data = ["user":owner, "csrf":"fixture-only"]
+        case "/api/admin/overview" where adminPreview:
+            let days = (0..<14).reversed().map { i -> [String:Any] in
+                let day = String(ISO8601DateFormatter().string(from: Date().addingTimeInterval(-86400 * Double(i))).prefix(10))
+                return ["day":day,"signups": (i % 5)+1]
+            }
+            data = ["stats":["totalMembers":42,"signups24h":5,"signups7d":14,"signups30d":20,"totalPosts":80,"openReports":1],"dailySignups":days,"reports":[]]
+        case "/api/admin/members" where adminPreview:
+            data = ["members":[["handle":"demo","displayName":"Demo Member","joinedAt":now,"postCount":3,"status":"active","self":true],["handle":"mayar","displayName":"Maya R.","joinedAt":now,"postCount":8,"status":"active","self":false]],"total":2,"page":1,"pageSize":20]
+        case "/api/admin/moderator" where adminPreview && request.httpMethod == "GET":
+            data = ["moderators":[["handle":"mayar","suspended":false]]]
         case "/api/feed": data = ["posts":[first,second]]
         case "/api/dm-unread": data = ["unreadConversations":2]
         case "/api/notifications":
