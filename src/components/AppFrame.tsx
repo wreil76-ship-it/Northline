@@ -5,6 +5,7 @@ import { canReviewContext, mobileModeratorLink } from "@/lib/staff-navigation";
 import { usePathname, useRouter } from "next/navigation";
 import { createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { DM_READ_EVENT } from "@/lib/dm-notifications";
+import { NOTIFICATIONS_READ_EVENT } from "@/lib/notification-types";
 import type { DmPolicy } from "@/lib/dm-types";
 import { api, ensureCsrf } from "@/lib/client";
 import { Avatar } from "./Avatar";
@@ -53,6 +54,8 @@ export function AppFrame({ children }: { children: React.ReactNode }) {
   const accountId = me?.id;
   const [dmUnread, setDmUnread] = useState<{ accountId: string; count: number } | null>(null);
   const unreadCount = dmUnread && dmUnread.accountId === accountId ? dmUnread.count : 0;
+  const [notificationUnread, setNotificationUnread] = useState<{ accountId: string; count: number } | null>(null);
+  const alertCount = notificationUnread && notificationUnread.accountId === accountId ? notificationUnread.count : 0;
   const publicPage = pathname === "/charter";
   const adminPage = pathname === "/admin";
 
@@ -87,12 +90,17 @@ export function AppFrame({ children }: { children: React.ReactNode }) {
       if (document.hidden || current) return;
       const request = new AbortController();
       current = request;
-      void api<{ unreadConversations: number }>("/api/dm-unread", { cache: "no-store", signal: request.signal })
-        .then(({ unreadConversations }) => {
-          if (!request.signal.aborted) setDmUnread({ accountId: id, count: unreadConversations });
-        })
-        .catch(() => undefined)
-        .finally(() => { if (current === request) current = undefined; });
+      const options = { cache: "no-store" as const, signal: request.signal };
+      void Promise.allSettled([
+        api<{ unreadConversations: number }>("/api/dm-unread", options)
+          .then(({ unreadConversations }) => {
+            if (!request.signal.aborted) setDmUnread({ accountId: id, count: unreadConversations });
+          }),
+        api<{ unread: number }>("/api/notifications?unread=1", options)
+          .then(({ unread }) => {
+            if (!request.signal.aborted) setNotificationUnread({ accountId: id, count: unread });
+          }),
+      ]).finally(() => { if (current === request) current = undefined; });
     }
     function onRead() {
       current?.abort();
@@ -103,11 +111,13 @@ export function AppFrame({ children }: { children: React.ReactNode }) {
     const timer = window.setInterval(poll, 12000);
     document.addEventListener("visibilitychange", poll);
     window.addEventListener(DM_READ_EVENT, onRead);
+    window.addEventListener(NOTIFICATIONS_READ_EVENT, onRead);
     return () => {
       current?.abort();
       clearInterval(timer);
       document.removeEventListener("visibilitychange", poll);
       window.removeEventListener(DM_READ_EVENT, onRead);
+      window.removeEventListener(NOTIFICATIONS_READ_EVENT, onRead);
     };
   }, [accountId]);
 
@@ -124,6 +134,7 @@ export function AppFrame({ children }: { children: React.ReactNode }) {
     await api("/api/auth/logout", { method: "POST" });
     setMe(null);
     setDmUnread(null);
+    setNotificationUnread(null);
     router.push("/");
   }
 
@@ -179,6 +190,7 @@ export function AppFrame({ children }: { children: React.ReactNode }) {
     ["/", "Home"],
     ["/search", "Search"],
     ["/messages", "Messages"],
+    ["/notifications", "Notifications"],
     ["/bookmarks", "Bookmarks"],
     ["/safety", "Safety Center"],
     ["/settings", "Privacy"],
@@ -190,6 +202,9 @@ export function AppFrame({ children }: { children: React.ReactNode }) {
   const modLink = mobileModeratorLink(me);
   const dmLabel = unreadCount ? `Messages, ${unreadCount} unread ${unreadCount === 1 ? "conversation" : "conversations"}` : undefined;
   const dmBadge = unreadCount ? <span className="dm-badge" aria-hidden="true">{unreadCount > 99 ? "99+" : unreadCount}</span> : null;
+
+  const alertLabel = alertCount ? `Notifications, ${alertCount > 99 ? "99+" : alertCount} unread` : "Notifications";
+  const alertBadge = alertCount ? <span className="dm-badge" aria-hidden="true">{alertCount > 99 ? "99+" : alertCount}</span> : null;
 
   return (
     <MeContext.Provider value={value}>
@@ -225,8 +240,8 @@ export function AppFrame({ children }: { children: React.ReactNode }) {
           </Link>
           <nav className="nav">
             {links.map(([href, label]) => (
-              <Link key={href} href={href} aria-label={href === "/messages" ? dmLabel : undefined} className={pathname === href || (href === "/messages" && pathname.startsWith("/messages/")) ? "active" : ""}>
-                <span>{label}{href === "/messages" ? dmBadge : null}</span>
+              <Link key={href} href={href} aria-label={href === "/messages" ? dmLabel : href === "/notifications" ? alertLabel : undefined} className={pathname === href || (href === "/messages" && pathname.startsWith("/messages/")) ? "active" : ""}>
+                <span>{label}{href === "/messages" ? dmBadge : href === "/notifications" ? alertBadge : null}</span>
               </Link>
             ))}
             <button className="linkish" onClick={toggleTheme}>
@@ -297,6 +312,7 @@ export function AppFrame({ children }: { children: React.ReactNode }) {
         <Link href="/" className={pathname === "/" ? "active" : ""}>Home</Link>
         <Link href="/search" className={pathname === "/search" ? "active" : ""}>Search</Link>
         <Link href="/messages" aria-label={dmLabel} className={pathname.startsWith("/messages") ? "active" : ""}><span>Messages{dmBadge}</span></Link>
+        <Link href="/notifications" aria-label={alertLabel} className={pathname === "/notifications" ? "active" : ""}><span>Alerts{alertBadge}</span></Link>
         <Link href="/bookmarks" className={pathname === "/bookmarks" ? "active" : ""}>Saved</Link>
         <Link href="/safety" className={pathname === "/safety" ? "active" : ""}>Safety</Link>
         <Link href="/settings" className={pathname === "/settings" ? "active" : ""}>Privacy</Link>

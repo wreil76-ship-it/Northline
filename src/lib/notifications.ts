@@ -1,0 +1,113 @@
+import { avatarUrl } from "./avatar-url";
+import { sql, sqlOne } from "./db";
+import type { Notification, NotificationInbox } from "./notification-types";
+
+function notBlockedOrMuted(id: string) {
+  return `not exists (select 1 from blocks b where (b.blocker_id = $1 and b.blocked_id = ${id})
+           or (b.blocker_id = ${id} and b.blocked_id = $1))
+      and not exists (select 1 from mutes m where m.muter_id = $1 and m.muted_id = ${id})`;
+}
+
+function conversationVisible(author: string, post: string) {
+  return `not ${author}.suspended and not ${post}.hidden and not ${post}.removed
+    and (${author}.visibility = 'public' or ${author}.id = $1
+         or exists (select 1 from follows f where f.follower_id = $1
+              and f.followee_id = ${author}.id and f.status = 'accepted'))
+    and ${notBlockedOrMuted(`${author}.id`)}
+    and not exists (select 1 from muted_keywords k where k.user_id = $1
+                    and position(lower(k.phrase) in lower(${post}.body)) > 0)`;
+}
+
+// Derive alerts from live activity so deleted posts, removed reactions, mutes,
+// and follow approvals are reflected without copying post contents into an inbox.
+const CANDIDATES = `
+  with viewer as (select notifications_seen_at as seen_at, now() as through from users where id = $1),
+  bounds as (
+    select case when $2::boolean then greatest(seen_at, through - interval '30 days')
+                else through - interval '30 days' end as since, through from viewer
+  ),
+  events as (
+    select 'reaction'::text as kind, l.user_id as actor_id, l.post_id, l.created_at, l.reaction
+      from posts own join likes l on l.post_id = own.id cross join bounds
+      where own.author_id = $1 and l.created_at > since and l.created_at <= through
+    union all
+    select 'boost', b.user_id, b.post_id, b.created_at, null
+      from posts own join boosts b on b.post_id = own.id cross join bounds
+      where own.author_id = $1 and b.created_at > since and b.created_at <= through
+    union all
+    select 'reply', reply.author_id, reply.id, reply.created_at, null
+      from posts own join posts reply on reply.reply_to_id = own.id cross join bounds
+      where own.author_id = $1 and reply.created_at > since and reply.created_at <= through
+    union all
+    select 'mention', p.author_id, p.id, p.created_at, null
+      from mentions m join posts p on p.id = m.post_id cross join bounds
+      where m.mentioned_user_id = $1 and p.created_at > since and p.created_at <= through
+        and not exists (select 1 from posts own where own.id = p.reply_to_id and own.author_id = $1)
+  ),
+  visible as (
+    select e.kind, e.actor_id, e.post_id, e.created_at, e.reaction,
+           a.handle, a.display_name, a.avatar_color, a.avatar_id
+    from events e join users a on a.id = e.actor_id
+      join posts p on p.id = e.post_id join users u on u.id = p.author_id
+    where e.actor_id <> $1 and not a.suspended and ${notBlockedOrMuted("a.id")}
+      and ${conversationVisible("u", "p")}
+      and (p.reply_to_id is null or (
+        with recursive ancestors(id, reply_to_id, depth) as (
+          select parent.id, parent.reply_to_id, 1 from posts parent where parent.id = p.reply_to_id
+          union all
+          select parent.id, parent.reply_to_id, x.depth + 1
+            from ancestors x join posts parent on parent.id = x.reply_to_id where x.depth < 64
+        )
+        select bool_or(x.reply_to_id is null) and bool_and(${conversationVisible("au", "ap")})
+          from ancestors x join posts ap on ap.id = x.id join users au on au.id = ap.author_id
+      ))
+  )`;
+
+type Row = {
+  kind: Notification["kind"] | null;
+  actor_id: string;
+  post_id: string;
+  reaction: Notification["reaction"];
+  handle: string;
+  display_name: string;
+  avatar_color: string;
+  avatar_id: string | null;
+  created_at: string;
+  unread: boolean;
+  through: string;
+};
+
+export async function notificationInbox(userId: string): Promise<NotificationInbox> {
+  const rows = await sql<Row>(`${CANDIDATES}
+    select v.*, v.created_at > viewer.seen_at as unread,
+           to_char(viewer.through at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as through
+    from viewer left join lateral (
+      select * from visible order by created_at desc, kind, post_id, actor_id limit 50
+    ) v on true`, [userId, false]);
+  return {
+    through: rows[0]?.through ?? "",
+    items: rows.flatMap((row): Notification[] => row.kind ? [{
+      id: `${row.kind}:${row.post_id}:${row.actor_id}`,
+      kind: row.kind,
+      postId: row.post_id,
+      reaction: row.reaction,
+      handle: row.handle,
+      displayName: row.display_name,
+      avatarColor: row.avatar_color,
+      avatarUrl: avatarUrl(row.handle, row.avatar_id),
+      createdAt: new Date(row.created_at).toISOString(),
+      unread: row.unread,
+    }] : []),
+  };
+}
+
+export async function notificationUnreadCount(userId: string) {
+  const row = await sqlOne<{ n: string }>(`${CANDIDATES}
+    select count(*)::text as n from (select 1 from visible limit 100) capped`, [userId, true]);
+  return Number(row?.n ?? 0);
+}
+
+export async function markNotificationsRead(userId: string, through: string) {
+  await sql(`update users set notifications_seen_at = greatest(notifications_seen_at, least(now(), $2::timestamptz))
+             where id = $1`, [userId, through]);
+}

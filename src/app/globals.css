@@ -754,3 +754,24 @@ html:has(.post-photo-viewer[open]) { overflow: hidden; }
   font-weight: 700;
   line-height: 1.35;
 }
+
+.notifications-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.notifications-list li { border-bottom: 1px solid var(--line); }
+.notifications-list li[data-unread="true"] { background: var(--bg-elev); }
+.notification-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 64px;
+  padding: 10px 14px;
+}
+.notification-row:hover { background: var(--bg-soft); }
+.notification-description { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.notification-description > span { display: block; }
+@media (max-width: 480px) {
+  .mobile-nav .dm-badge { display: table; margin: 2px auto 0; }
+}
