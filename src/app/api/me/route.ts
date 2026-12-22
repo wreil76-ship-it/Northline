@@ -3,6 +3,7 @@ import { getSession, publicUser } from "@/lib/auth";
 import { newToken } from "@/lib/crypto";
 import { sql } from "@/lib/db";
 import { applyCsrfCookie, CSRF_COOKIE, error, json, readCookie, readJson, assertCsrf } from "@/lib/http";
+import { rememberSignupBrowser, signupBrowserToken } from "@/lib/signup-safety";
 import { cleanText } from "@/lib/text";
 import { cleanLocation, isValidLocation } from "@/lib/location";
 
@@ -15,6 +16,9 @@ export async function GET(request: Request) {
     : null;
   const response = json({ user, csrf });
   applyCsrfCookie(response, csrf, request);
+  if (session && !signupBrowserToken(request) && request.headers.get("sec-fetch-site") !== "cross-site") {
+    await rememberSignupBrowser(response, request, session.user.id);
+  }
   return response;
 }
 

@@ -6,6 +6,7 @@ import { clientIp, hitRateLimit } from "@/lib/rate-limit";
 import { generateRecoveryCodes, hashRecoveryCodes, insertRecoveryCodes } from "@/lib/recovery";
 import { cleanText, isValidEmail, isValidHandle, normalizeHandle, passwordProblem } from "@/lib/text";
 import { cleanLocation, isValidLocation } from "@/lib/location";
+import { applySignupBrowserCookie, browserLinkedToSuspension, linkSignupBrowser, signupBrowserToken } from "@/lib/signup-safety";
 import { assertSameOrigin } from "@/lib/http";
 
 const COLORS = ["#8c3a45", "#2f6f62", "#3a4f8c", "#8a5a2b", "#2c6a7a", "#6a3d6e", "#3d4f6f"];
@@ -36,10 +37,13 @@ export async function POST(request: Request) {
   const recoveryHashes = await hashRecoveryCodes(recoveryCodes);
   const passwordHash = await hashPassword(password);
 
+  const existingBrowserToken = signupBrowserToken(request);
+  const browserToken = existingBrowserToken ?? newToken();
   try {
     const user = await withTransaction(async (query) => {
       const taken = await query("select 1 from users where handle = $1 or email = $2", [handle, email]);
       if (taken.length > 0) return "taken" as const;
+      if (await browserLinkedToSuspension(query, existingBrowserToken)) return "restricted" as const;
       const rows = await query<SessionUser>(
         `insert into users (handle, display_name, email, password_hash, province, avatar_color)
          values ($1, $2, $3, $4, $5, $6)
@@ -50,13 +54,17 @@ export async function POST(request: Request) {
       const created = rows[0];
       if (!created) return null;
       await insertRecoveryCodes(created.id, recoveryHashes, query);
+      await linkSignupBrowser(query, created.id, browserToken);
       return created;
     });
     if (user === "taken") return error("That handle or email is already in use.", 409);
+    if (user === "restricted") return error("New accounts can’t be created from this browser right now.", 403);
     if (!user) return error("Could not create the account.", 500);
 
     const token = await createSession(user.id, request.headers.get("user-agent") ?? "");
-    return sessionResponse({ user: publicUser(user), recoveryCodes }, token, newToken(), request);
+    const response = sessionResponse({ user: publicUser(user), recoveryCodes }, token, newToken(), request);
+    applySignupBrowserCookie(response, browserToken, request);
+    return response;
   } catch {
     return error("Could not create the account.", 500);
   }
