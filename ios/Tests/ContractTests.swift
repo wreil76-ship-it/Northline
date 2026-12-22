@@ -142,3 +142,46 @@ extension ContractTests {
         XCTAssertTrue(result.message.contains("Sign in"))
     }
 }
+
+
+extension ContractTests {
+    func testNativeGIFRatingsAndExactMediaOrigin() throws {
+        let raw = #"{"id":"Abc1234","title":"Test","rating":"pg-13","images":{"fixed_width_still":{"url":"https://media1.giphy.com/media/test/100_s.gif?cid=abc"},"fixed_width":{"mp4":"https://media1.giphy.com/media/test/100.mp4?cid=abc"}}}"#
+        let gif = try JSONDecoder().decode(GiphyItem.self, from: Data(raw.utf8))
+        XCTAssertTrue(gif.allowed)
+        XCTAssertEqual(gif.still?.absoluteString, "https://media1.giphy.com/media/test/100_s.gif?cid=abc")
+        XCTAssertNotNil(gif.clip)
+        for value in ["http://media1.giphy.com/a.gif", "https://media1.giphy.com.evil.invalid/a", "https://evil@media1.giphy.com/a", "https://media1.giphy.com:444/a", "file:///tmp/a"] {
+            XCTAssertNil(GiphyItem.mediaURL(value))
+        }
+        let unsafe = raw.replacingOccurrences(of: "pg-13", with: "r")
+        XCTAssertFalse(try JSONDecoder().decode(GiphyItem.self, from: Data(unsafe.utf8)).allowed)
+        XCTAssertFalse(GiphyItem.validID("../bad"))
+    }
+    func testNativeGIFSearchPreservesInputAndSeparateConfig() throws {
+        let request = try XCTUnwrap(NativeGiphyClient.requestURL(path: "/v1/gifs/search", key: "synthetic-key", query: [.init(name:"rating", value:"pg-13"), .init(name:"q", value:"hi & eh?")]))
+        let parts = try XCTUnwrap(URLComponents(url: request, resolvingAgainstBaseURL: false))
+        XCTAssertEqual(parts.host, "api.giphy.com")
+        XCTAssertEqual(parts.queryItems?.first(where: { $0.name == "q" })?.value, "hi & eh?")
+        XCTAssertEqual(parts.queryItems?.first(where: { $0.name == "rating" })?.value, "pg-13")
+        let legacy = try JSONDecoder().decode(GiphyNativeConfig.self, from: Data(#"{"key":"web-key"}"#.utf8))
+        XCTAssertNil(legacy.pickerKey)
+        XCTAssertNil(legacy.feedKey)
+    }
+}
+
+
+extension ContractTests {
+    func testGiphyCreatorAndSourceAttributionOnlyWhenProvided() throws {
+        let raw = #"{"id":"Abc1234","rating":"g","title":"Title","alt_text":"Accessible description","username":"top","user":{"username":"creator","display_name":"Creator name"},"source_post_url":"https://source.example.org/path?x=1","source_tld":"other.example.org"}"#
+        let gif = try JSONDecoder().decode(GiphyItem.self, from: Data(raw.utf8))
+        XCTAssertEqual(gif.creator, "@creator")
+        XCTAssertEqual(gif.sourceHost, "source.example.org")
+        XCTAssertEqual(gif.attribution, "GIPHY: @creator · Source: source.example.org")
+        XCTAssertEqual(gif.accessibleDescription, "Accessible description")
+        let fallback = try JSONDecoder().decode(GiphyItem.self, from: Data(#"{"id":"Abc1234","rating":"g","username":"top","source_tld":"example.org"}"#.utf8))
+        XCTAssertEqual(fallback.attribution, "GIPHY: @top · Source: example.org")
+        let missing = try JSONDecoder().decode(GiphyItem.self, from: Data(#"{"id":"Abc1234","rating":"g","source":"javascript:alert(1)"}"#.utf8))
+        XCTAssertNil(missing.attribution)
+    }
+}

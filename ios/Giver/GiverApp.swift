@@ -643,7 +643,7 @@ struct PostTile: View {
                         if post.mediaKind == "video" { VideoAttachment(api: model.api, id: id) }
                         else { PhotoAttachment(api: model.api, id: id) }
                     }
-                    if post.giphyId != nil { Label("GIF attachment (web playback for now)", systemImage: "photo.on.rectangle").font(.caption).foregroundStyle(GiverColors.muted) }
+                    if let giphyId = post.giphyId { NativeGiphyAttachment(api: model.api, id: giphyId) }
                     if let quoted = post.quote {
                         VStack(alignment: .leading, spacing: 5) {
                             if quoted.unavailable == true { Text("Quoted post unavailable.").foregroundStyle(GiverColors.muted) }
@@ -755,6 +755,9 @@ struct ComposeScreen: View {
     @State private var photoData: Data?
     @State private var videoData: Data?
     @State private var preparingMedia = false
+    @State private var selectedGIF: GiphyItem?
+    @State private var gifPicker = false
+    private let gifPreviewClient = NativeGiphyClient.shared
     @State private var uploaded: String?
     @State private var replyControl = "everyone"
 
@@ -770,12 +773,18 @@ struct ComposeScreen: View {
                         Image(uiImage: photo).resizable().scaledToFit().frame(maxHeight: 220)
                     }
                     if let videoData { Label("Video selected (\(videoData.count / 1024 / 1024) MB)", systemImage: "video") }
-                    if photoData != nil || videoData != nil {
+                    if let selectedGIF {
+                        NativeGiphyStill(url: selectedGIF.still ?? selectedGIF.thumbnail, client: gifPreviewClient, label: selectedGIF.accessibleDescription).frame(maxHeight: 200)
+                        NativeGiphyAttribution(gif: selectedGIF)
+                        NativeGiphyCredit()
+                    }
+                    if photoData != nil || videoData != nil || selectedGIF != nil {
                         Button("Remove attachment") {
-                            photoItem = nil; photo = nil; photoData = nil; videoData = nil; uploaded = nil; preparingMedia = false
+                            photoItem = nil; photo = nil; photoData = nil; videoData = nil; uploaded = nil; preparingMedia = false; selectedGIF = nil
                         }
                     }
                     PhotosPicker(selection: $photoItem, matching: .any(of: [.images, .videos])) { Label("Add a photo or video", systemImage: "photo.on.rectangle") }
+                    Button { gifPicker = true } label: { Label("Add GIF", systemImage: "photo.stack") }.disabled(preparingMedia)
                     if preparingMedia { ProgressView("Preparing attachment…") }
                     Text("Photos up to 4 MB; videos up to 30 seconds, 20 MB and 1080p. Metadata is stripped on upload.").font(.caption).foregroundStyle(GiverColors.muted)
                     Picker("Replies", selection: $replyControl) {
@@ -787,15 +796,21 @@ struct ComposeScreen: View {
                         .font(.caption).foregroundStyle(GiverColors.muted)
                     if let errorText { Text(errorText).foregroundStyle(.red) }
                     Button { submit() } label: { GiverPill(title: waiting ? "Posting…" : "Full Send", selected: true).frame(maxWidth: .infinity, alignment: .trailing) }
-                        .disabled(waiting || preparingMedia || (bodyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && photoData == nil && videoData == nil && quoteOfId == nil) || bodyText.count > 2000)
+                        .disabled(waiting || preparingMedia || (bodyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && photoData == nil && videoData == nil && selectedGIF == nil && quoteOfId == nil) || bodyText.count > 2000)
                 }.padding(18).disabled(waiting)
             }.background(GiverColors.bg).navigationTitle(replyToId != nil ? "Reply" : "New post").navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.disabled(waiting) } }
             .interactiveDismissDisabled(waiting)
             .task { replyControl = model.member?.replyPolicy ?? "everyone" }
+            .sheet(isPresented: $gifPicker) {
+                NativeGIFPicker(api: model.api) { gif in
+                    photoItem = nil; photo = nil; photoData = nil; videoData = nil; uploaded = nil; preparingMedia = false
+                    selectedGIF = gif
+                }
+            }
             .task(id: photoItem) {
                 guard let photoItem else { return }
-                errorText = nil; uploaded = nil; photo = nil; photoData = nil; videoData = nil
+                errorText = nil; uploaded = nil; photo = nil; photoData = nil; videoData = nil; selectedGIF = nil
                 preparingMedia = true
                 defer { if !Task.isCancelled { preparingMedia = false } }
                 if photoItem.supportedContentTypes.contains(where: { $0.conforms(to: .movie) }) {
@@ -828,7 +843,7 @@ struct ComposeScreen: View {
             do {
                 if let photoData, uploaded == nil { uploaded = try await model.api.uploadPhoto(photoData) }
                 if let videoData, uploaded == nil { uploaded = try await model.api.uploadVideo(videoData) }
-                try await model.api.publish(bodyText, replyControl: replyControl, mediaId: uploaded, replyToId: replyToId, quoteOfId: quoteOfId)
+                try await model.api.publish(bodyText, replyControl: replyControl, mediaId: uploaded, replyToId: replyToId, quoteOfId: quoteOfId, giphyId: selectedGIF?.id)
                 didPublish(); dismiss()
             } catch {
                 if (error as? APIError)?.status == 401 { dismiss(); model.present(error) }
