@@ -2,7 +2,7 @@
 set -euo pipefail
 umask 077
 # Only the approved exact external candidate tag can invoke this upload.
-test "${GITHUB_REF:-}" = "refs/tags/giver-external-v0.1.0-beta2"
+test "${GITHUB_REF:-}" = "refs/tags/giver-external-v0.1.0-beta3"
 : "${GIVER_TESTFLIGHT_AUTH:?Configure the protected TestFlight environment secret first.}"
 : "${GITHUB_RUN_NUMBER:?Missing GitHub Actions run number.}"
 : "${GITHUB_RUN_ATTEMPT:?Missing GitHub Actions run attempt.}"
