@@ -1,4 +1,4 @@
-import { sql, sqlOne } from "./db";
+import { sql, sqlOne, withTransaction } from "./db";
 import type { DmPolicy } from "./dm-types";
 import { hashToken, newToken } from "./crypto";
 import { applyCsrfCookie, applySessionCookie, json, readCookie, SESSION_COOKIE } from "./http";
@@ -80,14 +80,18 @@ async function getSessionFromToken(token: string | null): Promise<SessionRecord 
   return { sessionId: session_id, user };
 }
 
-export async function createSession(userId: string, userAgent: string): Promise<string> {
+// A reset and a sign-in using an older password cannot race to mint an
+// unrevoked session after password reset. Serialize against the user row.
+export async function createPasswordSession(userId: string, expectedHash: string, userAgent: string): Promise<string | null> {
   await pruneExpiredSessions();
   const token = newToken();
-  await sql(
-    "insert into sessions (user_id, token_hash, user_agent) values ($1, $2, $3)",
-    [userId, hashToken(token), userAgent.slice(0, 240)],
-  );
-  return token;
+  return withTransaction(async (query) => {
+    const [user] = await query<{ password_hash: string }>("select password_hash from users where id = $1 and suspended = false for update", [userId]);
+    if (!user || user.password_hash !== expectedHash) return null;
+    await query("insert into sessions (user_id, token_hash, user_agent) values ($1, $2, $3)",
+      [userId, hashToken(token), userAgent.slice(0, 240)]);
+    return token;
+  });
 }
 
 export function sessionResponse(data: unknown, token: string, csrf: string, request?: Request): NextResponse {

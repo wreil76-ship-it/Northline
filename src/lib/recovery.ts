@@ -42,10 +42,13 @@ export async function insertRecoveryCodes(
   }
 }
 
-export async function replaceRecoveryCodes(userId: string, hashes: string[]): Promise<void> {
-  await withTransaction(async (query) => {
+export async function replaceRecoveryCodes(userId: string, passwordHash: string, hashes: string[]): Promise<boolean> {
+  return withTransaction(async (query) => {
+    const [user] = await query<{ password_hash: string }>("select password_hash from users where id = $1 and suspended = false for update", [userId]);
+    if (!user || user.password_hash !== passwordHash) return false;
     await query("delete from recovery_codes where user_id = $1", [userId]);
     await insertRecoveryCodes(userId, hashes, query);
+    return true;
   });
 }
 
@@ -80,23 +83,14 @@ export async function findMatchingRecoveryCode(
   return matched;
 }
 
-export async function setPasswordAndRevokeSessions(userId: string, passwordHash: string): Promise<void> {
-  await withTransaction(async (query) => {
-    await query("update users set password_hash = $2 where id = $1", [userId, passwordHash]);
-    await query("update sessions set revoked_at = now() where user_id = $1 and revoked_at is null", [userId]);
-    await query(
-      "update password_reset_tokens set used_at = now() where user_id = $1 and used_at is null",
-      [userId],
-    );
-  });
-}
-
 export async function consumeRecoveryCodeAndSetPassword(
   userId: string,
   codeId: string,
   passwordHash: string,
 ): Promise<boolean> {
   return withTransaction(async (query) => {
+    const [user] = await query("select id from users where id = $1 and suspended = false for update", [userId]);
+    if (!user) return false;
     const consumed = await query<{ id: string }>(
       `update recovery_codes
        set used_at = now()

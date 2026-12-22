@@ -40,6 +40,8 @@ export async function POST(request: Request) {
   }
 
   const recoveryCodes = generateRecoveryCodes();
-  await replaceRecoveryCodes(session.user.id, await hashRecoveryCodes(recoveryCodes));
+  if (!(await replaceRecoveryCodes(session.user.id, row.password_hash, await hashRecoveryCodes(recoveryCodes)))) {
+    return error("Your password changed. Sign in again.", 401);
+  }
   return json({ recoveryCodes, unused: recoveryCodes.length });
 }

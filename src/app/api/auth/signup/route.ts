@@ -1,4 +1,4 @@
-import { createSession, publicUser, sessionResponse, type SessionUser } from "@/lib/auth";
+import { createPasswordSession, publicUser, sessionResponse, type SessionUser } from "@/lib/auth";
 import { hashPassword, newToken } from "@/lib/crypto";
 import { withTransaction } from "@/lib/db";
 import { error, readJson } from "@/lib/http";
@@ -61,7 +61,8 @@ export async function POST(request: Request) {
     if (user === "restricted") return error("New accounts can’t be created from this browser right now.", 403);
     if (!user) return error("Could not create the account.", 500);
 
-    const token = await createSession(user.id, request.headers.get("user-agent") ?? "");
+    const token = await createPasswordSession(user.id, passwordHash, request.headers.get("user-agent") ?? "");
+    if (!token) return error("Your account was created. Sign in to continue.", 409);
     const response = sessionResponse({ user: publicUser(user), recoveryCodes }, token, newToken(), request);
     applySignupBrowserCookie(response, browserToken, request);
     return response;

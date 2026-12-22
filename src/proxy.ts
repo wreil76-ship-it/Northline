@@ -26,7 +26,12 @@ export async function proxy(request: NextRequest) {
   const publicFile = PUBLIC_CRAWLER_FILES.some((file) => file === path);
   const publicPage = isIndexablePage(path) && !request.nextUrl.search;
   if (!publicFile && !publicPage) response.headers.set("X-Robots-Tag", "noindex, nofollow");
-  return applySecurityHeaders(response, nonce);
+  const secured = applySecurityHeaders(response, nonce);
+  if (path === "/reset-password") {
+    secured.headers.set("Referrer-Policy", "no-referrer");
+    secured.headers.set("Cache-Control", "private, no-store");
+  }
+  return secured;
 }
 
 async function adminDeniedResponse(request: NextRequest, path: string) {

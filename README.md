@@ -83,7 +83,7 @@ Run `node scripts/verify-context-notes.mjs` against an isolated empty local serv
 
 ## Privacy notes
 
-Giv'er stores accounts, posts, and safety data in its own database. Session cookies are HTTP-only. Recovery codes are stored as salted hashes. Password reset works with those codes and does not need an email service. If `RESEND_API_KEY` and a sender address such as `EMAIL_FROM` are added later, email reset links can use the reserved reset-token table. Uploaded images and profile pictures are re-encoded as WebP so EXIF metadata is removed. GIPHY attachments work as described above and do not use a media proxy. Search engines are asked not to index the site.
+Giv'er stores accounts, posts, and safety data in its own database. Session cookies are HTTP-only. Recovery codes are stored as salted hashes. Password reset works with those codes and does not need an email service. Optional email reset delivers a one-time expiring link to the account's existing registered address only; see the setup below. Uploaded images and profile pictures are re-encoded as WebP so EXIF metadata is removed. GIPHY attachments work as described above and do not use a media proxy. Search engines are asked not to index the site.
 
 ## Direct messages and translation
 
@@ -130,3 +130,17 @@ plays only when a viewer chooses to play it, and byte ranges are authorized the
 same way as a full playback request. The one-machine install processes one clip
 at a time and shares the existing media storage cap. Larger uploads or high
 traffic will need a separate conversion worker and storage plan.
+
+## Optional email password recovery
+
+Recovery codes remain available even with email recovery disabled. Email reset is off unless all of the following are configured:
+
+- `PASSWORD_EMAIL_RECOVERY_ENABLED=1` (explicit opt-in)
+- `RESEND_API_KEY` (a sending-only key for the verified domain; store as a Fly secret, never in source or logs)
+- `EMAIL_FROM` (verified sender, for example `Giv’er <recovery@joingiver.ca>`; `RESEND_FROM` is accepted as a fallback)
+
+Before enabling, verify the sender domain with the email service and **disable open and click tracking** in the Resend domain settings. Only transactional recovery mail is sent; the recipient address and a one-time reset link are passed to that provider to deliver the request. The link is pinned to `https://joingiver.ca/reset-password`, with the token in the URL fragment rather than the request path/query, and no tracking parameters. The token is stored as a hash, expires in 30 minutes, is tied to the current saved email, and is single use. Reset revokes all existing sessions, invalidates all previous email links and saved recovery codes, and asks the member to generate fresh codes in Privacy settings. No email address is changed by this flow.
+
+Existing signup addresses may not be verified or deliverable: email recovery proves possession of the currently stored mailbox by receiving and using the single-use link. Someone without access to that mailbox must use a saved recovery code. Responses do not disclose whether the account exists, whether it is suspended, or whether the provider accepted a message. If delivery fails, check the inbox/junk folder and retry later, or use a saved code.
+
+Run `node scripts/verify-email-recovery.mjs` for an isolated server and locally mocked delivery (never contacts Resend). Run `VERIFY_EMAIL_RECOVERY_DISABLED=1 node scripts/verify-email-recovery.mjs` to verify the disabled state. The existing `scripts/verify-recovery.mjs` continues to test recovery-code reset against an isolated local server.

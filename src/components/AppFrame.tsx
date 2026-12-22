@@ -57,6 +57,7 @@ export function AppFrame({ children }: { children: React.ReactNode }) {
   const [notificationUnread, setNotificationUnread] = useState<{ accountId: string; count: number } | null>(null);
   const alertCount = notificationUnread && notificationUnread.accountId === accountId ? notificationUnread.count : 0;
   const publicPage = pathname === "/charter";
+  const passwordResetPage = pathname === "/reset-password";
   const adminPage = pathname === "/admin";
 
   async function refresh() {
@@ -69,6 +70,7 @@ export function AppFrame({ children }: { children: React.ReactNode }) {
     const next = saved === "light" ? "light" : "dark";
     setTheme(next);
     document.documentElement.dataset.theme = next;
+    if (passwordResetPage) { setReady(true); return; }
     ensureCsrf()
       .then(refresh)
       .catch(() => setMe(null))
@@ -136,6 +138,10 @@ export function AppFrame({ children }: { children: React.ReactNode }) {
     setDmUnread(null);
     setNotificationUnread(null);
     router.push("/");
+  }
+
+  if (passwordResetPage) {
+    return <main className="charter" id="main">{children}</main>;
   }
 
   if (!ready && !publicPage) {
@@ -355,6 +361,10 @@ function Landing({
   });
 
   useEffect(() => {
+    if (new URLSearchParams(window.location.search).get("recover") === "code") setMode("reset");
+  }, []);
+
+  useEffect(() => {
     if (mode === "in") return;
     authRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
   }, [mode]);
@@ -465,6 +475,7 @@ function Landing({
             <input className="field" placeholder="Recovery code" value={form.recoveryCode} onChange={(e) => setForm({ ...form, recoveryCode: e.target.value })} />
             <input className="field" type="password" placeholder="New password" value={form.newPassword} onChange={(e) => setForm({ ...form, newPassword: e.target.value })} />
             <button className="primary" type="submit">Update password</button>
+            <a className="ghost" href="/reset-password">Send a reset link by email instead</a>
           </form>
         ) : null}
         {mode === "codes" ? (
@@ -478,9 +489,7 @@ function Landing({
         {notice ? <p className="ok">{notice}</p> : null}
         {error ? <p className="error">{error}</p> : null}
         {mode === "in" ? (
-          <button className="ghost" type="button" onClick={() => { setError(""); setNotice(""); setMode("reset"); }}>
-            Forgot password?
-          </button>
+          <a className="ghost" href="/reset-password">Forgot password?</a>
         ) : null}
         {mode !== "codes" ? (
           <button
