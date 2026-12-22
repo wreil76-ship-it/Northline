@@ -1,0 +1,498 @@
+import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
+
+struct Member: Decodable, Identifiable {
+    let id, handle, displayName: String
+    let avatarColor, avatarUrl, followStatus, province, replyPolicy, dmPolicy, warningNote, role: String?
+    let isAdmin: Bool?
+    var canModerate: Bool { role == "moderator" || isAdmin == true }
+}
+struct Viewer: Decodable { let user: Member?; let csrf: String }
+struct SignupInput: Encodable {
+    let handle, displayName, email, password: String
+}
+struct ResetPasswordInput: Encodable {
+    let login, recoveryCode, password: String
+}
+struct SignupResult: Decodable {
+    let user: Member
+    let recoveryCodes: [String]
+}
+struct RecoveryResult: Decodable {
+    let ok: Bool
+    let message: String
+}
+struct Profile: Decodable {
+    let displayName, handle, bio: String
+    let canView: Bool
+    let followers, following: Int?
+    let avatarUrl, avatarColor, followStatus, province: String?
+
+}
+struct ProfileResponse: Decodable { let profile: Profile; let posts: [Post] }
+struct Feed: Decodable { let posts: [Post] }
+struct Post: Decodable, Identifiable {
+    let id, body: String
+    let author: Member
+    let giphyId, mediaId, boostedBy: String?
+    let likeCount, replyCount: Int
+    let createdAt, mediaKind, reaction, province, replyToId: String?
+    let boostCount, viewCount: Int?
+    let boosted, bookmarked, hidden, removed: Bool?
+    let piiFlags: [String]?
+    let contextNote: ContextNote?
+    let canSuggestNote: Bool?
+    let quote: QuotedPost?
+
+}
+struct QuotedPost: Decodable {
+    let id, body, authorHandle, authorName: String
+    let unavailable, removed: Bool?
+}
+struct ContextNote: Decodable { let body, sourceUrl: String? }
+struct PostResponse: Decodable { let post: Post }
+struct ThreadResponse: Decodable { let post: Post; let parent: Post?; let replies: [Post] }
+struct FollowResponse: Decodable { let status: String? }
+struct SearchResponse: Decodable { let people: [Member]; let posts: [Post] }
+struct AlertEntry: Decodable, Identifiable {
+    let id, kind, postId, handle, displayName, createdAt: String
+    let avatarUrl, avatarColor, reaction: String?
+    let unread: Bool
+    var action: String {
+        switch kind {
+        case "reply": return "replied to your post"
+        case "mention": return "mentioned you"
+        case "boost": return "boosted your post"
+        default: return "reacted to your post"
+        }
+    }
+}
+struct AlertInbox: Decodable { let items: [AlertEntry]; let through: String }
+struct AlertCount: Decodable { let unread: Int }
+struct DMCount: Decodable { let unreadConversations: Int }
+struct DMEntry: Decodable, Identifiable {
+    let handle, displayName, updatedAt: String
+    let avatarUrl, avatarColor: String?
+    let unread: Bool
+    var id: String { handle }
+}
+struct DMInbox: Decodable { let conversations: [DMEntry] }
+struct DMMessage: Decodable, Identifiable { let id, body, createdAt: String; let outgoing: Bool; let unread: Bool? }
+struct DMThread: Decodable { let canSend, older: Bool; let messages: [DMMessage] }
+struct MediaResponse: Decodable { let id: String }
+struct ViewCount: Decodable { let viewCount: Int }
+struct ModReport: Decodable, Identifiable {
+    let id, category, status, details, reporter_handle: String
+    let target_handle, post_body, post_id, media_id, media_mime, message_evidence, outcome: String?
+    let post_removed: Bool?
+}
+struct ModQueue: Decodable { let reports: [ModReport] }
+struct ReviewNote: Decodable, Identifiable {
+    let id, body, source_url, post_id, post_body, post_handle, status: String
+    let conflict: Bool
+}
+struct ReviewQueue: Decodable { let notes: [ReviewNote]; let hasMore: Bool }
+struct Reports: Decodable { let reports: [SafetyReport] }
+struct SafetyReport: Decodable, Identifiable {
+    let id, category, status: String
+    let target_type: String
+    let target_handle, outcome, moderator_note: String?
+}
+struct AdminStats: Decodable {
+    let totalMembers, signups24h, signups7d, signups30d, totalPosts, openReports: Int
+}
+struct AdminSignup: Decodable, Identifiable {
+    let day: String
+    let signups: Int
+    var id: String { day }
+}
+struct AdminMember: Decodable, Identifiable {
+    let handle, displayName, joinedAt, status: String
+    let avatarColor, avatarUrl: String?
+    let postCount: Int
+    let isSelf: Bool
+    var id: String { handle }
+    enum CodingKeys: String, CodingKey { case handle, displayName, joinedAt, status, avatarColor, avatarUrl, postCount; case isSelf = "self" }
+}
+struct AdminReport: Decodable, Identifiable {
+    let id, category, status, targetType, reporterHandle, createdAt: String
+    let targetHandle: String?
+}
+struct AdminOverview: Decodable {
+    let stats: AdminStats
+    let dailySignups: [AdminSignup]
+    let reports: [AdminReport]
+}
+struct AdminMembers: Decodable {
+    let members: [AdminMember]
+    let total, page, pageSize: Int
+}
+struct AdminModerator: Decodable, Identifiable {
+    let handle: String
+    let suspended: Bool
+    var id: String { handle }
+}
+struct AdminModerators: Decodable { let moderators: [AdminModerator] }
+struct AdminMutationResponse: Decodable { let ok: Bool; let handle: String; let status, role: String? }
+struct Reply: Decodable { let ok: Bool? }
+struct ReportInput: Encodable {
+    let targetType, category, details: String
+    let postId, handle: String?
+}
+enum ReportCategory: String, CaseIterable, Identifiable {
+    case doxxing, harassment, threats, impersonation, spam
+    var id: String { rawValue }
+}
+func parsePostDate(_ value: String?) -> Date? {
+    guard let value else { return nil }
+    let f = ISO8601DateFormatter()
+    f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+    if let date = f.date(from: value) { return date }
+    f.formatOptions = [.withInternetDateTime]
+    return f.date(from: value)
+}
+func orderCampfire(_ posts: [Post], seen: Set<String>, now: Date = Date()) -> [Post] {
+    let threshold = now.addingTimeInterval(-604800)
+    var fresh: [Post] = []; var rest: [Post] = []
+    for post in posts {
+        if !seen.contains(post.id), let date = parsePostDate(post.createdAt), date > threshold { fresh.append(post) }
+        else { rest.append(post) }
+    }
+    var ordered: [Post] = []
+    while !fresh.isEmpty {
+        let last = ordered.last?.author.handle
+        let index = fresh.prefix(4).firstIndex { $0.author.handle != last } ?? 0
+        ordered.append(fresh.remove(at: index))
+    }
+    return ordered + rest
+}
+enum FeedTab: String, CaseIterable, Identifiable {
+    case latest, following, campfire
+    var label: String { self == .campfire ? "The Campfire" : rawValue.capitalized }
+    var id: String { rawValue }
+}
+struct APIError: LocalizedError {
+    let status: Int
+    let message: String
+    var errorDescription: String? { message }
+}
+private struct ServerError: Decodable { let error: String }
+private final class NoRedirects: NSObject, URLSessionTaskDelegate, Sendable {
+    func urlSession(_ session: URLSession, task: URLSessionTask,
+                    willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest,
+                    completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
+        completionHandler(nil)
+    }
+}
+
+@MainActor final class GiverAPI {
+    nonisolated static let production = URL(string: "https://joingiver.ca")!
+    private let base: URL
+    private let session: URLSession
+    private var csrf: String?
+    init(base: URL = GiverAPI.production, configuration: URLSessionConfiguration = .default) {
+        self.base = base
+        configuration.urlCache = nil
+        configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
+        configuration.timeoutIntervalForRequest = 25
+        configuration.timeoutIntervalForResource = 150
+        session = URLSession(configuration: configuration, delegate: NoRedirects(), delegateQueue: nil)
+    }
+
+    func viewer() async throws -> Member? {
+        let result: Viewer = try await read("/api/me")
+        csrf = result.csrf
+        return result.user
+    }
+    func signIn(login: String, password: String) async throws -> Member {
+        let _: Reply = try await write("/api/auth/login", ["login": login, "password": password], protected: false)
+        guard let member = try await viewer() else {
+            throw APIError(status: 401, message: "Sign in could not be completed.")
+        }
+        return member
+    }
+    func signUp(handle: String, displayName: String, email: String, password: String) async throws -> SignupResult {
+        // The live website owns validation, rate limits, and suspension checks.
+        let result: SignupResult = try await write("/api/auth/signup", SignupInput(
+            handle: handle, displayName: displayName, email: email, password: password
+        ), protected: false)
+        csrf = nil
+        return result
+    }
+    func resetPassword(login: String, recoveryCode: String, password: String) async throws -> String {
+        let result: RecoveryResult = try await write("/api/auth/reset", ResetPasswordInput(
+            login: login, recoveryCode: recoveryCode, password: password
+        ), protected: false)
+        guard result.ok else { throw APIError(status: 400, message: "Password reset could not be completed.") }
+        csrf = nil
+        return result.message
+    }
+    func signOut() async throws {
+        let _: Reply = try await write("/api/auth/logout", [String: String]())
+        csrf = nil
+    }
+    func deleteAccount(confirmation: String) async throws {
+        let _: Reply = try await write("/api/account", ["confirm": confirmation], method: "DELETE")
+        csrf = nil
+    }
+    func profile(_ handle: String, tab: String = "posts") async throws -> ProfileResponse {
+        try validateHandle(handle)
+        return try await read("/api/users/\(handle)", query: [.init(name: "tab", value: tab)])
+    }
+    func feed(_ tab: FeedTab, canadaOnly: Bool = false) async throws -> [Post] {
+        var query = [URLQueryItem(name: "tab", value: tab == .campfire ? "latest" : tab.rawValue)]
+        if canadaOnly { query.append(URLQueryItem(name: "scope", value: "canada")) }
+        let result: Feed = try await read("/api/feed", query: query)
+        return result.posts
+    }
+    func publish(_ body: String, replyControl: String? = nil, mediaId: String? = nil,
+                 replyToId: String? = nil, quoteOfId: String? = nil) async throws {
+        var payload = ["body": body]
+        payload["replyControl"] = replyControl
+        payload["mediaId"] = mediaId
+        payload["replyToId"] = replyToId
+        payload["quoteOfId"] = quoteOfId
+        let _: Reply = try await write("/api/posts", payload)
+    }
+    func follow(_ handle: String, follow: Bool = true) async throws -> String? {
+        try validateHandle(handle)
+        let result: FollowResponse = try await write("/api/users/\(handle)/relate", ["action": follow ? "follow" : "unfollow"])
+        return result.status
+    }
+    func react(_ id: String, action: String, reaction: String? = nil) async throws -> Post {
+        try validateID(id)
+        struct Input: Encodable {
+            let action: String
+            let reaction: String?
+            enum CodingKeys: String, CodingKey { case action, reaction }
+            func encode(to encoder: Encoder) throws {
+                var values = encoder.container(keyedBy: CodingKeys.self)
+                try values.encode(action, forKey: .action)
+                if let reaction { try values.encode(reaction, forKey: .reaction) }
+                else { try values.encodeNil(forKey: .reaction) }
+            }
+        }
+        let result: PostResponse = try await write("/api/posts/\(id)/react", Input(action: action, reaction: reaction))
+        return result.post
+    }
+    func thread(_ id: String) async throws -> ThreadResponse {
+        try validateID(id)
+        return try await read("/api/posts/\(id)")
+    }
+    func viewed(_ id: String) async throws -> Int {
+        try validateID(id)
+        let result: ViewCount = try await write("/api/posts/\(id)/view", [String: String]())
+        return result.viewCount
+    }
+    func search(_ q: String) async throws -> SearchResponse {
+        try await read("/api/search", query: [.init(name: "q", value: q)])
+    }
+    func saved() async throws -> [Post] {
+        let result: Feed = try await read("/api/bookmarks")
+        return result.posts
+    }
+    func alerts() async throws -> AlertInbox { try await read("/api/notifications") }
+    func alertCount() async throws -> Int {
+        let count: AlertCount = try await read("/api/notifications", query: [.init(name: "unread", value: "1")])
+        return count.unread
+    }
+    func markAlerts(_ through: String) async throws {
+        let _: Reply = try await write("/api/notifications", ["through": through])
+    }
+    func dmCount() async throws -> Int {
+        let count: DMCount = try await read("/api/dm-unread")
+        return count.unreadConversations
+    }
+    func messages() async throws -> [DMEntry] {
+        let inbox: DMInbox = try await read("/api/messages")
+        return inbox.conversations
+    }
+    func conversation(_ handle: String) async throws -> DMThread {
+        try validateHandle(handle)
+        return try await read("/api/messages/\(handle)")
+    }
+    func sendMessage(_ handle: String, body: String) async throws {
+        try validateHandle(handle)
+        let _: Reply = try await write("/api/messages/\(handle)", ["body": body])
+    }
+    func markConversation(_ handle: String, through: String) async throws {
+        try validateHandle(handle); try validateID(through)
+        let _: Reply = try await write("/api/messages/\(handle)", ["through": through], method: "PATCH")
+    }
+    func reportMessage(_ id: String, category: String, details: String) async throws {
+        try validateID(id)
+        let _: Reply = try await write("/api/reports", ["targetType":"message", "messageId":id, "category":category, "details":details])
+    }
+    func suggestNote(_ id: String, body: String, source: String) async throws {
+        try validateID(id)
+        let _: Reply = try await write("/api/context-notes", ["postId":id, "body":body, "sourceUrl":source])
+    }
+    func moderationQueue() async throws -> [ModReport] {
+        let result: ModQueue = try await read("/api/moderation"); return result.reports
+    }
+    func moderate(_ id: String, action: String, note: String) async throws {
+        try validateID(id)
+        let _: Reply = try await write("/api/moderation/\(id)", ["action":action, "note":note])
+    }
+    func contextReview(status: String, page: Int) async throws -> ReviewQueue {
+        try await read("/api/context-notes/review", query: [.init(name: "status", value: status), .init(name: "page", value: String(page))])
+    }
+    func reviewNote(_ id: String, action: String) async throws {
+        try validateID(id)
+        let _: Reply = try await write("/api/context-notes/review", ["id":id, "action":action])
+    }
+    func adminOverview() async throws -> AdminOverview {
+        try await read("/api/admin/overview")
+    }
+    func adminMembers(query: String, status: String, page: Int) async throws -> AdminMembers {
+        try await read("/api/admin/members", query: [.init(name: "q", value: query), .init(name: "status", value: status), .init(name: "page", value: String(page))])
+    }
+    func adminModerators() async throws -> [AdminModerator] {
+        let result: AdminModerators = try await read("/api/admin/moderator")
+        return result.moderators
+    }
+    func adminSetSuspended(_ handle: String, suspended: Bool) async throws {
+        try validateHandle(handle)
+        struct Input: Encodable { let handle: String; let suspended: Bool }
+        let result: AdminMutationResponse = try await write("/api/admin/suspend", Input(handle:handle, suspended:suspended))
+        guard result.ok, result.handle == handle, result.status == (suspended ? "suspended" : "active") else {
+            throw APIError(status:500,message:"Could not verify the account status change.")
+        }
+    }
+    func adminSetModerator(_ handle: String, grant: Bool) async throws {
+        try validateHandle(handle)
+        let role = grant ? "moderator" : "user"
+        let result: AdminMutationResponse = try await write("/api/admin/moderator", ["handle":handle, "role":role])
+        guard result.ok, result.handle == handle, result.role == role else {
+            throw APIError(status:500,message:"Could not verify the moderator role change.")
+        }
+    }
+    func videoData(id: String, reportID: String? = nil) async throws -> Data {
+        try validateID(id)
+        let path = base.appendingPathComponent("api").appendingPathComponent("media").appendingPathComponent(id)
+        guard var parts = URLComponents(url: path, resolvingAgainstBaseURL: false) else { throw URLError(.badURL) }
+        if let reportID { try validateID(reportID); parts.queryItems = [.init(name:"report", value:reportID)] }
+        guard let url = parts.url else { throw URLError(.badURL) }
+        let (data, response) = try await session.data(from: url)
+        guard let response = response as? HTTPURLResponse, response.statusCode == 200,
+            response.mimeType == "video/mp4", !data.isEmpty, data.count <= 25 * 1024 * 1024 else { throw URLError(.cannotDecodeContentData) }
+        return data
+    }
+    func uploadVideo(_ data: Data) async throws -> String {
+        guard !data.isEmpty, data.count <= 20 * 1024 * 1024 else {
+            throw APIError(status: 413, message: "Videos must be 20 MB or smaller.")
+        }
+        if csrf == nil { _ = try await viewer() }
+        guard let csrf else { throw APIError(status: 401, message: "Sign in to continue.") }
+        var request = URLRequest(url: base.appendingPathComponent("api").appendingPathComponent("videos"))
+        request.httpMethod = "POST"; request.httpBody = data
+        request.timeoutInterval = 120
+        request.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        request.setValue(base.absoluteString, forHTTPHeaderField: "Origin")
+        request.setValue(csrf, forHTTPHeaderField: "X-CSRF-Token")
+        let (responseData, response) = try await session.data(for: request)
+        guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
+        guard (200..<300).contains(http.statusCode) else {
+            if http.statusCode == 401 { self.csrf = nil }
+            throw APIError(status: http.statusCode, message: (try? JSONDecoder().decode(ServerError.self, from: responseData))?.error ?? "Could not upload video.")
+        }
+        return try JSONDecoder().decode(MediaResponse.self, from: responseData).id
+    }
+    func setDMPolicy(_ value: String) async throws {
+        let _: Reply = try await write("/api/me", ["dmPolicy": value], method: "PATCH")
+    }
+    func imageData(path: String) async throws -> Data {
+        guard path.hasPrefix("/api/avatars/") || path.hasPrefix("/api/media/"),
+              let url = URL(string: path, relativeTo: base)?.absoluteURL,
+              url.scheme == base.scheme, url.host == base.host, url.port == base.port else {
+            throw URLError(.badURL)
+        }
+        var request = URLRequest(url: url)
+        request.setValue("image/*", forHTTPHeaderField: "Accept")
+        let (data, response) = try await session.data(for: request)
+        guard let response = response as? HTTPURLResponse, response.statusCode == 200,
+              response.mimeType?.hasPrefix("image/") == true, data.count <= 8 * 1024 * 1024 else {
+            throw URLError(.cannotDecodeContentData)
+        }
+        return data
+    }
+    func uploadPhoto(_ data: Data) async throws -> String {
+        guard !data.isEmpty, data.count <= 4 * 1024 * 1024 else {
+            throw APIError(status: 413, message: "Photos must be 4 MB or smaller.")
+        }
+        if csrf == nil { _ = try await viewer() }
+        guard let csrf else { throw APIError(status: 401, message: "Sign in to continue.") }
+        let boundary = "Giver-" + UUID().uuidString
+        var body = Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"file\"; filename=\"photo.jpg\"\r\nContent-Type: image/jpeg\r\n\r\n".utf8)
+        body.append(data); body.append(Data("\r\n--\(boundary)--\r\n".utf8))
+        var request = URLRequest(url: base.appendingPathComponent("api/media"))
+        request.httpMethod = "POST"; request.httpBody = body
+        request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        request.setValue(base.absoluteString, forHTTPHeaderField: "Origin")
+        request.setValue(csrf, forHTTPHeaderField: "X-CSRF-Token")
+        let (responseData, response) = try await session.data(for: request)
+        guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
+        guard (200..<300).contains(http.statusCode) else {
+            throw APIError(status: http.statusCode, message: (try? JSONDecoder().decode(ServerError.self, from: responseData))?.error ?? "Could not upload photo.")
+        }
+        return try JSONDecoder().decode(MediaResponse.self, from: responseData).id
+    }
+    private func validateID(_ id: String) throws {
+        guard UUID(uuidString: id) != nil else { throw APIError(status: 400, message: "Invalid reference.") }
+    }
+    func reports() async throws -> [SafetyReport] {
+        let result: Reports = try await read("/api/reports")
+        return result.reports
+    }
+    func report(_ input: ReportInput) async throws {
+        let _: Reply = try await write("/api/reports", input)
+    }
+    func block(_ handle: String) async throws {
+        try validateHandle(handle)
+        let _: Reply = try await write("/api/users/\(handle)/relate", ["action": "block"])
+    }
+    private func validateHandle(_ handle: String) throws {
+        guard handle.range(of: "^[a-z0-9._]{3,20}$", options: .regularExpression) != nil else {
+            throw APIError(status: 400, message: "Invalid account handle.")
+        }
+    }
+    private func read<T: Decodable>(_ path: String, query: [URLQueryItem] = []) async throws -> T {
+        try await send(path, query: query)
+    }
+    private func write<T: Decodable, Payload: Encodable>(_ path: String, _ payload: Payload, protected: Bool = true, method: String = "POST") async throws -> T {
+        if protected && csrf == nil { _ = try await viewer() }
+        return try await send(path, body: JSONEncoder().encode(payload), protected: protected, method: method)
+    }
+    private func send<T: Decodable>(_ path: String, query: [URLQueryItem] = [], body: Data? = nil,
+                                     protected: Bool = false, method: String = "GET") async throws -> T {
+        guard var parts = URLComponents(url: base, resolvingAgainstBaseURL: false) else { throw URLError(.badURL) }
+        parts.path = path
+        parts.queryItems = query.isEmpty ? nil : query
+        guard let url = parts.url else { throw URLError(.badURL) }
+        var request = URLRequest(url: url)
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        if let body {
+            request.httpMethod = method
+            request.httpBody = body
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.setValue(base.absoluteString, forHTTPHeaderField: "Origin")
+            if protected {
+                guard let csrf else { throw APIError(status: 401, message: "Sign in to continue.") }
+                request.setValue(csrf, forHTTPHeaderField: "X-CSRF-Token")
+            }
+        }
+        let (data, response) = try await session.data(for: request)
+        guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
+        guard (200..<300).contains(http.statusCode) else {
+            if http.statusCode == 401 { csrf = nil }
+            let message = (try? JSONDecoder().decode(ServerError.self, from: data))?.error
+            throw APIError(status: http.statusCode, message: message ?? "Giv’er couldn’t complete this request. Try again.")
+        }
+        return try JSONDecoder().decode(T.self, from: data)
+    }
+}

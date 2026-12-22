@@ -1,0 +1,144 @@
+import Foundation
+import XCTest
+@testable import GiverCore
+
+final class ContractTests: XCTestCase {
+    func testFeedDecodesWebPayload() throws {
+        let data = Data("""
+        {"posts":[{"id":"post1","body":"Hi","author":{"id":"one","handle":"tester","displayName":"Test"},
+        "giphyId":null,"mediaId":null,"boostedBy":null,"likeCount":2,"replyCount":1}]}
+        """.utf8)
+        let feed = try JSONDecoder().decode(Feed.self, from: data)
+        XCTAssertEqual(feed.posts.first?.author.handle, "tester")
+        XCTAssertEqual(feed.posts.first?.replyCount, 1)
+    }
+
+    func testReportTargetsAndCategoryValues() throws {
+        let input = ReportInput(targetType: "profile", category: ReportCategory.doxxing.rawValue,
+                                details: "Test note", postId: nil, handle: "tester")
+        let decoded = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(input)) as? [String: String])
+        XCTAssertEqual(decoded, ["targetType": "profile", "category": "doxxing", "details": "Test note", "handle": "tester"])
+        XCTAssertEqual(Set(ReportCategory.allCases.map(\.rawValue)), ["doxxing", "harassment", "threats", "impersonation", "spam"])
+    }
+
+    func testReportStatusAndModeratorNote() throws {
+        let data = Data("""
+        {"reports":[{"id":"r1","category":"threats","status":"resolved","target_type":"post",
+        "target_handle":"tester","outcome":"removed","moderator_note":"Thanks for the report."}]}
+        """.utf8)
+        let report = try XCTUnwrap(JSONDecoder().decode(Reports.self, from: data).reports.first)
+        XCTAssertEqual(report.status, "resolved")
+        XCTAssertEqual(report.outcome, "removed")
+        XCTAssertNotNil(report.moderator_note)
+    }
+
+    func testSignedOutViewerDecodes() throws {
+        let data = Data(#"{"user":null,"csrf":"test-csrf"}"#.utf8)
+        XCTAssertNil(try JSONDecoder().decode(Viewer.self, from: data).user)
+    }
+}
+
+extension ContractTests {
+    func testCurrentFeedFieldsAndCampfireOrdering() throws {
+        let raw = """
+        {"posts":[
+          {"id":"a","body":"A","createdAt":"2026-12-22T06:00:00.123Z","author":{"id":"1","handle":"alpha","displayName":"Alpha","avatarColor":"#333333","followStatus":"accepted"},"likeCount":1,"replyCount":2,"boostCount":3,"viewCount":42,"reaction":"love","mediaKind":"image","contextNote":{"body":"Context","sourceUrl":"https://example.com/note"}},
+          {"id":"b","body":"B","createdAt":"2026-12-22T05:00:00.000Z","author":{"id":"1","handle":"alpha","displayName":"Alpha"},"likeCount":0,"replyCount":0},
+          {"id":"c","body":"C","createdAt":"2026-12-22T04:00:00.000Z","author":{"id":"2","handle":"bravo","displayName":"Bravo"},"likeCount":0,"replyCount":0}
+        ]}
+        """
+        let posts = try JSONDecoder().decode(Feed.self, from: Data(raw.utf8)).posts
+        XCTAssertEqual(posts.first?.viewCount, 42)
+        XCTAssertEqual(posts.first?.author.followStatus, "accepted")
+        XCTAssertEqual(posts.first?.contextNote?.sourceUrl, "https://example.com/note")
+        let now = try XCTUnwrap(parsePostDate("2026-12-22T07:00:00.000Z"))
+        XCTAssertEqual(orderCampfire(posts, seen: [], now: now).map(\.id), ["a", "c", "b"])
+        XCTAssertEqual(orderCampfire(posts, seen: ["a"], now: now).map(\.id), ["b", "c", "a"])
+    }
+    func testAlertsAndInboxContracts() throws {
+        let alerts = ##"{"items":[{"id":"n","kind":"reply","postId":"p","handle":"test","displayName":"Test","avatarColor":"#000000","avatarUrl":null,"createdAt":"2026-12-21T00:00:00Z","unread":true}],"through":"2026-12-22T00:00:00.123456Z"}"##
+        let inbox = try JSONDecoder().decode(AlertInbox.self, from: Data(alerts.utf8))
+        XCTAssertTrue(try XCTUnwrap(inbox.items.first).unread)
+        XCTAssertEqual(inbox.items.first?.action, "replied to your post")
+        let thread = #"{"canSend":false,"older":false,"messages":[{"id":"m","body":"Hello","outgoing":false,"unread":true,"createdAt":"2026-12-21T00:00:00Z"}]}"#
+        let response = try JSONDecoder().decode(DMThread.self, from: Data(thread.utf8))
+        XCTAssertFalse(response.canSend)
+        XCTAssertEqual(response.messages.first?.unread, true)
+    }
+}
+
+extension ContractTests {
+    func testReplyThreadCarriesOriginalPost() throws {
+        let raw = """
+        {"post":{"id":"reply","replyToId":"root","body":"Reply","author":{"id":"a","handle":"peer","displayName":"Peer"},"likeCount":0,"replyCount":0},"parent":{"id":"root","body":"Original","author":{"id":"b","handle":"owner","displayName":"Owner"},"likeCount":0,"replyCount":1},"replies":[]}
+        """
+        let thread = try JSONDecoder().decode(ThreadResponse.self, from: Data(raw.utf8))
+        XCTAssertEqual(thread.post.replyToId, thread.parent?.id)
+        XCTAssertEqual(thread.parent?.body, "Original")
+        let old = raw.replacingOccurrences(of: #","parent":{"id":"root","body":"Original","author":{"id":"b","handle":"owner","displayName":"Owner"},"likeCount":0,"replyCount":1}"#, with: "")
+        XCTAssertNil(try JSONDecoder().decode(ThreadResponse.self, from: Data(old.utf8)).parent)
+    }
+}
+
+extension ContractTests {
+    func testStaffCapabilityAndReportContract() throws {
+        let noAccess = Data(#"{"id":"a","handle":"test","displayName":"Test","role":"user","isAdmin":false}"#.utf8)
+        XCTAssertFalse(try JSONDecoder().decode(Member.self, from:noAccess).canModerate)
+        let moderator = Data(#"{"id":"a","handle":"test","displayName":"Test","role":"moderator"}"#.utf8)
+        XCTAssertTrue(try JSONDecoder().decode(Member.self, from:moderator).canModerate)
+        let owner = Data(#"{"id":"a","handle":"test","displayName":"Test","role":"user","isAdmin":true}"#.utf8)
+        XCTAssertTrue(try JSONDecoder().decode(Member.self, from:owner).canModerate)
+        let queue = #"{"reports":[{"id":"1","category":"harassment","status":"open","details":"","reporter_handle":"tester","target_handle":"other","message_evidence":"Synthetic reported text"}]}"#
+        let report = try XCTUnwrap(JSONDecoder().decode(ModQueue.self, from:Data(queue.utf8)).reports.first)
+        XCTAssertEqual(report.message_evidence,"Synthetic reported text")
+        XCTAssertNil(report.post_id)
+    }
+}
+
+extension ContractTests {
+    func testOwnerOnlyAdminContracts() throws {
+        let moderator = Data(#"{"id":"a","handle":"mod","displayName":"Mod","role":"moderator","isAdmin":false}"#.utf8)
+        let regular = Data(#"{"id":"b","handle":"normal","displayName":"Normal","role":"user"}"#.utf8)
+        let owner = Data(#"{"id":"c","handle":"owner","displayName":"Owner","role":"user","isAdmin":true}"#.utf8)
+        XCTAssertNotEqual(try JSONDecoder().decode(Member.self, from: moderator).isAdmin, true)
+        XCTAssertNotEqual(try JSONDecoder().decode(Member.self, from: regular).isAdmin, true)
+        XCTAssertEqual(try JSONDecoder().decode(Member.self, from: owner).isAdmin, true)
+        let raw = #"{"stats":{"totalMembers":42,"signups24h":5,"signups7d":14,"signups30d":20,"totalPosts":80,"openReports":1},"dailySignups":[{"day":"2026-12-22","signups":5}],"reports":[{"id":"report1","category":"spam","status":"open","targetType":"message","reporterHandle":"peer","targetHandle":null,"createdAt":"2026-12-22T00:00:00Z"}]}"#
+        let overview = try JSONDecoder().decode(AdminOverview.self, from: Data(raw.utf8))
+        XCTAssertEqual(overview.stats.totalMembers, 42)
+        XCTAssertEqual(overview.dailySignups.first?.signups, 5)
+        XCTAssertNil(overview.reports.first?.targetHandle)
+        let people = ##"{"members":[{"handle":"owner","displayName":"Owner","avatarColor":"#112233","avatarUrl":null,"joinedAt":"2026-12-22T00:00:00Z","postCount":7,"status":"active","self":true},{"handle":"peer","displayName":"Peer","avatarColor":null,"avatarUrl":null,"joinedAt":"2026-12-22T00:00:00Z","postCount":1,"status":"suspended","self":false}],"total":2,"page":1,"pageSize":20}"##
+        let members = try JSONDecoder().decode(AdminMembers.self, from: Data(people.utf8))
+        XCTAssertTrue(try XCTUnwrap(members.members.first).isSelf)
+        XCTAssertEqual(members.members.last?.status, "suspended")
+        let roles = #"{"moderators":[{"handle":"peer","suspended":false}]}"#
+        XCTAssertEqual(try JSONDecoder().decode(AdminModerators.self, from:Data(roles.utf8)).moderators.first?.handle,"peer")
+        let response = #"{"ok":true,"handle":"peer","status":"suspended"}"#
+        XCTAssertEqual(try JSONDecoder().decode(AdminMutationResponse.self, from:Data(response.utf8)).status,"suspended")
+    }
+}
+
+extension ContractTests {
+    func testSignupAndResetPayloadsMatchWebsite() throws {
+        let signup = SignupInput(handle: "newmember", displayName: "New Member", email: "example@example.invalid", password: "synthetic123")
+        let payload = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(signup)) as? [String: String])
+        XCTAssertEqual(Set(payload.keys), ["handle", "displayName", "email", "password"])
+        let reset = ResetPasswordInput(login: "newmember", recoveryCode: "test-code", password: "replacement123")
+        let resetPayload = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(reset)) as? [String: String])
+        XCTAssertEqual(Set(resetPayload.keys), ["login", "recoveryCode", "password"])
+    }
+    func testSignupReturnsMemberAndRecoveryCodes() throws {
+        let raw = #"{"user":{"id":"synthetic","handle":"newmember","displayName":"New Member","role":"user"},"recoveryCodes":["TEST-CODE-1","TEST-CODE-2"]}"#
+        let result = try JSONDecoder().decode(SignupResult.self, from: Data(raw.utf8))
+        XCTAssertEqual(result.user.handle, "newmember")
+        XCTAssertEqual(result.recoveryCodes, ["TEST-CODE-1", "TEST-CODE-2"])
+        XCTAssertFalse(result.user.canModerate)
+    }
+    func testRecoveryResult() throws {
+        let raw = #"{"ok":true,"message":"Your password is updated. Sign in with the new password."}"#
+        let result = try JSONDecoder().decode(RecoveryResult.self, from: Data(raw.utf8))
+        XCTAssertTrue(result.ok)
+        XCTAssertTrue(result.message.contains("Sign in"))
+    }
+}

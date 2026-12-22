@@ -1,0 +1,1887 @@
+import SwiftUI
+import PhotosUI
+import UIKit
+import AVKit
+import UniformTypeIdentifiers
+import CoreTransferable
+
+@main struct GiverApp: App {
+    var body: some Scene {
+        WindowGroup { GiverRoot().tint(GiverColors.accent) }
+    }
+}
+
+@MainActor final class AppModel: ObservableObject {
+    let api: GiverAPI
+    init() {
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("--giver-preview") {
+            let config = URLSessionConfiguration.ephemeral
+            config.protocolClasses = [GiverPreviewProtocol.self]
+            api = GiverAPI(base: URL(string: "https://giver-preview.invalid")!, configuration: config)
+            return
+        }
+        #endif
+        api = GiverAPI()
+    }
+    @Published var member: Member?
+    @Published var starting = true
+    @Published var notice: String?
+
+    func restore() async {
+        defer { starting = false }
+        do { member = try await api.viewer() }
+        catch { present(error) }
+    }
+
+    func present(_ error: Error) {
+        if Task.isCancelled || (error as? URLError)?.code == .cancelled { return }
+        if (error as? APIError)?.status == 401, member != nil {
+            member = nil
+            notice = "Your session expired. Please sign in again."
+        } else {
+            notice = error.localizedDescription
+        }
+    }
+}
+
+struct GiverRoot: View {
+    @StateObject private var model = AppModel()
+    var body: some View {
+        Group {
+            if model.starting {
+                ProgressView("Connecting to Giv’er…")
+            } else if let member = model.member {
+                GiverHome(model: model, member: member).id(member.id)
+            } else {
+                SignInScreen(model: model)
+            }
+        }
+        .task { await model.restore() }
+        .alert("Giv’er", isPresented: Binding(
+            get: { model.notice != nil },
+            set: { if !$0 { model.notice = nil } }
+        )) { Button("OK") { model.notice = nil } } message: { Text(model.notice ?? "") }
+    }
+}
+
+struct SignInScreen: View {
+    @ObservedObject var model: AppModel
+    @State private var login = ""
+    @State private var password = ""
+    @State private var waiting = false
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    Image("GiverMark").resizable().scaledToFit().frame(width: 58, height: 58)
+                    Text("A quieter town square").font(.system(.title2, design: .serif).bold())
+                    Text("Sign in or join the Giv’er community.").foregroundStyle(.secondary)
+                }
+                Section("Sign in") {
+                    TextField("Handle or email", text: $login)
+                        .textContentType(.username)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                    SecureField("Password", text: $password).textContentType(.password)
+                    Button(waiting ? "Signing in…" : "Sign in") {
+                        waiting = true
+                        Task {
+                            defer { waiting = false }
+                            do {
+                                let member = try await model.api.signIn(login: login, password: password)
+                                password = ""
+                                model.member = member
+                            } catch { model.present(error) }
+                        }
+                    }.disabled(waiting || login.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || password.isEmpty)
+                }.disabled(waiting)
+                Section("New to Giv’er?") {
+                    NavigationLink("Create an account") { SignUpScreen(model: model) }
+                    NavigationLink("Reset your password") { ResetPasswordScreen(model: model) }
+                }.disabled(waiting)
+                Section("Privacy & community") {
+                    Link("Privacy & Safety Charter", destination: URL(string: "https://joingiver.ca/charter")!)
+                    Link("Contact Giv’er support", destination: URL(string: "mailto:wreil76@gmail.com")!)
+                }
+            }.navigationTitle("Giv’er")
+        }.preferredColorScheme(.dark)
+    }
+}
+
+struct SignUpScreen: View {
+    @ObservedObject var model: AppModel
+    @State private var handle = ""
+    @State private var displayName = ""
+    @State private var email = ""
+    @State private var password = ""
+    @State private var confirmed = false
+    @State private var waiting = false
+    @State private var result: SignupResult?
+    @State private var savedCodes = false
+    @State private var errorText: String?
+
+    var body: some View {
+        Form {
+            if let result {
+                Section("Save your recovery codes") {
+                    Text("Your account was created. Keep these one-time codes somewhere safe. They are the way to reset your password if you forget it. Do not share them.")
+                    ForEach(result.recoveryCodes.indices, id: \.self) { index in
+                        Text(result.recoveryCodes[index]).font(.system(.body, design: .monospaced)).textSelection(.enabled)
+                    }
+                    Toggle("I have saved my recovery codes", isOn: $savedCodes)
+                    Button("Continue to Giv’er") {
+                        model.member = result.user
+                        self.result = nil
+                    }.disabled(!savedCodes)
+                }
+            } else {
+                Section("Join Giv’er") {
+                    TextField("Handle", text: $handle)
+                        .textContentType(.username).textInputAutocapitalization(.never).autocorrectionDisabled()
+                    Text("3–20 letters, numbers, dots or underscores").font(.caption).foregroundStyle(.secondary)
+                    TextField("Display name", text: $displayName).textContentType(.nickname)
+                    TextField("Email", text: $email)
+                        .textContentType(.emailAddress).keyboardType(.emailAddress)
+                        .textInputAutocapitalization(.never).autocorrectionDisabled()
+                    SecureField("Password", text: $password).textContentType(.newPassword)
+                    Text("At least 10 characters, with a letter and a number.").font(.caption).foregroundStyle(.secondary)
+                }.disabled(waiting)
+                Section("Community rules") {
+                    Link("Read our Privacy & Safety Charter", destination: URL(string: "https://joingiver.ca/charter")!)
+                    Toggle("I agree to the Charter and will not post private information, harassment, threats or other abusive content.", isOn: $confirmed)
+                }.disabled(waiting)
+                Section {
+                    Button(waiting ? "Creating account…" : "Create account") {
+                        waiting = true; errorText = nil
+                        Task {
+                            defer { waiting = false }
+                            do {
+                                result = try await model.api.signUp(handle: handle, displayName: displayName, email: email, password: password)
+                                password = ""
+                            } catch { errorText = error.localizedDescription }
+                        }
+                    }.disabled(waiting || !confirmed || handle.isEmpty || displayName.isEmpty || email.isEmpty || password.count < 10)
+                    if let errorText { Text(errorText).foregroundStyle(.red) }
+                }
+            }
+        }
+        .navigationTitle(result == nil ? "Create account" : "Recovery codes")
+        .navigationBarBackButtonHidden(waiting || result != nil)
+    }
+}
+
+struct ResetPasswordScreen: View {
+    @Environment(\.dismiss) private var dismiss
+    @ObservedObject var model: AppModel
+    @State private var login = ""
+    @State private var recoveryCode = ""
+    @State private var password = ""
+    @State private var waiting = false
+    @State private var errorText: String?
+    @State private var success: String?
+    var body: some View {
+        Form {
+            if let success {
+                Section {
+                    Text(success)
+                    Button("Back to sign in") { dismiss() }
+                }
+            } else {
+                Section("Recover your account") {
+                    Text("Enter your handle or email and one unused recovery code.")
+                    TextField("Handle or email", text: $login)
+                        .textContentType(.username).textInputAutocapitalization(.never).autocorrectionDisabled()
+                    SecureField("Recovery code", text: $recoveryCode).textContentType(.oneTimeCode)
+                    SecureField("New password", text: $password).textContentType(.newPassword)
+                    Text("At least 10 characters, with a letter and a number.").font(.caption).foregroundStyle(.secondary)
+                    Button(waiting ? "Resetting…" : "Reset password") {
+                        waiting = true; errorText = nil
+                        Task {
+                            defer { waiting = false }
+                            do {
+                                success = try await model.api.resetPassword(login: login, recoveryCode: recoveryCode, password: password)
+                                password = ""; recoveryCode = ""
+                            } catch { errorText = error.localizedDescription }
+                        }
+                    }.disabled(waiting || login.isEmpty || recoveryCode.isEmpty || password.count < 10)
+                    if let errorText { Text(errorText).foregroundStyle(.red) }
+                }.disabled(waiting)
+            }
+        }.navigationTitle("Reset password").navigationBarBackButtonHidden(waiting)
+    }
+}
+
+struct GiverColors {
+    static func color(_ dark: UInt32, _ light: UInt32) -> Color {
+        Color(uiColor: UIColor { traits in
+            let hex = traits.userInterfaceStyle == .dark ? dark : light
+            return UIColor(red: CGFloat((hex >> 16) & 255) / 255,
+                           green: CGFloat((hex >> 8) & 255) / 255,
+                           blue: CGFloat(hex & 255) / 255, alpha: 1)
+        })
+    }
+    static let bg = color(0x101318, 0xf4f1ec)
+    static let panel = color(0x171c24, 0xfffdf9)
+    static let soft = color(0x1e2530, 0xebe6de)
+    static let line = color(0x2c3544, 0xd7d0c6)
+    static let ink = color(0xe7ebf1, 0x1c2128)
+    static let muted = color(0x9aa6b6, 0x5d6774)
+    static let accent = color(0xc4454f, 0xa3323c)
+    static let warning = color(0xd7b36a, 0x8a6230)
+}
+struct GiverPill: View {
+    let title: String
+    let selected: Bool
+    var body: some View {
+        Text(title).font(.subheadline.weight(.medium)).lineLimit(1)
+            .padding(.horizontal, 12).frame(minHeight: 44)
+            .foregroundStyle(selected ? Color.white : GiverColors.ink)
+            .background(selected ? GiverColors.accent : Color.clear, in: Capsule())
+            .overlay(Capsule().stroke(selected ? GiverColors.accent : GiverColors.line, lineWidth: 1))
+    }
+}
+enum MainArea: String, CaseIterable, Identifiable {
+    case home = "Home", search = "Search", messages = "Messages", alerts = "Alerts",
+         saved = "Saved", safety = "Safety", privacy = "Privacy", modTools = "Mod tools"
+    var id: String { rawValue }
+    var navigationIcon: String? {
+        switch self {
+        case .search: return "magnifyingglass"
+        case .messages: return "envelope"
+        case .alerts: return "flame"
+        default: return nil
+        }
+    }
+}
+struct GiverHome: View {
+    @ObservedObject var model: AppModel
+    let member: Member
+    @AppStorage("giver-native-light") private var light = false
+    @Environment(\.scenePhase) private var phase
+    @State private var section: MainArea = {
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("--giver-preview-alerts") { return .alerts }
+        if ProcessInfo.processInfo.arguments.contains("--giver-preview-messages") { return .messages }
+        if ProcessInfo.processInfo.arguments.contains("--giver-preview-admin") { return .privacy }
+        #endif
+        return .home
+    }()
+    @State private var alerts = 0
+    @State private var messages = 0
+    @State private var profile = false
+    @State private var signingOut = false
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 8) {
+                Button { section = .home } label: {
+                    HStack(spacing: 7) {
+                        Image("GiverMark").resizable().scaledToFit().frame(width: 32, height: 32)
+                        Text("Giv’er").font(.system(size: 23, weight: .semibold, design: .serif))
+                    }.foregroundStyle(GiverColors.ink)
+                }.buttonStyle(.plain)
+                Spacer()
+                Button { profile = true } label: {
+                    MemberAvatar(api: model.api, name: member.displayName, path: member.avatarUrl, color: member.avatarColor, size: 32)
+                }.accessibilityLabel("Your profile")
+                Button { light.toggle() } label: { GiverPill(title: light ? "Dark" : "Light", selected: false) }
+                Button {
+                    signingOut = true
+                    Task {
+                        defer { signingOut = false }
+                        do { try await model.api.signOut(); model.member = nil }
+                        catch { model.present(error) }
+                    }
+                } label: { GiverPill(title: "Sign out", selected: false) }.disabled(signingOut)
+            }.padding(.horizontal, 12).padding(.vertical, 5)
+                .background(GiverColors.panel)
+            Divider().overlay(GiverColors.line)
+            NavigationStack {
+                Group {
+                    switch section {
+                    case .home: FeedScreen(model: model, member: member)
+                    case .search: SearchScreen(model: model, member: member)
+                    case .messages: MessagesScreen(model: model, didRead: { Task { await refreshBadges() } })
+                    case .alerts: AlertsScreen(model: model, member: member, didRead: { Task { await refreshBadges() } })
+                    case .saved: SavedScreen(model: model, member: member)
+                    case .safety: SafetyScreen(model: model)
+                    case .privacy:
+                        #if DEBUG
+                        if ProcessInfo.processInfo.arguments.contains("--giver-preview-admin") && member.isAdmin == true {
+                            AdminScreen(model: model)
+                        } else {
+                            AccountScreen(model: model, member: member)
+                        }
+                        #else
+                        AccountScreen(model: model, member: member)
+                        #endif
+                    case .modTools: ModerationScreen(model: model)
+                    }
+                }.background(GiverColors.bg)
+            }.id(section)
+            Divider().overlay(GiverColors.line)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 0) {
+                    ForEach(MainArea.allCases.filter { $0 != .modTools || member.canModerate }) { item in
+                        let n = item == .alerts ? alerts : (item == .messages ? messages : 0)
+                        Button { section = item } label: {
+                            HStack(spacing: 3) {
+                                if let icon = item.navigationIcon {
+                                    Image(systemName: icon)
+                                        .font(.system(size: 19, weight: .semibold))
+                                        .accessibilityHidden(true)
+                                } else {
+                                    Text(item.rawValue).font(.caption.weight(.semibold))
+                                }
+                                if n > 0 {
+                                    Text(n > 99 ? "99+" : String(n)).font(.caption2.bold())
+                                        .padding(4).foregroundStyle(.white)
+                                        .background(GiverColors.accent, in: Capsule())
+                                }
+                            }.foregroundStyle(section == item ? GiverColors.accent : GiverColors.muted)
+                                .padding(.horizontal, 10).frame(minWidth: 44, minHeight: 48)
+                        }.buttonStyle(.plain)
+                            .accessibilityLabel(Text(item.rawValue))
+                            .accessibilityValue(Text(n > 0 ? "\(n) unread" : ""))
+                            .accessibilityAddTraits(section == item ? .isSelected : [])
+                    }
+                }.padding(.horizontal, 4)
+            }.background(GiverColors.panel)
+        }
+        .background(GiverColors.bg)
+        .preferredColorScheme(light ? .light : .dark)
+        .sheet(isPresented: $profile) {
+            NavigationStack { ProfileScreen(model: model, member: member).toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Done") { profile = false } }
+            } }
+        }
+        .task(id: phase) {
+            guard phase == .active else { return }
+            while !Task.isCancelled {
+                await refreshBadges()
+                do { try await Task.sleep(for: .seconds(15)) } catch { return }
+            }
+        }
+    }
+    private func refreshBadges() async {
+        if let count = try? await model.api.alertCount(), !Task.isCancelled { alerts = count }
+        if let count = try? await model.api.dmCount(), !Task.isCancelled { messages = count }
+    }
+}
+
+struct MemberAvatar: View {
+    let api: GiverAPI
+    let name: String
+    let path: String?
+    let color: String?
+    let size: CGFloat
+    @State private var photo: UIImage?
+    private var background: Color {
+        guard let color, let code = UInt32(color.trimmingCharacters(in: CharacterSet(charactersIn: "#")), radix: 16) else { return GiverColors.soft }
+        return Color(red: Double((code >> 16) & 255) / 255, green: Double((code >> 8) & 255) / 255, blue: Double(code & 255) / 255)
+    }
+    var body: some View {
+        ZStack {
+            Circle().fill(background)
+            if let photo { Image(uiImage: photo).resizable().scaledToFill() }
+            else { Text(String(name.prefix(1)).uppercased()).font(.headline).foregroundStyle(.white) }
+        }.frame(width: size, height: size).clipShape(Circle())
+            .accessibilityHidden(true)
+            .task(id: path) {
+                photo = nil
+                guard let path, let data = try? await api.imageData(path: path), !Task.isCancelled else { return }
+                photo = UIImage(data: data)
+            }
+    }
+}
+struct PhotoAttachment: View {
+    let api: GiverAPI
+    let id: String
+    var reportID: String? = nil
+    @State private var photo: UIImage?
+    @State private var failed = false
+    @State private var enlarged = false
+    var body: some View {
+        Group {
+            if let photo {
+                Button { enlarged = true } label: {
+                    Image(uiImage: photo).resizable().scaledToFit().frame(maxHeight: 350)
+                        .frame(maxWidth: .infinity).background(GiverColors.soft)
+                        .overlay(alignment: .bottomTrailing) {
+                            Image(systemName: "arrow.up.left.and.arrow.down.right").padding(8)
+                                .background(.black.opacity(0.7), in: RoundedRectangle(cornerRadius: 8))
+                                .foregroundStyle(.white).padding(6)
+                        }
+                }.buttonStyle(.plain).accessibilityLabel("Enlarge posted photo")
+                .fullScreenCover(isPresented: $enlarged) {
+                    ZStack(alignment: .topTrailing) {
+                        Color.black.ignoresSafeArea()
+                        Image(uiImage: photo).resizable().scaledToFit().frame(maxWidth: .infinity, maxHeight: .infinity)
+                        Button { enlarged = false } label: { Image(systemName: "xmark.circle.fill").font(.largeTitle).foregroundStyle(.white).padding() }
+                            .accessibilityLabel("Close photo")
+                    }
+                }
+            } else if failed { Label("Photo unavailable", systemImage: "photo").font(.caption).foregroundStyle(GiverColors.muted) }
+            else { ProgressView().frame(maxWidth: .infinity, minHeight: 90) }
+        }.clipShape(RoundedRectangle(cornerRadius: 14))
+        .task(id: id) {
+            photo = nil; failed = false
+            guard UUID(uuidString: id) != nil,
+                  let data = try? await api.imageData(path: "/api/media/" + id + (reportID.map { "?report=" + $0 } ?? "")), !Task.isCancelled,
+                  let decoded = UIImage(data: data) else { if !Task.isCancelled { failed = true }; return }
+            photo = decoded
+        }
+    }
+}
+struct VideoAttachment: View {
+    let api: GiverAPI
+    let id: String
+    var reportID: String? = nil
+    @Environment(\.scenePhase) private var phase
+    @State private var file: URL?
+    @State private var player: AVPlayer?
+    @State private var requested = false
+    @State private var failed = false
+    var body: some View {
+        Group {
+            if let player {
+                VideoPlayer(player: player).frame(height: 240)
+                    .clipShape(RoundedRectangle(cornerRadius: 12))
+            } else {
+                Button {
+                    failed = false; requested = true
+                } label: {
+                    HStack {
+                        Image(systemName: "play.circle.fill").font(.title2)
+                        Text(failed ? "Retry video" : requested ? "Loading video…" : "Play video")
+                    }.padding(16).frame(maxWidth: .infinity).background(GiverColors.soft, in: RoundedRectangle(cornerRadius: 12))
+                }.buttonStyle(.plain).disabled(requested)
+            }
+        }
+        .task(id: requested) {
+            guard requested else { return }
+            do {
+                let data = try await api.videoData(id: id, reportID: reportID)
+                guard !Task.isCancelled else { return }
+                let path = FileManager.default.temporaryDirectory.appendingPathComponent("giver-video-" + UUID().uuidString + ".mp4")
+                try data.write(to: path, options: [.atomic, .completeFileProtection])
+                file = path
+                let playback = AVPlayer(url: path)
+                player = playback; playback.play()
+            } catch {
+                if !Task.isCancelled { failed = true; requested = false }
+            }
+        }
+        .onChange(of: phase) { _, newPhase in if newPhase != .active { player?.pause() } }
+        .onDisappear {
+            player?.pause(); player = nil
+            if let file { try? FileManager.default.removeItem(at: file) }
+            file = nil; requested = false
+        }
+    }
+}
+
+// Read imported movie data only after checking its file size.
+struct SelectedVideo: Transferable {
+    let data: Data
+    static var transferRepresentation: some TransferRepresentation {
+        FileRepresentation(importedContentType: .movie) { source in
+            let size = try source.file.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
+            guard size > 0, size <= 20 * 1024 * 1024 else { throw APIError(status: 413, message: "Videos must be 20 MB or smaller.") }
+            return SelectedVideo(data: try Data(contentsOf: source.file))
+        }
+    }
+}
+struct FeedScreen: View {
+    @ObservedObject var model: AppModel
+    let member: Member
+    @State private var tab: FeedTab = .latest
+    @State private var canadaOnly = false
+    @State private var posts: [Post] = []
+    @State private var loading = true
+    @State private var compose = false
+    @State private var generation = 0
+    @State private var hiddenAuthors: Set<String> = []
+    @State private var seen: [String: Double] = [:]
+    private var seenKey: String { "giver-native-seen-" + member.id }
+
+    var body: some View {
+        ScrollView {
+            LazyVStack(spacing: 0) {
+                HStack {
+                    Text("Home").font(.system(size: 22, weight: .semibold, design: .serif))
+                    Spacer()
+                }.padding(.horizontal, 16).padding(.top, 14)
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(FeedTab.allCases) { item in
+                            Button { tab = item } label: { GiverPill(title: item.label, selected: tab == item) }.buttonStyle(.plain)
+                        }
+                    }.padding(.horizontal, 16).padding(.vertical, 10)
+                }
+                Divider().overlay(GiverColors.line)
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Button { canadaOnly = false } label: { GiverPill(title: "Anywhere", selected: !canadaOnly) }
+                        Button { canadaOnly = true } label: { GiverPill(title: "🇨🇦 Canada only", selected: canadaOnly) }
+                    }.buttonStyle(.plain)
+                    if canadaOnly { Text("Uses the author’s shared location. No GPS used.").font(.caption).foregroundStyle(GiverColors.muted) }
+                    if tab == .campfire { Text("Recent posts you haven’t seen here come first.").font(.caption).foregroundStyle(GiverColors.muted) }
+                }.frame(maxWidth: .infinity, alignment: .leading).padding(16)
+                Divider().overlay(GiverColors.line)
+                Button { compose = true } label: {
+                    VStack(alignment: .leading, spacing: 12) {
+                        Text("What’s the word, eh?")
+                            .font(.body).foregroundStyle(GiverColors.muted).frame(maxWidth: .infinity, minHeight: 65, alignment: .topLeading)
+                            .padding(12).overlay(RoundedRectangle(cornerRadius: 12).stroke(GiverColors.line))
+                        HStack {
+                            Label("Photo or video", systemImage: "photo.on.rectangle").foregroundStyle(GiverColors.muted)
+                            Spacer()
+                            GiverPill(title: "Full Send", selected: true)
+                        }
+                    }.padding(16)
+                }.buttonStyle(.plain)
+                Divider().overlay(GiverColors.line)
+                if let warning = member.warningNote { Text("Moderator warning: " + warning).foregroundStyle(GiverColors.warning).padding(16) }
+                if loading && posts.isEmpty { ProgressView("Loading feed…").padding(24) }
+                if !loading && posts.isEmpty {
+                    Text(canadaOnly ? "No Canadian posts here yet. Switch to Anywhere to see more." : "The feed is quiet.").foregroundStyle(GiverColors.muted).padding(24)
+                }
+                ForEach(posts) { post in
+                    PostTile(model: model, member: member, post: post, didBlock: { author in
+                        hiddenAuthors.insert(author.id); posts.removeAll { $0.author.id == author.id }
+                    })
+                    .task(id: tab) {
+                        guard tab == .campfire else { return }
+                        do { try await Task.sleep(for: .milliseconds(800)) } catch { return }
+                        seen[post.id] = Date().timeIntervalSince1970
+                        seen = Dictionary(uniqueKeysWithValues: seen.sorted { $0.value > $1.value }.prefix(250).map { ($0.key, $0.value) })
+                        UserDefaults.standard.set(seen, forKey: seenKey)
+                    }
+                    Divider().overlay(GiverColors.line)
+                }
+            }
+        }.background(GiverColors.bg)
+        .toolbar(.hidden, for: .navigationBar)
+        .refreshable { await load() }
+        .task(id: tab.rawValue + String(canadaOnly)) { await load(clear: true) }
+        .sheet(isPresented: $compose) { ComposeScreen(model: model) { Task { await load() } } }
+    }
+    private func load(clear: Bool = false) async {
+        generation += 1; let request = generation; let selection = tab
+        if clear { posts = [] }
+        loading = true; defer { if request == generation { loading = false } }
+        do {
+            let result = try await model.api.feed(selection, canadaOnly: canadaOnly)
+            guard !Task.isCancelled, request == generation else { return }
+            var ids = Set<String>()
+            let visible = result.filter { !hiddenAuthors.contains($0.author.id) && ids.insert($0.id).inserted }
+            let now = Date().timeIntervalSince1970
+            seen = (UserDefaults.standard.dictionary(forKey: seenKey) as? [String: Double] ?? seen).filter { $0.value > now - 604800 && $0.value <= now }
+            posts = selection == .campfire ? orderCampfire(visible, seen: Set(seen.keys)) : visible
+        } catch { if request == generation { model.present(error) } }
+    }
+}
+struct PostTile: View {
+    @ObservedObject var model: AppModel
+    let member: Member
+    @State var post: Post
+    var didBlock: (Member) -> Void = { _ in }
+    @State private var status: String?
+    @State private var busy = false
+    @State private var report: ReportTarget?
+    @State private var block = false
+    @State private var quote = false
+    @State private var suggest = false
+    @State private var views: Int?
+    private let reactions = [("like", "👍"), ("love", "❤️"), ("laugh", "😂"), ("wow", "😮"), ("sad", "😢"), ("cheer", "🙌")]
+    var body: some View {
+        HStack(alignment: .top, spacing: 11) {
+            NavigationLink { AnyView(ProfileScreen(model: model, member: post.author)) } label: {
+                MemberAvatar(api: model.api, name: post.author.displayName, path: post.author.avatarUrl, color: post.author.avatarColor, size: 42)
+            }.buttonStyle(.plain)
+            VStack(alignment: .leading, spacing: 7) {
+                if let by = post.boostedBy { Text("Boosted by @" + by).font(.caption).foregroundStyle(GiverColors.muted) }
+                HStack(alignment: .center, spacing: 6) {
+                    NavigationLink { AnyView(ProfileScreen(model: model, member: post.author)) } label: {
+                        Text(post.author.displayName).font(.subheadline.bold()).foregroundStyle(GiverColors.ink).lineLimit(1)
+                    }.buttonStyle(.plain)
+                    if member.id != post.author.id && post.removed != true && post.hidden != true {
+                        let follow = status ?? post.author.followStatus
+                        Button {
+                            guard follow == nil, !busy else { return }
+                            busy = true
+                            Task {
+                                defer { busy = false }
+                                do { status = try await model.api.follow(post.author.handle) }
+                                catch { model.present(error) }
+                            }
+                        } label: {
+                            Text(follow == "accepted" ? "Following" : follow == "pending" ? "Requested" : "Follow")
+                                .font(.caption2.weight(.semibold)).padding(.horizontal, 7).padding(.vertical, 6)
+                                .overlay(Capsule().stroke(GiverColors.line))
+                        }.buttonStyle(.plain).disabled(busy || follow != nil)
+                    }
+                    Spacer(minLength: 0)
+                    NavigationLink { AnyView(ThreadScreen(model: model, member: member, id: post.id)) } label: {
+                        Text("Open").font(.caption).foregroundStyle(GiverColors.muted)
+                    }.buttonStyle(.plain)
+                }
+                Text("@" + post.author.handle + (post.province.map { " · " + $0 } ?? ""))
+                    .font(.caption).foregroundStyle(GiverColors.muted)
+                if let date = parsePostDate(post.createdAt) {
+                    Text(date, style: .relative).font(.caption2).foregroundStyle(GiverColors.muted)
+                }
+                if post.removed == true { Text("This post was removed.").foregroundStyle(GiverColors.muted) }
+                else {
+                    if !post.body.isEmpty { Text(linkified(post.body)).font(.body).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }
+                    if post.hidden == true { Text("Hidden by moderation").font(.caption).foregroundStyle(GiverColors.warning) }
+                    if !(post.piiFlags ?? []).isEmpty { Text("Personal-info safeguard flagged this post").font(.caption).foregroundStyle(GiverColors.warning) }
+                    if let id = post.mediaId {
+                        if post.mediaKind == "video" { VideoAttachment(api: model.api, id: id) }
+                        else { PhotoAttachment(api: model.api, id: id) }
+                    }
+                    if post.giphyId != nil { Label("GIF attachment (web playback for now)", systemImage: "photo.on.rectangle").font(.caption).foregroundStyle(GiverColors.muted) }
+                    if let quoted = post.quote {
+                        VStack(alignment: .leading, spacing: 5) {
+                            if quoted.unavailable == true { Text("Quoted post unavailable.").foregroundStyle(GiverColors.muted) }
+                            else {
+                                Text(quoted.authorName + " @" + quoted.authorHandle).font(.caption.bold())
+                                Text(quoted.removed == true ? "Quoted post removed" : quoted.body).font(.subheadline)
+                            }
+                        }.padding(10).frame(maxWidth: .infinity, alignment: .leading)
+                            .overlay(RoundedRectangle(cornerRadius: 12).stroke(GiverColors.line))
+                    }
+                    if let note = post.contextNote, let body = note.body {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("Context note").font(.caption.bold())
+                            Text(linkified(body)).font(.subheadline)
+                            if let source = note.sourceUrl { Text(linkified(source)).font(.caption) }
+                        }.padding(10).frame(maxWidth: .infinity, alignment: .leading)
+                            .background(GiverColors.soft, in: RoundedRectangle(cornerRadius: 10))
+                    }
+                    HStack(spacing: 16) {
+                        Menu {
+                            ForEach(reactions.indices, id: \.self) { index in
+                                let choice = reactions[index]
+                                Button(choice.1 + " " + choice.0.capitalized) { update("reaction", choice.0) }
+                            }
+                            if post.reaction != nil { Button("Remove reaction") { update("reaction") } }
+                        } label: { Text((reactions.first(where: { $0.0 == post.reaction })?.1 ?? "👍") + " " + String(post.likeCount)) }
+                        Button { update("boost") } label: {
+                            Label(String(post.boostCount ?? 0), systemImage: "arrow.2.squarepath")
+                                .foregroundStyle(post.boosted == true ? GiverColors.accent : GiverColors.muted)
+                        }
+                        NavigationLink { AnyView(ThreadScreen(model: model, member: member, id: post.id)) } label: {
+                            Label(String(post.replyCount), systemImage: "bubble")
+                        }
+                        Button { update("bookmark") } label: { Image(systemName: post.bookmarked == true ? "bookmark.fill" : "bookmark") }
+                            .accessibilityLabel("Bookmark")
+                    }.font(.caption).foregroundStyle(GiverColors.muted).buttonStyle(.plain).frame(minHeight: 36)
+                    if post.canSuggestNote == true && post.hidden != true {
+                        Button("Suggest a Context Note") { suggest = true }
+                            .font(.caption).buttonStyle(.plain).foregroundStyle(GiverColors.accent).padding(.vertical, 6)
+                    }
+                    HStack {
+                        Button("Quote") { quote = true }.disabled(post.removed == true)
+                        Spacer()
+                        if member.id != post.author.id {
+                            Menu("Report") {
+                                Button("Report post") { report = ReportTarget(post: post, profile: false) }
+                                Button("Report account") { report = ReportTarget(post: post, profile: true) }
+                                Button("Block @"+post.author.handle, role: .destructive) { block = true }
+                            }
+                        }
+                        Spacer()
+                        Text("\(max(views ?? 0, post.viewCount ?? 0)) views")
+                    }.font(.caption).foregroundStyle(GiverColors.muted).buttonStyle(.plain).frame(minHeight: 32)
+                }
+            }.frame(maxWidth: .infinity, alignment: .leading)
+        }.padding(16).background(GiverColors.panel)
+        .sheet(item: $report) { ReportScreen(model: model, target: $0) }
+        .sheet(isPresented: $quote) { ComposeScreen(model: model, quoteOfId: post.id) {} }
+        .sheet(isPresented: $suggest) { SuggestNoteScreen(model: model, postId: post.id) }
+        .confirmationDialog("Block this account?", isPresented: $block) {
+            Button("Block @" + post.author.handle, role: .destructive) {
+                Task {
+                    do { try await model.api.block(post.author.handle); didBlock(post.author) }
+                    catch { model.present(error) }
+                }
+            }
+        } message: { Text("Blocking removes existing follow connections between you.") }
+        .task(id: post.id) {
+            guard member.id != post.author.id, post.hidden != true, post.removed != true else { return }
+            do { try await Task.sleep(for: .milliseconds(800)) } catch { return }
+            if let count = try? await model.api.viewed(post.id), !Task.isCancelled { views = count }
+        }
+    }
+    private func update(_ action: String, _ reaction: String? = nil) {
+        guard !busy else { return }; busy = true
+        Task {
+            defer { busy = false }
+            do { post = try await model.api.react(post.id, action: action, reaction: reaction) }
+            catch { model.present(error) }
+        }
+    }
+}
+
+func linkified(_ value: String) -> AttributedString {
+    var result = AttributedString(value)
+    if let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue) {
+        for match in detector.matches(in: value, range: NSRange(location: 0, length: (value as NSString).length)) {
+            guard let url = match.url, ["http", "https"].contains(url.scheme?.lowercased() ?? ""),
+                  let range = Range(match.range, in: value),
+                  let start = AttributedString.Index(range.lowerBound, within: result),
+                  let end = AttributedString.Index(range.upperBound, within: result) else { continue }
+            result[start..<end].link = url
+        }
+    }
+    return result
+}
+
+struct ComposeScreen: View {
+    @ObservedObject var model: AppModel
+    var replyToId: String? = nil
+    var quoteOfId: String? = nil
+    let didPublish: () -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var bodyText = ""
+    @State private var waiting = false
+    @State private var errorText: String?
+    @State private var photoItem: PhotosPickerItem?
+    @State private var photo: UIImage?
+    @State private var photoData: Data?
+    @State private var videoData: Data?
+    @State private var preparingMedia = false
+    @State private var uploaded: String?
+    @State private var replyControl = "everyone"
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    TextEditor(text: $bodyText).frame(minHeight: 125).scrollContentBackground(.hidden)
+                        .padding(8).overlay(RoundedRectangle(cornerRadius: 12).stroke(GiverColors.line))
+                        .accessibilityLabel("Post text")
+                    Text("\(bodyText.count) / 2000").font(.caption).foregroundStyle(GiverColors.muted)
+                    if let photo {
+                        Image(uiImage: photo).resizable().scaledToFit().frame(maxHeight: 220)
+                    }
+                    if let videoData { Label("Video selected (\(videoData.count / 1024 / 1024) MB)", systemImage: "video") }
+                    if photoData != nil || videoData != nil {
+                        Button("Remove attachment") {
+                            photoItem = nil; photo = nil; photoData = nil; videoData = nil; uploaded = nil; preparingMedia = false
+                        }
+                    }
+                    PhotosPicker(selection: $photoItem, matching: .any(of: [.images, .videos])) { Label("Add a photo or video", systemImage: "photo.on.rectangle") }
+                    if preparingMedia { ProgressView("Preparing attachment…") }
+                    Text("Photos up to 4 MB; videos up to 30 seconds, 20 MB and 1080p. Metadata is stripped on upload.").font(.caption).foregroundStyle(GiverColors.muted)
+                    Picker("Replies", selection: $replyControl) {
+                        Text("Everyone").tag("everyone")
+                        Text("People I follow").tag("following")
+                        Text("Mentioned only").tag("mentioned")
+                    }.pickerStyle(.menu)
+                    Text("If a post may contain private information, Giv’er asks you to edit it before trying again.")
+                        .font(.caption).foregroundStyle(GiverColors.muted)
+                    if let errorText { Text(errorText).foregroundStyle(.red) }
+                    Button { submit() } label: { GiverPill(title: waiting ? "Posting…" : "Full Send", selected: true).frame(maxWidth: .infinity, alignment: .trailing) }
+                        .disabled(waiting || preparingMedia || (bodyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && photoData == nil && videoData == nil && quoteOfId == nil) || bodyText.count > 2000)
+                }.padding(18).disabled(waiting)
+            }.background(GiverColors.bg).navigationTitle(replyToId != nil ? "Reply" : "New post").navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.disabled(waiting) } }
+            .interactiveDismissDisabled(waiting)
+            .task { replyControl = model.member?.replyPolicy ?? "everyone" }
+            .task(id: photoItem) {
+                guard let photoItem else { return }
+                errorText = nil; uploaded = nil; photo = nil; photoData = nil; videoData = nil
+                preparingMedia = true
+                defer { if !Task.isCancelled { preparingMedia = false } }
+                if photoItem.supportedContentTypes.contains(where: { $0.conforms(to: .movie) }) {
+                    do {
+                        guard let selected = try await photoItem.loadTransferable(type: SelectedVideo.self), !Task.isCancelled else { return }
+                        videoData = selected.data
+                    } catch { if !Task.isCancelled { errorText = error.localizedDescription } }
+                    return
+                }
+                guard let data = try? await photoItem.loadTransferable(type: Data.self),
+                      !Task.isCancelled, let image = UIImage(data: data) else {
+                    if !Task.isCancelled { errorText = "Could not open this photo." }; return
+                }
+                let scale = min(1, 1600 / max(image.size.width, image.size.height))
+                let size = CGSize(width: image.size.width * scale, height: image.size.height * scale)
+                let format = UIGraphicsImageRendererFormat(); format.scale = 1; format.opaque = true
+                let renderer = UIGraphicsImageRenderer(size: size, format: format)
+                let resized = renderer.image { _ in image.draw(in: CGRect(origin: .zero, size: size)) }
+                guard let jpg = resized.jpegData(compressionQuality: 0.8), jpg.count <= 4 * 1024 * 1024 else {
+                    errorText = "Photo is too large."; return
+                }
+                photo = resized; photoData = jpg
+            }
+        }
+    }
+    private func submit() {
+        waiting = true
+        Task {
+            defer { waiting = false }
+            do {
+                if let photoData, uploaded == nil { uploaded = try await model.api.uploadPhoto(photoData) }
+                if let videoData, uploaded == nil { uploaded = try await model.api.uploadVideo(videoData) }
+                try await model.api.publish(bodyText, replyControl: replyControl, mediaId: uploaded, replyToId: replyToId, quoteOfId: quoteOfId)
+                didPublish(); dismiss()
+            } catch {
+                if (error as? APIError)?.status == 401 { dismiss(); model.present(error) }
+                else { errorText = error.localizedDescription }
+            }
+        }
+    }
+}
+
+struct SuggestNoteScreen: View {
+    @ObservedObject var model: AppModel
+    let postId: String
+    @Environment(\.dismiss) private var dismiss
+    @State private var note = ""
+    @State private var source = ""
+    @State private var errorText: String?
+    @State private var waiting = false
+    @State private var sent = false
+    var body: some View {
+        NavigationStack {
+            Form {
+                Text("Add useful factual context with a public source. Don’t include private information or personal attacks.")
+                TextField("Your note", text: $note, axis: .vertical).lineLimit(3...8)
+                TextField("https://", text: $source).keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
+                if let errorText { Text(errorText).foregroundStyle(.red) }
+                Button(waiting ? "Sending…" : "Send for review") {
+                    waiting = true
+                    Task {
+                        defer { waiting = false }
+                        do { try await model.api.suggestNote(postId, body: note, source: source); sent = true }
+                        catch { errorText = error.localizedDescription }
+                    }
+                }.disabled(waiting || note.count < 20 || note.count > 500 || source.count > 1000 || !source.hasPrefix("https://"))
+            }.navigationTitle("Context Note").navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.disabled(waiting) } }
+            .alert("Sent for moderator review", isPresented: $sent) { Button("Done") { dismiss() } }
+        }
+    }
+}
+struct ThreadScreen: View {
+    @ObservedObject var model: AppModel
+    let member: Member
+    let id: String
+    @State private var data: ThreadResponse?
+    @State private var reply = false
+    @State private var failed = false
+    var body: some View {
+        ScrollView {
+            LazyVStack(spacing: 0) {
+                if let data {
+                    if data.post.replyToId != nil {
+                        if let parent = data.parent {
+                            Text("Original post").font(.caption).foregroundStyle(GiverColors.muted)
+                                .frame(maxWidth: .infinity, alignment: .leading).padding(12)
+                            PostTile(model: model, member: member, post: parent, didBlock: { _ in Task { await load() } })
+                            Text("Reply").font(.caption).foregroundStyle(GiverColors.muted)
+                                .frame(maxWidth: .infinity, alignment: .leading).padding(12)
+                        } else {
+                            Text("Original post unavailable").font(.caption).foregroundStyle(GiverColors.muted).padding(12)
+                        }
+                    }
+                    PostTile(model: model, member: member, post: data.post, didBlock: { _ in Task { await load() } })
+                    Button("Write a reply") { reply = true }.padding()
+                    ForEach(data.replies) { post in
+                        Divider()
+                        PostTile(model: model, member: member, post: post, didBlock: { _ in Task { await load() } })
+                    }
+                } else if failed { Text("This conversation is unavailable.").padding() }
+                else { ProgressView("Opening conversation…").padding() }
+            }
+        }.background(GiverColors.bg).navigationTitle("Conversation").navigationBarTitleDisplayMode(.inline)
+            .task { await load() }.refreshable { await load() }
+            .sheet(isPresented: $reply) { ComposeScreen(model: model, replyToId: id) { Task { await load() } } }
+    }
+    private func load() async {
+        do { data = try await model.api.thread(id); failed = false }
+        catch { data = nil; failed = true; model.present(error) }
+    }
+}
+
+struct SearchScreen: View {
+    @ObservedObject var model: AppModel
+    let member: Member
+    @State private var query = ""
+    @State private var result: SearchResponse?
+    var body: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    TextField("Posts and accounts", text: $query).textFieldStyle(.roundedBorder).submitLabel(.search)
+                        .onSubmit { Task { await load() } }
+                    Button("Search") { Task { await load() } }
+                }.padding(16)
+                if let result {
+                    ForEach(result.people) { person in
+                        NavigationLink { ProfileScreen(model: model, member: person) } label: {
+                            HStack {
+                                MemberAvatar(api: model.api, name: person.displayName, path: person.avatarUrl, color: person.avatarColor, size: 42)
+                                VStack(alignment: .leading) { Text(person.displayName).bold(); Text("@"+person.handle).font(.caption).foregroundStyle(GiverColors.muted) }
+                                Spacer()
+                            }.padding(.horizontal, 16)
+                        }.buttonStyle(.plain)
+                    }
+                    ForEach(result.posts) { post in
+                        PostTile(model: model, member: member, post: post, didBlock: { _ in Task { await load() } })
+                        Divider()
+                    }
+                    if result.people.isEmpty && result.posts.isEmpty { Text("Nothing found.").padding(16) }
+                }
+            }
+        }.background(GiverColors.bg).navigationTitle("Search").navigationBarTitleDisplayMode(.inline)
+    }
+    private func load() async {
+        let value = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !value.isEmpty else { result = nil; return }
+        do {
+            let response = try await model.api.search(String(value.prefix(80)))
+            if query.trimmingCharacters(in: .whitespacesAndNewlines) == value { result = response }
+        } catch { model.present(error) }
+    }
+}
+
+struct SavedScreen: View {
+    @ObservedObject var model: AppModel
+    let member: Member
+    @State private var posts: [Post]?
+    var body: some View {
+        ScrollView {
+            LazyVStack(spacing: 0) {
+                if let posts {
+                    if posts.isEmpty { Text("No saved posts yet.").padding(20) }
+                    ForEach(posts) { post in
+                        PostTile(model: model, member: member, post: post, didBlock: { _ in Task { await load() } })
+                        Divider()
+                    }
+                } else { ProgressView().padding() }
+            }
+        }.background(GiverColors.bg).navigationTitle("Saved").navigationBarTitleDisplayMode(.inline)
+            .task { await load() }.refreshable { await load() }
+    }
+    private func load() async {
+        do { posts = try await model.api.saved() } catch { model.present(error) }
+    }
+}
+
+struct AlertsScreen: View {
+    @ObservedObject var model: AppModel
+    let member: Member
+    let didRead: () -> Void
+    @State private var items: [AlertEntry]?
+    var body: some View {
+        ScrollView {
+            LazyVStack(spacing: 0) {
+                if let items {
+                    if items.isEmpty { Text("No notifications yet.").padding(20) }
+                    ForEach(items) { entry in
+                        NavigationLink { ThreadScreen(model: model, member: member, id: entry.postId) } label: {
+                            HStack(alignment: .top) {
+                                MemberAvatar(api: model.api, name: entry.displayName, path: entry.avatarUrl, color: entry.avatarColor, size: 42)
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(entry.displayName + " " + entry.action)
+                                    Text("@" + entry.handle).font(.caption).foregroundStyle(GiverColors.muted)
+                                }
+                                Spacer()
+                                if entry.unread { Circle().fill(GiverColors.accent).frame(width: 8, height: 8) }
+                            }.padding(16).frame(maxWidth: .infinity, alignment: .leading)
+                        }.buttonStyle(.plain)
+                        Divider()
+                    }
+                } else { ProgressView().padding() }
+            }
+        }.background(GiverColors.bg).navigationTitle("Alerts").navigationBarTitleDisplayMode(.inline)
+            .task { await load() }.refreshable { await load() }
+    }
+    private func load() async {
+        do {
+            let response = try await model.api.alerts()
+            guard !Task.isCancelled else { return }
+            items = response.items
+            if !response.through.isEmpty {
+                try await model.api.markAlerts(response.through)
+                didRead()
+            }
+        } catch { model.present(error) }
+    }
+}
+
+struct MessagesScreen: View {
+    @ObservedObject var model: AppModel
+    let didRead: () -> Void
+    @State private var entries: [DMEntry]?
+    @State private var handle = ""
+    @State private var target: String?
+    var body: some View {
+        ScrollView {
+            LazyVStack(spacing: 0) {
+                HStack {
+                    TextField("@handle", text: $handle).textFieldStyle(.roundedBorder)
+                        .textInputAutocapitalization(.never).autocorrectionDisabled()
+                    Button("Open chat") {
+                        let value = handle.trimmingCharacters(in: CharacterSet(charactersIn: "@ ").union(.whitespacesAndNewlines)).lowercased()
+                        if value.range(of: "^[a-z0-9._]{3,20}$", options: .regularExpression) != nil { target = value }
+                    }
+                }.padding(16)
+                if let entries {
+                    if entries.isEmpty { Text("No conversations yet.").padding(20) }
+                    ForEach(entries) { item in
+                        NavigationLink {
+                            ConversationScreen(model: model, handle: item.handle, didRead: didRead)
+                        } label: {
+                            HStack {
+                                MemberAvatar(api: model.api, name: item.displayName, path: item.avatarUrl, color: item.avatarColor, size: 42)
+                                VStack(alignment: .leading) { Text(item.displayName).bold(); Text("@"+item.handle).font(.caption).foregroundStyle(GiverColors.muted) }
+                                Spacer()
+                                if item.unread { Text("New").foregroundStyle(GiverColors.accent).font(.caption.bold()) }
+                            }.padding(16)
+                        }.buttonStyle(.plain)
+                        Divider()
+                    }
+                } else { ProgressView().padding() }
+            }
+        }.background(GiverColors.bg).navigationTitle("Messages").navigationBarTitleDisplayMode(.inline)
+            .navigationDestination(item: $target) { name in ConversationScreen(model: model, handle: name, didRead: didRead) }
+            .task {
+                while !Task.isCancelled {
+                    await load()
+                    do { try await Task.sleep(for: .seconds(15)) } catch { return }
+                }
+            }.refreshable { await load() }
+    }
+    private func load() async {
+        do { entries = try await model.api.messages() } catch { model.present(error) }
+    }
+}
+struct ConversationScreen: View {
+    @ObservedObject var model: AppModel
+    let handle: String
+    let didRead: () -> Void
+    @State private var thread: DMThread?
+    @State private var text = ""
+    @State private var sending = false
+    @State private var report: DMMessage?
+    @State private var block = false
+    @Environment(\.dismiss) private var dismiss
+    var body: some View {
+        VStack(spacing: 0) {
+            ScrollView {
+                LazyVStack(spacing: 10) {
+                    if let thread {
+                        if thread.older { Text("Showing the latest messages.").font(.caption).foregroundStyle(GiverColors.muted) }
+                        ForEach(thread.messages) { message in
+                            Text(linkified(message.body)).padding(12)
+                                .background(message.outgoing ? GiverColors.accent.opacity(0.28) : GiverColors.soft, in: RoundedRectangle(cornerRadius: 14))
+                                .frame(maxWidth: .infinity, alignment: message.outgoing ? .trailing : .leading)
+                            if !message.outgoing {
+                                Button("Report message") { report = message }
+                                    .font(.caption).foregroundStyle(GiverColors.muted)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                        }
+                    } else { ProgressView() }
+                }.padding(16)
+            }.refreshable { await load() }
+            if thread?.canSend == false { Text("This account isn’t accepting messages from you.").foregroundStyle(GiverColors.muted).padding() }
+            else if thread?.canSend == true {
+                HStack {
+                    TextField("Write a message", text: $text, axis: .vertical).textFieldStyle(.roundedBorder).lineLimit(1...4)
+                    Button("Send") {
+                        sending = true; let body = text
+                        Task {
+                            defer { sending = false }
+                            do { try await model.api.sendMessage(handle, body: body); text = ""; await load() }
+                            catch { model.present(error) }
+                        }
+                    }.disabled(sending || text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || text.count > 2000)
+                }.padding(12).background(GiverColors.panel)
+            }
+        }.background(GiverColors.bg).navigationTitle("@" + handle).navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Menu("Safety") { Button("Block @"+handle, role: .destructive) { block = true } }
+                }
+            }
+            .sheet(item: $report) { DMReportScreen(model: model, messageId: $0.id) }
+            .confirmationDialog("Block this account?", isPresented: $block) {
+                Button("Block @"+handle, role: .destructive) {
+                    Task {
+                        do { try await model.api.block(handle); didRead(); dismiss() }
+                        catch { model.present(error) }
+                    }
+                }
+            } message: { Text("Blocking ends contact with this account.") }
+            .task {
+                while !Task.isCancelled {
+                    await load()
+                    do { try await Task.sleep(for: .seconds(15)) } catch { return }
+                }
+            }
+    }
+    private func load() async {
+        do {
+            let response = try await model.api.conversation(handle)
+            guard !Task.isCancelled else { return }
+            thread = response
+            if let latest = response.messages.last(where: { !$0.outgoing && $0.unread == true }) {
+                try await model.api.markConversation(handle, through: latest.id)
+                didRead()
+            }
+        } catch { model.present(error) }
+    }
+}
+
+struct DMReportScreen: View {
+    @ObservedObject var model: AppModel
+    let messageId: String
+    @Environment(\.dismiss) private var dismiss
+    @State private var category: ReportCategory?
+    @State private var details = ""
+    @State private var waiting = false
+    @State private var sent = false
+    @State private var errorText: String?
+    var body: some View {
+        NavigationStack {
+            Form {
+                Text("Only this reported message and your optional explanation will be shared with moderators.")
+                Picker("Reason", selection: $category) {
+                    Text("Choose a reason").tag(ReportCategory?.none)
+                    ForEach(ReportCategory.allCases) { Text($0.rawValue.capitalized).tag(Optional($0)) }
+                }
+                TextField("Optional explanation", text: $details, axis: .vertical)
+                if let errorText { Text(errorText).foregroundStyle(.red) }
+                Button(waiting ? "Sending…" : "Submit report") {
+                    guard let category else { return }
+                    waiting = true
+                    Task {
+                        defer { waiting = false }
+                        do { try await model.api.reportMessage(messageId, category: category.rawValue, details: details); sent = true }
+                        catch { errorText = error.localizedDescription }
+                    }
+                }.disabled(waiting || category == nil || details.count > 500)
+            }.navigationTitle("Report message").navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.disabled(waiting) } }
+            .alert("Report received", isPresented: $sent) { Button("Done") { dismiss() } } message: { Text("You can view its status in Safety.") }
+        }
+    }
+}
+struct ReportTarget: Identifiable {
+    let post: Post
+    let profile: Bool
+    var id: String { profile ? "profile:\(post.author.id)" : "post:\(post.id)" }
+}
+
+struct ReportScreen: View {
+    @ObservedObject var model: AppModel
+    let target: ReportTarget
+    @Environment(\.dismiss) private var dismiss
+    @State private var category: ReportCategory?
+    @State private var details = ""
+    @State private var waiting = false
+    @State private var errorText: String?
+    @State private var sent = false
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("Reporting") {
+                    Text(target.profile ? "Account @\(target.post.author.handle)" : "Post by @\(target.post.author.handle)")
+                    Picker("Reason", selection: $category) {
+                        Text("Choose a reason").tag(ReportCategory?.none)
+                        ForEach(ReportCategory.allCases) { Text($0.rawValue.capitalized).tag(Optional($0)) }
+                    }
+                    TextField("Details for the moderator (optional)", text: $details, axis: .vertical)
+                    Text("Please don’t repeat someone’s private information in this field.").font(.footnote)
+                }.disabled(waiting)
+                if let errorText { Text(errorText).foregroundStyle(.red) }
+            }
+            .navigationTitle("Send a report").navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.disabled(waiting) }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(waiting ? "Sending…" : "Send") {
+                        guard let category else { return }
+                        waiting = true
+                        Task {
+                            defer { waiting = false }
+                            let input = ReportInput(targetType: target.profile ? "profile" : "post", category: category.rawValue,
+                                                    details: details, postId: target.profile ? nil : target.post.id,
+                                                    handle: target.profile ? target.post.author.handle : nil)
+                            do { try await model.api.report(input); sent = true }
+                            catch {
+                                if (error as? APIError)?.status == 401 { dismiss(); model.present(error) }
+                                else { errorText = error.localizedDescription }
+                            }
+                        }
+                    }.disabled(category == nil || waiting || sent || details.count > 500)
+                }
+            }.interactiveDismissDisabled(waiting)
+            .alert("Report sent", isPresented: $sent) {
+                Button("Done") { dismiss() }
+            } message: { Text("You can check its status in the Safety Center.") }
+        }
+    }
+}
+
+struct SafetyScreen: View {
+    @ObservedObject var model: AppModel
+    @State private var reports: [SafetyReport] = []
+    @State private var loading = true
+
+    var body: some View {
+        List {
+            Section("My reports") {
+                if loading && reports.isEmpty { ProgressView("Loading reports…") }
+                if !loading && reports.isEmpty { Text("No reports filed. Pull down to refresh.").foregroundStyle(.secondary) }
+                ForEach(reports) { report in
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(report.category.capitalized).font(.headline)
+                        Text("\(report.target_type.capitalized) · \(report.status.capitalized)")
+                            .foregroundStyle(.secondary)
+                        if let outcome = report.outcome { Text("Outcome: \(outcome)") }
+                        if let note = report.moderator_note { Text("Moderator note: \(note)") }
+                    }
+                }
+            }
+        }.navigationTitle("Safety Center").task { await load() }.refreshable { await load() }
+    }
+
+    private func load() async {
+        defer { loading = false }
+        do { reports = try await model.api.reports() }
+        catch { model.present(error) }
+    }
+}
+
+struct ModerationScreen: View {
+    @ObservedObject var model: AppModel
+    var showAdminLink = true
+    @State private var notesMode = false
+    var body: some View {
+        if model.member?.canModerate == true {
+            VStack(spacing: 0) {
+                HStack {
+                    Button { notesMode = false } label: { GiverPill(title: "Reports", selected: !notesMode) }
+                    Button { notesMode = true } label: { GiverPill(title: "Context Notes", selected: notesMode) }
+                    if showAdminLink && model.member?.isAdmin == true {
+                        NavigationLink { AdminScreen(model: model) } label: { GiverPill(title: "Admin", selected: false) }
+                    }
+                }.buttonStyle(.plain).padding(12)
+                Divider()
+                if notesMode { ContextReviewScreen(model: model) }
+                else { ModReportsScreen(model: model) }
+            }.background(GiverColors.bg).navigationTitle("Mod tools").navigationBarTitleDisplayMode(.inline)
+        } else { Text("Moderator access required.").padding() }
+    }
+}
+struct ModReportsScreen: View {
+    @ObservedObject var model: AppModel
+    @State private var reports: [ModReport]?
+    var body: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 0) {
+                if let reports {
+                    if reports.isEmpty { Text("No reports in the queue.").padding(20) }
+                    ForEach(reports) { item in
+                        ModReportRow(model: model, report: item, refresh: { Task { await load() } })
+                        Divider()
+                    }
+                } else { ProgressView("Loading reports…").padding() }
+            }
+        }.task { await load() }.refreshable { await load() }
+    }
+    private func load() async {
+        do { reports = try await model.api.moderationQueue() }
+        catch { reports = nil; model.present(error) }
+    }
+}
+struct ModReportRow: View {
+    @ObservedObject var model: AppModel
+    let report: ModReport
+    let refresh: () -> Void
+    @State private var note = ""
+    @State private var pending: String?
+    @State private var busy = false
+    private let actions: [(String,String)] = [("review","Mark reviewing"),("hide","Hide post"),("remove","Remove post"),("warn","Warn user"),("suspend","Suspend account"),("dismiss","Dismiss report")]
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack { Text(report.category.capitalized).bold(); Spacer(); Text(report.status.capitalized).font(.caption).foregroundStyle(GiverColors.muted) }
+            Text("Reported by @"+report.reporter_handle+(report.target_handle.map { " · target @"+$0 } ?? "")).font(.caption).foregroundStyle(GiverColors.muted)
+            if let evidence = report.message_evidence { Text("Reported direct message").font(.caption.bold()); Text(evidence) }
+            else if let body = report.post_body { Text(body) }
+            if let mediaID = report.media_id, report.post_removed != true {
+                if report.media_mime == "video/mp4" { VideoAttachment(api:model.api, id:mediaID, reportID:report.id) }
+                else { PhotoAttachment(api:model.api, id:mediaID, reportID:report.id) }
+            }
+            if !report.details.isEmpty { Text("Details: "+report.details).font(.subheadline) }
+            if let outcome = report.outcome { Text("Outcome: "+outcome).font(.caption) }
+            if report.status == "open" || report.status == "reviewing" {
+                TextField("Written reason (required for warnings, suspensions and dismissals)", text: $note, axis: .vertical)
+                    .textFieldStyle(.roundedBorder).lineLimit(2...5)
+                Menu("Choose moderation action") {
+                    ForEach(actions.indices, id: \.self) { index in
+                        let action = actions[index]
+                        if (action.0 != "hide" && action.0 != "remove") || report.post_id != nil {
+                            Button(action.1) { pending = action.0 }
+                                .disabled(["warn","suspend","dismiss"].contains(action.0) && note.trimmingCharacters(in:.whitespacesAndNewlines).count < 4)
+                        }
+                    }
+                }.disabled(busy || note.count > 500)
+            }
+        }.padding(16)
+        .confirmationDialog("Confirm moderation action", isPresented: Binding(get:{pending != nil},set:{if !$0 { pending = nil }}), presenting: pending) { action in
+            Button(actions.first(where:{$0.0 == action})?.1 ?? "Confirm", role: ["remove","suspend"].contains(action) ? .destructive : nil) {
+                busy = true
+                Task {
+                    defer { busy = false }
+                    do { try await model.api.moderate(report.id, action:action, note:note); refresh() }
+                    catch { model.present(error) }
+                }
+            }
+        } message: { _ in Text("This action affects the reported account or post. Review the evidence before confirming.") }
+    }
+}
+struct ContextReviewScreen: View {
+    @ObservedObject var model: AppModel
+    @State private var status = "pending"
+    @State private var page = 1
+    @State private var queue: ReviewQueue?
+    @State private var target: ReviewNote?
+    @State private var action = ""
+    @State private var busy = false
+    var body: some View {
+        ScrollView {
+            LazyVStack(alignment:.leading, spacing: 10) {
+                Picker("Review queue", selection: $status) { Text("Pending").tag("pending"); Text("Published").tag("published") }
+                    .pickerStyle(.segmented).onChange(of:status) { _,_ in page = 1 }.padding()
+                Text("Check that a public source supports the note and that the note adds useful context without personal information.").font(.caption).padding(.horizontal)
+                if let queue {
+                    if queue.notes.isEmpty { Text("No notes here yet.").padding() }
+                    ForEach(queue.notes) { item in
+                        VStack(alignment:.leading, spacing:8) {
+                            Text("Post by @"+item.post_handle).font(.subheadline.bold())
+                            Text(item.post_body.isEmpty ? "Media post" : item.post_body)
+                            Text("Context Note").font(.caption.bold())
+                            Text(item.body)
+                            if let source = URL(string:item.source_url), source.scheme == "https", source.host != nil {
+                                Link("Check source",destination:source)
+                            }
+                            if item.conflict { Text("Another moderator must review this note.").font(.caption).foregroundStyle(GiverColors.muted) }
+                            else if item.status == "pending" {
+                                HStack {
+                                    Button("Publish") { target = item; action = "publish" }.disabled(busy)
+                                    Button("Decline") { target = item; action = "decline" }.disabled(busy)
+                                }
+                            } else { Button("Withdraw") { target = item; action = "withdraw" }.disabled(busy) }
+                        }.padding(16)
+                        Divider()
+                    }
+                    HStack {
+                        Button("Previous") { page -= 1 }.disabled(page <= 1)
+                        Spacer()
+                        Text("Page \(page)").font(.caption)
+                        Spacer()
+                        Button("Next") { page += 1 }.disabled(!queue.hasMore)
+                    }.padding()
+                } else { ProgressView().padding() }
+            }
+        }.task(id:status+String(page)) { await load() }.refreshable { await load() }
+        .confirmationDialog("Confirm note review?", isPresented:Binding(get:{target != nil},set:{if !$0 {target = nil}}),presenting:target) { item in
+            Button(action.capitalized) {
+                busy = true; let selected = action
+                Task {
+                    defer { busy = false }
+                    do { try await model.api.reviewNote(item.id,action:selected); await load() }
+                    catch { model.present(error) }
+                }
+            }
+        }
+    }
+    private func load() async {
+        queue = nil
+        let requested = status, selectedPage = page
+        do {
+            let result = try await model.api.contextReview(status:requested,page:selectedPage)
+            if !Task.isCancelled && status == requested && page == selectedPage { queue = result }
+        } catch { model.present(error) }
+    }
+}
+
+private struct AdminFilter: Equatable {
+    var query = ""
+    var status = "all"
+    var page = 1
+}
+private struct AdminAction: Identifiable {
+    enum Kind: Equatable { case suspend, unsuspend, grantModerator, revokeModerator }
+    let kind: Kind
+    let handle: String
+    var id: String { title + handle }
+    var title: String {
+        switch kind {
+        case .suspend: return "Suspend"
+        case .unsuspend: return "Unsuspend"
+        case .grantModerator: return "Grant moderator access"
+        case .revokeModerator: return "Revoke moderator access"
+        }
+    }
+    var destructive: Bool { kind == .suspend || kind == .revokeModerator }
+    var detail: String {
+        switch kind {
+        case .suspend: return "This signs @\(handle) out and prevents access until you unsuspend the account."
+        case .unsuspend: return "This restores access for @\(handle)."
+        case .grantModerator: return "This allows @\(handle) to review reports and context notes. Owner access stays separate."
+        case .revokeModerator: return "This removes moderator tools from @\(handle)."
+        }
+    }
+}
+struct AdminScreen: View {
+    @ObservedObject var model: AppModel
+    @State private var overview: AdminOverview?
+    @State private var members: AdminMembers?
+    @State private var moderators: [AdminModerator] = []
+    @State private var query = ""
+    @State private var filter = AdminFilter()
+    @State private var moderatorHandle = ""
+    @State private var pending: AdminAction?
+    @State private var busy = false
+    @State private var loading = true
+    @State private var denied = false
+    @State private var errorText: String?
+    private var exactHandle: String {
+        let value = moderatorHandle.trimmingCharacters(in: .whitespacesAndNewlines)
+        return value.hasPrefix("@") ? String(value.dropFirst()) : value
+    }
+    private var canGrant: Bool {
+        exactHandle != model.member?.handle && exactHandle.range(of: "^[a-z0-9._]{3,20}$", options: .regularExpression) != nil
+    }
+    var body: some View {
+        Group {
+            if model.member?.isAdmin == true && !denied {
+                Form {
+                    Section {
+                        Text("Your dashboard shows public profile details and totals only. Email addresses, device information and private activity stay hidden.")
+                            .font(.footnote).foregroundStyle(.secondary)
+                        if loading { ProgressView("Updating Admin…") }
+                        if let errorText { Text(errorText).foregroundStyle(.red); Button("Try again") { Task { await load() } }.disabled(busy) }
+                    }
+                    if let overview { stats(overview.stats); signups(overview.dailySignups) }
+                    moderatorSection
+                    memberSection
+                    if let overview { reportSection(overview.reports) }
+                }.refreshable { await load() }
+            } else {
+                ContentUnavailableView("Owner access required", systemImage:"lock.shield")
+            }
+        }
+        .navigationTitle("Admin").navigationBarTitleDisplayMode(.inline)
+        .task(id: filter) { await load() }
+        .confirmationDialog("Confirm account change", isPresented: Binding(get:{ pending != nil }, set:{ if !$0 { pending = nil } }), titleVisibility: .visible, presenting: pending) { action in
+            Button(action.title + " @" + action.handle, role: action.destructive ? .destructive : nil) {
+                busy = true
+                Task { await perform(action) }
+            }
+            Button("Cancel", role: .cancel) { }
+        } message: { action in Text(action.detail) }
+    }
+    private func stats(_ stats: AdminStats) -> some View {
+        Section("Giv’er at a glance") {
+            LabeledContent("Members", value: String(stats.totalMembers))
+            LabeledContent("New in 24 hours", value: String(stats.signups24h))
+            LabeledContent("New in 7 days", value: String(stats.signups7d))
+            LabeledContent("New in 30 days", value: String(stats.signups30d))
+            LabeledContent("Posts", value: String(stats.totalPosts))
+            LabeledContent("Open reports", value: String(stats.openReports))
+        }
+    }
+    private func signups(_ items: [AdminSignup]) -> some View {
+        Section("Daily signups · last 14 days") {
+            let peak = max(1, items.map(\.signups).max() ?? 1)
+            HStack(alignment: .bottom, spacing: 3) {
+                ForEach(items) { item in
+                    VStack(spacing: 4) {
+                        Text(String(item.signups)).font(.caption2).minimumScaleFactor(0.5).lineLimit(1)
+                        RoundedRectangle(cornerRadius: 3).fill(GiverColors.accent).frame(height: max(3, CGFloat(item.signups) / CGFloat(peak) * 70))
+                        Text(String(item.day.suffix(2))).font(.system(size: 8))
+                    }.frame(maxWidth: .infinity)
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel("\(item.day), \(item.signups) signups")
+                }
+            }.padding(.vertical, 6)
+        }
+    }
+    private var moderatorSection: some View {
+        Section("Moderator access") {
+            TextField("Exact @handle", text: $moderatorHandle).textInputAutocapitalization(.never).autocorrectionDisabled()
+            Button("Grant moderator access") { pending = AdminAction(kind: .grantModerator, handle: exactHandle) }.disabled(!canGrant || busy || loading)
+            if !loading && moderators.isEmpty { Text("No moderators.").foregroundStyle(.secondary) }
+            ForEach(moderators) { moderator in
+                HStack {
+                    VStack(alignment: .leading) {
+                        Text("@" + moderator.handle)
+                        if moderator.suspended { Text("Suspended").font(.caption).foregroundStyle(.secondary) }
+                    }
+                    Spacer()
+                    if moderator.handle != model.member?.handle {
+                        Button("Revoke", role:.destructive) { pending = AdminAction(kind:.revokeModerator,handle:moderator.handle) }.buttonStyle(.borderless).disabled(busy || loading)
+                    }
+                }
+            }
+        }
+    }
+    private var memberSection: some View {
+        Section("Recent members") {
+            TextField("Search handle or display name", text:$query).autocorrectionDisabled().onSubmit(search)
+            Button("Search", action:search).disabled(busy || loading)
+            Picker("Accounts", selection: Binding(get:{filter.status},set:{value in filter = AdminFilter(query:filter.query,status:value,page:1)})) {
+                Text("All").tag("all"); Text("Active").tag("active"); Text("Suspended").tag("suspended")
+            }.pickerStyle(.segmented).disabled(busy || loading)
+            if let members {
+                if members.members.isEmpty { Text("No members match.").foregroundStyle(.secondary) }
+                ForEach(members.members) { member in
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack(spacing: 8) {
+                            MemberAvatar(api:model.api,name:member.displayName,path:member.avatarUrl,color:member.avatarColor,size:36)
+                            VStack(alignment:.leading) {
+                                Text(member.displayName).bold(); Text("@"+member.handle).font(.caption).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Text(member.status.capitalized).font(.caption).foregroundStyle(.secondary)
+                        }
+                        Text("Joined \(formattedDate(member.joinedAt)) · \(member.postCount) posts").font(.caption).foregroundStyle(.secondary)
+                        if member.isSelf { Text("You").font(.caption).foregroundStyle(.secondary) }
+                        else {
+                            let suspended = member.status == "suspended"
+                            Button(suspended ? "Unsuspend" : "Suspend", role: suspended ? nil : .destructive) {
+                                pending = AdminAction(kind: suspended ? .unsuspend : .suspend, handle:member.handle)
+                            }.buttonStyle(.borderless).disabled(busy || loading)
+                        }
+                    }
+                }
+                if members.pageSize > 0 && members.total > members.pageSize {
+                    let count = max(1, Int(ceil(Double(members.total)/Double(members.pageSize))))
+                    HStack {
+                        Button("Previous") { filter.page -= 1 }.disabled(busy || loading || filter.page <= 1)
+                        Spacer(); Text("Page \(filter.page) of \(count)").font(.caption); Spacer()
+                        Button("Next") { filter.page += 1 }.disabled(busy || loading || filter.page >= count)
+                    }.buttonStyle(.borderless)
+                }
+            }
+        }
+    }
+    private func reportSection(_ reports: [AdminReport]) -> some View {
+        Section("Moderation queue") {
+            NavigationLink { ModerationScreen(model:model, showAdminLink:false) } label: { Label("Review reports and context notes", systemImage:"checkmark.shield") }
+            if reports.isEmpty { Text("No open reports.").foregroundStyle(.secondary) }
+            ForEach(reports) { report in
+                VStack(alignment:.leading,spacing:4) {
+                    Text(report.category.capitalized).bold()
+                    Text("\(report.targetType.capitalized) report · \(report.status.capitalized)").font(.caption)
+                    Text("From @\(report.reporterHandle)" + (report.targetHandle.map { " · for @"+$0 } ?? "")).font(.caption).foregroundStyle(.secondary)
+                    Text(formattedDate(report.createdAt)).font(.caption).foregroundStyle(.secondary)
+                    if let target = report.targetHandle, target != model.member?.handle {
+                        Button("Suspend @"+target, role:.destructive) { pending = AdminAction(kind:.suspend,handle:target) }.buttonStyle(.borderless).disabled(busy || loading)
+                    }
+                }
+            }
+        }
+    }
+    private func formattedDate(_ raw: String) -> String { parsePostDate(raw)?.formatted(date: .abbreviated, time: .omitted) ?? raw }
+    private func search() {
+        let requested = AdminFilter(query:String(query.trimmingCharacters(in:.whitespacesAndNewlines).prefix(50)),status:filter.status,page:1)
+        if requested == filter { Task { await load() } } else { filter = requested }
+    }
+    private func load() async {
+        guard model.member?.isAdmin == true else { return }
+        let request = filter
+        loading = true; errorText = nil
+        defer { if request == filter { loading = false } }
+        do {
+            let viewer = try await model.api.viewer()
+            guard !Task.isCancelled else { return }
+            model.member = viewer
+            guard viewer?.isAdmin == true else { clear(); return }
+            let nextOverview = try await model.api.adminOverview()
+            let nextMembers = try await model.api.adminMembers(query:request.query,status:request.status,page:request.page)
+            let nextModerators = try await model.api.adminModerators()
+            guard !Task.isCancelled && request == filter else { return }
+            overview = nextOverview; members = nextMembers; moderators = nextModerators
+        } catch { if !Task.isCancelled && request == filter { handleError(error) } }
+    }
+    private func perform(_ action: AdminAction) async {
+        defer { busy = false }
+        guard model.member?.isAdmin == true && !denied, action.handle != model.member?.handle else { return }
+        do {
+            let viewer = try await model.api.viewer()
+            model.member = viewer
+            guard viewer?.isAdmin == true, action.handle != viewer?.handle else { clear(); return }
+            switch action.kind {
+            case .suspend: try await model.api.adminSetSuspended(action.handle,suspended:true)
+            case .unsuspend: try await model.api.adminSetSuspended(action.handle,suspended:false)
+            case .grantModerator: try await model.api.adminSetModerator(action.handle,grant:true); moderatorHandle = ""
+            case .revokeModerator: try await model.api.adminSetModerator(action.handle,grant:false)
+            }
+            await load()
+        } catch { handleError(error) }
+    }
+    private func clear() { overview = nil; members = nil; moderators = []; denied = true }
+    private func handleError(_ error: Error) {
+        if let apiError = error as? APIError, [401,403].contains(apiError.status) { clear(); model.present(error) }
+        else { errorText = error.localizedDescription }
+    }
+}
+
+struct AccountScreen: View {
+    @ObservedObject var model: AppModel
+    let member: Member
+    @State private var waiting = false
+    @State private var showDelete = false
+    @State private var dmPolicy = "following"
+    @State private var savingPolicy = false
+    var body: some View {
+        Form {
+            Section("Signed in") {
+                NavigationLink {
+                    ProfileScreen(model: model, member: member)
+                } label: {
+                    VStack(alignment: .leading) {
+                        Text(member.displayName).font(.headline)
+                        Text("@\(member.handle)").foregroundStyle(.secondary)
+                    }
+                }
+            }
+            if model.member?.isAdmin == true {
+                Section("Owner tools") {
+                    NavigationLink { AdminScreen(model: model) } label: { Label("Admin", systemImage: "shield.lefthalf.filled") }
+                }
+            }
+            Section {
+                Button(waiting ? "Signing out…" : "Sign out", role: .destructive) {
+                    waiting = true
+                    Task {
+                        defer { waiting = false }
+                        do { try await model.api.signOut(); model.member = nil }
+                        catch { model.present(error) }
+                    }
+                }.disabled(waiting)
+            }
+            Section("Direct messages") {
+                Picker("Who can message you", selection: $dmPolicy) {
+                    Text("Everyone").tag("everyone")
+                    Text("People I follow").tag("following")
+                    Text("Off").tag("off")
+                }
+                Button(savingPolicy ? "Saving…" : "Save message privacy") {
+                    savingPolicy = true
+                    Task {
+                        defer { savingPolicy = false }
+                        do {
+                            try await model.api.setDMPolicy(dmPolicy)
+                            model.member = try await model.api.viewer()
+                        } catch { model.present(error) }
+                    }
+                }.disabled(savingPolicy)
+            }
+            Section("Privacy & community") {
+                Link("Privacy & Safety Charter", destination: URL(string: "https://joingiver.ca/charter")!)
+                Link("Contact Giv’er support", destination: URL(string: "mailto:wreil76@gmail.com")!)
+            }
+            Section("Account data") {
+                Button("Delete account", role: .destructive) { showDelete = true }.disabled(waiting)
+            }
+        }.navigationTitle("Privacy & Security")
+            .task { dmPolicy = model.member?.dmPolicy ?? "following" }
+            .sheet(isPresented: $showDelete) { DeleteAccountScreen(model: model, member: member) }
+    }
+}
+
+struct ProfileScreen: View {
+    @ObservedObject var model: AppModel
+    let member: Member
+    @State private var data: ProfileResponse?
+    @State private var failed = false
+    @State private var mode = "posts"
+    @State private var busy = false
+    var body: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 0) {
+                Rectangle().fill(GiverColors.soft).frame(height: 100)
+                    .overlay(alignment: .bottomLeading) {
+                        MemberAvatar(api: model.api, name: member.displayName, path: data?.profile.avatarUrl ?? member.avatarUrl, color: data?.profile.avatarColor ?? member.avatarColor, size: 72)
+                            .overlay(Circle().stroke(GiverColors.bg, lineWidth: 4)).offset(x: 16, y: 32)
+                    }
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(member.displayName).font(.system(.title2, design: .serif).bold())
+                    Text("@"+member.handle).foregroundStyle(GiverColors.muted)
+                    if let profile = data?.profile {
+                        if !profile.bio.isEmpty { Text(profile.bio) }
+                        if let province = profile.province { Text(province).font(.caption).foregroundStyle(GiverColors.muted) }
+                        if let crew = profile.following, let crowd = profile.followers {
+                            HStack(spacing: 12) {
+                                Text("\(crew) Crew").bold(); Text("\(crowd) Crowd").bold()
+                            }.font(.subheadline).foregroundStyle(GiverColors.muted)
+                        }
+                        if model.member?.id != member.id {
+                            HStack {
+                                Button {
+                                    busy = true
+                                    Task {
+                                        defer { busy = false }
+                                        do { _ = try await model.api.follow(member.handle, follow: profile.followStatus == nil); await load() }
+                                        catch { model.present(error) }
+                                    }
+                                } label: {
+                                    GiverPill(title: profile.followStatus == "accepted" ? "Following" : profile.followStatus == "pending" ? "Requested" : "Follow", selected: profile.followStatus == nil)
+                                }.buttonStyle(.plain).disabled(busy)
+                                NavigationLink {
+                                    ConversationScreen(model: model, handle: member.handle, didRead: {})
+                                } label: { GiverPill(title: "Message", selected: false) }.buttonStyle(.plain)
+                            }
+                        }
+                        if !profile.canView { Label("Posts are private", systemImage: "lock").foregroundStyle(GiverColors.muted) }
+                    } else if failed { Button("Try again") { Task { await load() } } }
+                    else { ProgressView("Loading profile…") }
+                }.padding(.horizontal, 16).padding(.top, 42).padding(.bottom, 16)
+                if let data, data.profile.canView {
+                    HStack {
+                        ForEach(["posts", "replies", "media"], id: \.self) { value in
+                            Button { mode = value } label: { GiverPill(title: value.capitalized, selected: mode == value) }
+                        }
+                    }.buttonStyle(.plain).padding(.horizontal, 16).padding(.bottom, 12)
+                    Divider()
+                    if data.posts.isEmpty { Text("Nothing here yet.").padding(16).foregroundStyle(GiverColors.muted) }
+                    if let viewer = model.member {
+                        ForEach(data.posts) { post in
+                            PostTile(model: model, member: viewer, post: post, didBlock: { _ in Task { await load() } })
+                            Divider()
+                        }
+                    }
+                }
+            }
+        }.background(GiverColors.bg).navigationTitle("Profile").navigationBarTitleDisplayMode(.inline)
+            .task(id: mode) { await load() }.refreshable { await load() }
+    }
+    private func load() async {
+        failed = false; let requested = mode
+        do {
+            let response = try await model.api.profile(member.handle, tab: requested)
+            guard !Task.isCancelled, requested == mode else { return }; data = response
+        } catch { if !Task.isCancelled { data = nil; failed = true; model.present(error) } }
+    }
+}
+
+struct DeleteAccountScreen: View {
+    @ObservedObject var model: AppModel
+    let member: Member
+    @Environment(\.dismiss) private var dismiss
+    @State private var confirmation = ""
+    @State private var waiting = false
+    @State private var errorText: String?
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    Text("This permanently deletes your Giv’er account, including on the web. You can’t undo it.")
+                    TextField("Type \(member.handle) to confirm", text: $confirmation)
+                        .textInputAutocapitalization(.never).autocorrectionDisabled().disabled(waiting)
+                    if let errorText { Text(errorText).foregroundStyle(.red) }
+                }
+                Section {
+                    Button(waiting ? "Deleting…" : "Permanently delete account", role: .destructive) {
+                        waiting = true
+                        Task {
+                            defer { waiting = false }
+                            do {
+                                try await model.api.deleteAccount(confirmation: confirmation)
+                                dismiss()
+                                model.member = nil
+                            } catch {
+                                if (error as? APIError)?.status == 401 { dismiss(); model.present(error) }
+                                else { errorText = error.localizedDescription }
+                            }
+                        }
+                    }.disabled(waiting || confirmation != member.handle)
+                }
+            }.navigationTitle("Delete account").navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.disabled(waiting) }
+                }.interactiveDismissDisabled(waiting)
+        }
+    }
+}
+
+
+#if DEBUG
+// Synthetic, debug-only fixture for CI visual checks. Never contacts Giv’er.
+final class GiverPreviewProtocol: URLProtocol, @unchecked Sendable {
+    override class func canInit(with request: URLRequest) -> Bool { request.url?.host == "giver-preview.invalid" }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        guard let url = request.url, let client else { return }
+        let now = ISO8601DateFormatter().string(from: Date().addingTimeInterval(-120))
+        let adminPreview = ProcessInfo.processInfo.arguments.contains("--giver-preview-admin")
+        let owner: [String: Any] = ["id": "demo-owner", "handle": "demo", "displayName": "Demo Member", "avatarColor": "#ad4756", "dmPolicy": "following", "isAdmin":adminPreview]
+        let maya: [String: Any] = ["id":"demo-maya","handle":"mayar","displayName":"Maya R.","avatarColor":"#417d68","province":"Ontario"]
+        let marc: [String: Any] = ["id":"demo-marc","handle":"marcqc","displayName":"Marc T.","avatarColor":"#426e9f","province":"Québec", "followStatus": "accepted"]
+        let first: [String: Any] = [
+            "id":"00000000-0000-4000-8000-000000000001","body":"Good morning, Giv’er! 🇨🇦 What’s everybody up to today?",
+            "author":maya,"likeCount":12,"replyCount":3,"viewCount":42,"boostCount":2,"createdAt":now,"province":"Ontario"
+        ]
+        let second: [String: Any] = [
+            "id":"00000000-0000-4000-8000-000000000002","body":"A little kindness goes a long way. Glad to have a Canadian place to connect.",
+            "author":marc,"likeCount":8,"replyCount":1,"viewCount":29,"boostCount":1,"createdAt":now,"province":"Québec"
+        ]
+        let alert: [String: Any] = [
+            "id":"alert-demo","kind":"reply","postId":"00000000-0000-4000-8000-000000000003",
+            "handle":"mayar","displayName":"Maya R.","avatarColor":"#417d68","createdAt":now,"unread":true
+        ]
+        var status = 200
+        let data: [String: Any]
+        switch url.path {
+        case "/api/me": data = ["user":owner, "csrf":"fixture-only"]
+        case "/api/admin/overview" where adminPreview:
+            let days = (0..<14).reversed().map { i -> [String:Any] in
+                let day = String(ISO8601DateFormatter().string(from: Date().addingTimeInterval(-86400 * Double(i))).prefix(10))
+                return ["day":day,"signups": (i % 5)+1]
+            }
+            data = ["stats":["totalMembers":42,"signups24h":5,"signups7d":14,"signups30d":20,"totalPosts":80,"openReports":1],"dailySignups":days,"reports":[]]
+        case "/api/admin/members" where adminPreview:
+            data = ["members":[["handle":"demo","displayName":"Demo Member","joinedAt":now,"postCount":3,"status":"active","self":true],["handle":"mayar","displayName":"Maya R.","joinedAt":now,"postCount":8,"status":"active","self":false]],"total":2,"page":1,"pageSize":20]
+        case "/api/admin/moderator" where adminPreview && request.httpMethod == "GET":
+            data = ["moderators":[["handle":"mayar","suspended":false]]]
+        case "/api/feed": data = ["posts":[first,second]]
+        case "/api/dm-unread": data = ["unreadConversations":2]
+        case "/api/notifications":
+            if request.httpMethod == "POST" { data = ["ok":true] }
+            else if url.query == "unread=1" { data = ["unread":3] }
+            else { data = ["items":[alert], "through":"2026-12-22T07:00:00.000000Z"] }
+        case "/api/messages": data = ["conversations":[
+            ["handle":"mayar","displayName":"Maya R.","avatarColor":"#417d68","updatedAt":now,"unread":true],
+            ["handle":"marcqc","displayName":"Marc T.","avatarColor":"#426e9f","updatedAt":now,"unread":true]
+        ]]
+        default:
+            if url.path.hasSuffix("/view") { data = ["viewCount":42] }
+            else { status = 404; data = ["error":"Synthetic preview only."] }
+        }
+        guard let bytes = try? JSONSerialization.data(withJSONObject: data),
+              let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: ["Content-Type":"application/json"]) else {
+            client.urlProtocol(self, didFailWithError: URLError(.cannotDecodeContentData)); return
+        }
+        client.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client.urlProtocol(self, didLoad: bytes)
+        client.urlProtocolDidFinishLoading(self)
+    }
+    override func stopLoading() {}
+}
+#endif

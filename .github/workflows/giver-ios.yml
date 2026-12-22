@@ -1,0 +1,79 @@
+name: Giv’er iPhone checks
+on:
+  pull_request:
+    paths: [ios/**, .github/workflows/giver-ios.yml]
+  push:
+    branches: [dot/giver-ios]
+    paths: [ios/**, .github/workflows/giver-ios.yml]
+permissions:
+  contents: read
+jobs:
+  simulator:
+    runs-on: macos-26-intel
+    timeout-minutes: 20
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Verify Apple upload toolchain
+        run: |
+          xcodebuild -version
+          sdk="$(xcrun --sdk iphoneos --show-sdk-version)"
+          test "${sdk%%.*}" -ge 26
+      - name: Test Swift API contracts
+        run: swift test --package-path ios
+      - name: Generate Xcode project
+        run: |
+          brew install xcodegen
+          xcodegen generate --spec ios/project.yml --project ios
+      - name: Compile for iPhone Simulator
+        run: xcodebuild -project ios/Giver.xcodeproj -scheme Giver -destination 'generic/platform=iOS Simulator' -configuration Debug -derivedDataPath "$RUNNER_TEMP/GiverPreviewBuild" CODE_SIGNING_ALLOWED=NO build
+      - name: Preflight iPhone archive without credentials
+        run: |
+          xcodebuild -project ios/Giver.xcodeproj -scheme Giver \
+            -destination 'generic/platform=iOS' -configuration Release \
+            -archivePath "$RUNNER_TEMP/Giver.xcarchive" CODE_SIGNING_ALLOWED=NO archive
+          test -f "$RUNNER_TEMP/Giver.xcarchive/Products/Applications/Giver.app/Giver"
+
+      - name: Capture synthetic iPhone preview
+        id: preview
+        timeout-minutes: 9
+        continue-on-error: true
+        run: |
+          set -eu
+          echo "Creating a fresh iOS 26.5 simulator (avoid preconfigured device data migration)"
+          device="$(python3 -c 'import json,subprocess; d=json.loads(subprocess.check_output(["xcrun","simctl","list","devicetypes","--json"],timeout=40))["devicetypes"]; r=json.loads(subprocess.check_output(["xcrun","simctl","list","runtimes","--json"],timeout=40))["runtimes"]; dev=next(x["identifier"] for x in d if x["name"]=="iPhone 17 Pro"); rt=next(x["identifier"] for x in r if x.get("isAvailable") and x["name"]=="iOS 26.5"); print(subprocess.check_output(["xcrun","simctl","create","Giver-Preview-CI",dev,rt],timeout=45).decode().strip())')"
+          trap 'xcrun simctl shutdown "$device" >/dev/null 2>&1 || true; xcrun simctl delete "$device" >/dev/null 2>&1 || true' EXIT
+          echo "Booting clean simulator $device"
+          python3 -c 'import subprocess,sys; subprocess.run(["xcrun","simctl","boot",sys.argv[1]],check=True,timeout=60)' "$device"
+          python3 -c 'import subprocess,sys; subprocess.run(["xcrun","simctl","bootstatus",sys.argv[1],"-b"],check=True,timeout=300)' "$device"
+          xcrun simctl status_bar "$device" override --time "9:41" --dataNetwork wifi --wifiMode active --wifiBars 3 --cellularMode active --cellularBars 4 --batteryState unplugged --batteryLevel 100 || true
+          xcrun simctl install "$device" "$RUNNER_TEMP/GiverPreviewBuild/Build/Products/Debug-iphonesimulator/Giver.app"
+          mkdir -p "$RUNNER_TEMP/GiverPreview"
+          xcrun simctl launch "$device" ca.joingiver.app --giver-preview
+          sleep 8
+          xcrun simctl io "$device" screenshot "$RUNNER_TEMP/GiverPreview/Home.png"
+          xcrun simctl terminate "$device" ca.joingiver.app
+          xcrun simctl launch "$device" ca.joingiver.app --giver-preview --giver-preview-alerts
+          sleep 5
+          xcrun simctl io "$device" screenshot "$RUNNER_TEMP/GiverPreview/Alerts.png"
+          xcrun simctl terminate "$device" ca.joingiver.app
+          xcrun simctl launch "$device" ca.joingiver.app --giver-preview --giver-preview-messages
+          sleep 5
+          xcrun simctl io "$device" screenshot "$RUNNER_TEMP/GiverPreview/Messages.png"
+          xcrun simctl terminate "$device" ca.joingiver.app
+          xcrun simctl launch "$device" ca.joingiver.app --giver-preview --giver-preview-admin
+          sleep 5
+          xcrun simctl io "$device" screenshot "$RUNNER_TEMP/GiverPreview/Admin.png"
+          xcrun simctl terminate "$device" ca.joingiver.app
+      - name: Upload synthetic preview screenshots
+        if: steps.preview.outcome == 'success'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: giver-native-preview
+          path: ${{ runner.temp }}/GiverPreview/*.png
+          retention-days: 3
+          if-no-files-found: error
+      - name: Report unavailable visual preview
+        if: steps.preview.outcome == 'failure'
+        run: echo '::warning::Simulator preview did not finish; build checks are separate from visual verification.'
