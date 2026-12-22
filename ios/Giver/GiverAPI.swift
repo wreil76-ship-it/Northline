@@ -53,7 +53,7 @@ private final class NoRedirects: NSObject, URLSessionTaskDelegate, Sendable {
 }
 
 @MainActor final class GiverAPI {
-    nonisolated static let production = URL(string: "https://northline.fly.dev")!
+    nonisolated static let production = URL(string: "https://joingiver.ca")!
     private let base: URL
     private let session: URLSession
     private var csrf: String?

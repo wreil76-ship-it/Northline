@@ -13,7 +13,7 @@ targets:
       - Giver
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: ca.giver.northline
+        PRODUCT_BUNDLE_IDENTIFIER: ca.joingiver.app
         PRODUCT_NAME: Giver
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         GENERATE_INFOPLIST_FILE: YES

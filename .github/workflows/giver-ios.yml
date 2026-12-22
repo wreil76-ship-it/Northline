@@ -11,8 +11,15 @@ jobs:
   simulator:
     runs-on: macos-15
     timeout-minutes: 20
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Verify Apple upload toolchain
+        run: |
+          xcodebuild -version
+          sdk="$(xcrun --sdk iphoneos --show-sdk-version)"
+          test "${sdk%%.*}" -ge 26
       - name: Test Swift API contracts
         run: swift test --package-path ios
       - name: Generate Xcode project
@@ -21,3 +28,9 @@ jobs:
           xcodegen generate --spec ios/project.yml --project ios
       - name: Compile for iPhone Simulator
         run: xcodebuild -project ios/Giver.xcodeproj -scheme Giver -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build
+      - name: Preflight iPhone archive without credentials
+        run: |
+          xcodebuild -project ios/Giver.xcodeproj -scheme Giver \
+            -destination 'generic/platform=iOS' -configuration Release \
+            -archivePath "$RUNNER_TEMP/Giver.xcarchive" CODE_SIGNING_ALLOWED=NO archive
+          test -f "$RUNNER_TEMP/Giver.xcarchive/Products/Applications/Giver.app/Giver"

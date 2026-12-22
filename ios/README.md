@@ -12,7 +12,7 @@ xcodegen generate --spec ios/project.yml --project ios
 open ios/Giver.xcodeproj
 ```
 
-Choose an iPhone Simulator and run the Giver scheme. To sign a device build, confirm a bundle ID owned by the publisher and select the publisher’s team in Signing & Capabilities. The current identifier is a development placeholder. The CI build is unsigned and does not upload anything to Apple.
+Choose an iPhone Simulator and run the Giver scheme. To sign a device build, confirm a bundle ID owned by the publisher and select the publisher’s team in Signing & Capabilities. The proposed identifier is `ca.joingiver.app`; confirm it is registered to the publisher before signing. CI uses Xcode 26 and performs simulator and unsigned device archive checks. It does not sign or upload anything to Apple.
 
 ## This build
 
@@ -22,6 +22,13 @@ Choose an iPhone Simulator and run the Giver scheme. To sign a device build, con
 - Block an account from its feed menu. Blocks and reports use the same server rules as the web app.
 
 The client does not store passwords or credentials in source, print credentials, cache private API responses, or follow redirects on API calls. Server cookies and CSRF checks stay in place. The app currently points at production: do not post, block, or file sample reports from a real account. Use a dedicated test deployment/account to verify writes.
+
+## First internal TestFlight build
+
+1. The account holder signs in to [App Store Connect](https://appstoreconnect.apple.com/) and confirms the membership and agreements are active.
+2. Register an explicit App ID for `ca.joingiver.app`, then create an iOS App Store Connect app record for **Giv’er** with that App ID, English (Canada) if available, and SKU `giver-ios`. An app record does not publish the app.
+3. In Xcode 26 or later, select the Apple Developer team in Signing & Capabilities. Archive for a generic iOS device, then choose the **TestFlight Internal Only** distribution option in Organizer for the first build. This requires a signed archive; the CI preflight archive is not installable.
+4. After Apple finishes processing the upload, use an internal TestFlight group for the account holder first. Do not submit for public release or invite external testers as part of this step.
 
 ## Before external TestFlight or App Store submission
 
