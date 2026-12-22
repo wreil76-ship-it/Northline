@@ -28,6 +28,7 @@ async function request(path, { method = "GET", body } = {}) {
 const ID = "Rjub7AIEIbXT0tzbr3";
 const configured = process.env.VERIFY_GIPHY_CONFIGURED === "1";
 assert.equal((await request("/api/giphy/config")).status, 401);
+assert.equal((await request("/api/giphy/config?platform=ios")).status, 401);
 await request("/api/me");
 const signup = await request("/api/auth/signup", {
   method: "POST",
@@ -36,7 +37,23 @@ const signup = await request("/api/auth/signup", {
 assert.equal(signup.status, 200);
 const config = await request("/api/giphy/config");
 assert.equal(config.status, 200);
-assert.equal(Boolean((await config.json()).key), configured);
+const webConfig = await config.json();
+assert.deepEqual(Object.keys(webConfig), ["key"]);
+assert.equal(Boolean(webConfig.key), configured);
+const native = await request("/api/giphy/config?platform=ios");
+assert.equal(native.status, 200);
+assert.match(native.headers.get("cache-control"), /no-store/);
+const nativeConfig = await native.json();
+assert.deepEqual(Object.keys(nativeConfig).sort(), ["feedKey", "pickerKey"]);
+const nativeConfigured = process.env.VERIFY_GIPHY_IOS_CONFIGURED === "1";
+assert.equal(Boolean(nativeConfig.pickerKey), nativeConfigured);
+assert.equal(Boolean(nativeConfig.feedKey), nativeConfigured);
+if (nativeConfigured) {
+  assert.ok(nativeConfig.pickerKey !== nativeConfig.feedKey, "The iOS sections must use distinct keys.");
+  assert.ok(nativeConfig.pickerKey !== webConfig.key && nativeConfig.feedKey !== webConfig.key, "The iOS keys must differ from the web key.");
+} else {
+  assert.deepEqual(nativeConfig, { pickerKey: null, feedKey: null });
+}
 assert.match(config.headers.get("cache-control"), /no-store/);
 const home = await request("/");
 assert.equal(home.headers.get("content-security-policy").includes("https://api.giphy.com"), configured);
