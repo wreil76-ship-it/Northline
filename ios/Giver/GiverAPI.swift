@@ -242,6 +242,9 @@ private final class NoRedirects: NSObject, URLSessionTaskDelegate, Sendable {
         try validateHandle(handle)
         return try await read("/api/users/\(handle)", query: [.init(name: "tab", value: tab)])
     }
+    func nativeGiphyConfig() async throws -> GiphyNativeConfig {
+        try await read("/api/giphy/config", query: [.init(name: "platform", value: "ios")])
+    }
     func feed(_ tab: FeedTab, canadaOnly: Bool = false) async throws -> [Post] {
         var query = [URLQueryItem(name: "tab", value: tab == .campfire ? "latest" : tab.rawValue)]
         if canadaOnly { query.append(URLQueryItem(name: "scope", value: "canada")) }
@@ -249,12 +252,14 @@ private final class NoRedirects: NSObject, URLSessionTaskDelegate, Sendable {
         return result.posts
     }
     func publish(_ body: String, replyControl: String? = nil, mediaId: String? = nil,
-                 replyToId: String? = nil, quoteOfId: String? = nil) async throws {
+                 replyToId: String? = nil, quoteOfId: String? = nil, giphyId: String? = nil) async throws {
+        guard giphyId == nil || (mediaId == nil && GiphyItem.validID(giphyId!)) else { throw APIError(status: 400, message: "Select one valid GIF or attachment.") }
         var payload = ["body": body]
         payload["replyControl"] = replyControl
         payload["mediaId"] = mediaId
         payload["replyToId"] = replyToId
         payload["quoteOfId"] = quoteOfId
+        payload["giphyId"] = giphyId
         let _: Reply = try await write("/api/posts", payload)
     }
     func follow(_ handle: String, follow: Bool = true) async throws -> String? {
