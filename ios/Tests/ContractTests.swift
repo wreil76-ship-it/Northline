@@ -56,7 +56,7 @@ extension ContractTests {
         XCTAssertEqual(orderCampfire(posts, seen: ["a"], now: now).map(\.id), ["b", "c", "a"])
     }
     func testAlertsAndInboxContracts() throws {
-        let alerts = #"{"items":[{"id":"n","kind":"reply","postId":"p","handle":"test","displayName":"Test","avatarColor":"#000000","avatarUrl":null,"createdAt":"2026-12-21T00:00:00Z","unread":true}],"through":"2026-12-22T00:00:00.123456Z"}"#
+        let alerts = ##"{"items":[{"id":"n","kind":"reply","postId":"p","handle":"test","displayName":"Test","avatarColor":"#000000","avatarUrl":null,"createdAt":"2026-12-21T00:00:00Z","unread":true}],"through":"2026-12-22T00:00:00.123456Z"}"##
         let inbox = try JSONDecoder().decode(AlertInbox.self, from: Data(alerts.utf8))
         XCTAssertTrue(try XCTUnwrap(inbox.items.first).unread)
         XCTAssertEqual(inbox.items.first?.action, "replied to your post")
