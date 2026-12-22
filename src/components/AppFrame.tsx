@@ -212,11 +212,13 @@ export function AppFrame({ children }: { children: React.ReactNode }) {
         Skip to content
       </a>
       <PwaSupport />
-      <div className="mobile-top">
-        <Link href="/" className="brand">
-          {pathname !== "/" ? <Logo size={32} /> : null}
-          <strong>Giv'er</strong>
-        </Link>
+      <div className={pathname === "/" ? "mobile-top home-mobile-top" : "mobile-top"}>
+        {pathname !== "/" ? (
+          <Link href="/" className="brand">
+            <Logo size={32} />
+            <strong>Giv'er</strong>
+          </Link>
+        ) : null}
         <div className="row">
           {me ? (
             <Link href={`/u/${me.handle}`} className="mobile-account" aria-label={`${me.displayName} profile`}>
@@ -231,13 +233,15 @@ export function AppFrame({ children }: { children: React.ReactNode }) {
       </div>
       <div className="shell">
         <aside className="rail">
-          <Link href="/" className="brand">
-            {pathname !== "/" ? <Logo /> : null}
-            <div>
-              <strong>Giv'er</strong>
-              <span>A quieter town square</span>
-            </div>
-          </Link>
+          {pathname !== "/" ? (
+            <Link href="/" className="brand">
+              <Logo />
+              <div>
+                <strong>Giv'er</strong>
+                <span>A quieter town square</span>
+              </div>
+            </Link>
+          ) : null}
           <nav className="nav">
             {links.map(([href, label]) => (
               <Link key={href} href={href} aria-label={href === "/messages" ? dmLabel : href === "/notifications" ? alertLabel : undefined} className={pathname === href || (href === "/messages" && pathname.startsWith("/messages/")) ? "active" : ""}>
