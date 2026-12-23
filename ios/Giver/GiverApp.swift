@@ -26,7 +26,33 @@ import CoreTransferable
         #endif
         api = GiverAPI()
     }
-    @Published var member: Member?
+    @Published var member: Member? {
+        didSet {
+            if oldValue?.id != member?.id {
+                deletedPostIDs = []
+                muteRevision = 0
+            }
+        }
+    }
+    @Published private(set) var deletedPostIDs: Set<String> = []
+    @Published private(set) var muteRevision = 0
+
+    func deleteOwnPost(_ post: Post) async throws {
+        guard let viewerID = member?.id, viewerID == post.author.id, post.removed != true else {
+            throw APIError(status: 403, message: "Only the author can delete this post.")
+        }
+        try await api.deleteOwnPost(post.id)
+        guard member?.id == viewerID else { return }
+        deletedPostIDs.insert(post.id)
+    }
+    func setMuted(_ target: Member, muted: Bool) async throws {
+        guard let viewerID = member?.id, target.id != viewerID else {
+            throw APIError(status: 400, message: "Choose another member.")
+        }
+        _ = try await api.setMute(target.handle, muted: muted)
+        guard member?.id == viewerID else { return }
+        muteRevision += 1
+    }
     @Published var starting = true
     @Published var notice: String?
     @Published var welcomeNewMember = false
@@ -648,7 +674,7 @@ struct FeedScreen: View {
                 if !loading && posts.isEmpty {
                     Text(canadaOnly ? "No Canadian posts here yet. Switch to Anywhere to see more." : "The feed is quiet.").foregroundStyle(GiverColors.muted).padding(24)
                 }
-                ForEach(posts) { post in
+                ForEach(posts.filter { !model.deletedPostIDs.contains($0.id) }) { post in
                     PostTile(model: model, member: member, post: post, didBlock: { author in
                         hiddenAuthors.insert(author.id); posts.removeAll { $0.author.id == author.id }
                     })
@@ -666,6 +692,11 @@ struct FeedScreen: View {
         .toolbar(.hidden, for: .navigationBar)
         .refreshable { await load() }
         .task(id: tab.rawValue + String(canadaOnly)) { await load(clear: true) }
+        .onChange(of: model.deletedPostIDs) { _, ids in
+            posts.removeAll { ids.contains($0.id) }
+            Task { await load() }
+        }
+        .onChange(of: model.muteRevision) { _, _ in Task { await load() } }
         .sheet(isPresented: $compose) { ComposeScreen(model: model) { Task { await load() } } }
     }
     private func load(clear: Bool = false) async {
@@ -676,7 +707,7 @@ struct FeedScreen: View {
             let result = try await model.api.feed(selection, canadaOnly: canadaOnly)
             guard !Task.isCancelled, request == generation else { return }
             var ids = Set<String>()
-            let visible = result.filter { !hiddenAuthors.contains($0.author.id) && ids.insert($0.id).inserted }
+            let visible = result.filter { !hiddenAuthors.contains($0.author.id) && !model.deletedPostIDs.contains($0.id) && ids.insert($0.id).inserted }
             let now = Date().timeIntervalSince1970
             seen = (UserDefaults.standard.dictionary(forKey: seenKey) as? [String: Double] ?? seen).filter { $0.value > now - 604800 && $0.value <= now }
             posts = selection == .campfire ? orderCampfire(visible, seen: Set(seen.keys)) : visible
@@ -693,10 +724,14 @@ struct PostTile: View {
     @State private var report: ReportTarget?
     @State private var block = false
     @State private var quote = false
+    @State private var confirmDelete = false
     @State private var suggest = false
     @State private var views: Int?
     private let reactions = [("like", "👍"), ("love", "❤️"), ("laugh", "😂"), ("wow", "😮"), ("sad", "😢"), ("cheer", "🙌")]
     var body: some View {
+        if !model.deletedPostIDs.contains(post.id) { tile }
+    }
+    private var tile: some View {
         HStack(alignment: .top, spacing: 11) {
             NavigationLink { AnyView(ProfileScreen(model: model, member: post.author)) } label: {
                 MemberAvatar(api: model.api, name: post.author.displayName, path: post.author.avatarUrl, color: post.author.avatarColor, size: 42)
@@ -745,7 +780,7 @@ struct PostTile: View {
                     if let giphyId = post.giphyId { NativeGiphyAttachment(api: model.api, id: giphyId) }
                     if let quoted = post.quote {
                         VStack(alignment: .leading, spacing: 5) {
-                            if quoted.unavailable == true { Text("Quoted post unavailable.").foregroundStyle(GiverColors.muted) }
+                            if quoted.unavailable == true || model.deletedPostIDs.contains(quoted.id) { Text("Quoted post unavailable.").foregroundStyle(GiverColors.muted) }
                             else {
                                 Text(quoted.authorName + " @" + quoted.authorHandle).font(.caption.bold())
                                 Text(quoted.removed == true ? "Quoted post removed" : quoted.body).font(.subheadline)
@@ -790,8 +825,20 @@ struct PostTile: View {
                             Menu("Report") {
                                 Button("Report post") { report = ReportTarget(post: post, profile: false) }
                                 Button("Report account") { report = ReportTarget(post: post, profile: true) }
+                                Button("Mute @"+post.author.handle) {
+                                    guard !busy else { return }; busy = true
+                                    Task {
+                                        defer { busy = false }
+                                        do {
+                                            try await model.setMuted(post.author, muted: true)
+                                            model.notice = "Muted @"+post.author.handle+". You can unmute this member from their profile."
+                                        } catch { model.present(error) }
+                                    }
+                                }
                                 Button("Block @"+post.author.handle, role: .destructive) { block = true }
-                            }
+                            }.disabled(busy)
+                        } else if post.removed != true {
+                            Button("Delete post", role: .destructive) { confirmDelete = true }.disabled(busy)
                         }
                         Spacer()
                         Text("\(max(views ?? 0, post.viewCount ?? 0)) views")
@@ -810,6 +857,18 @@ struct PostTile: View {
                 }
             }
         } message: { Text("Blocking removes existing follow connections between you.") }
+        .confirmationDialog("Delete this post?", isPresented: $confirmDelete, titleVisibility: .visible) {
+            Button("Delete post", role: .destructive) {
+                guard !busy, member.id == post.author.id else { return }
+                busy = true
+                Task {
+                    defer { busy = false }
+                    do { try await model.deleteOwnPost(post) }
+                    catch { model.present(error) }
+                }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: { Text("The post will be removed from Giv’er. This cannot be undone.") }
         .task(id: post.id) {
             guard member.id != post.author.id, post.hidden != true, post.removed != true else { return }
             do { try await Task.sleep(for: .milliseconds(800)) } catch { return }
@@ -983,6 +1042,7 @@ struct SuggestNoteScreen: View {
     }
 }
 struct ThreadScreen: View {
+    @Environment(\.dismiss) private var dismiss
     @ObservedObject var model: AppModel
     let member: Member
     let id: String
@@ -995,9 +1055,10 @@ struct ThreadScreen: View {
     var body: some View {
         ScrollView {
             LazyVStack(spacing: 0) {
-                if let data {
+                if model.deletedPostIDs.contains(id) { Text("This post was deleted.").padding() }
+                else if let data {
                     if data.post.replyToId != nil {
-                        if let parent = data.parent {
+                        if let parent = data.parent, !model.deletedPostIDs.contains(parent.id) {
                             Text("Original post").font(.caption).foregroundStyle(GiverColors.muted)
                                 .frame(maxWidth: .infinity, alignment: .leading).padding(12)
                             PostTile(model: model, member: member, post: parent, didBlock: { _ in Task { await load() } })
@@ -1009,7 +1070,7 @@ struct ThreadScreen: View {
                     }
                     PostTile(model: model, member: member, post: data.post, didBlock: { _ in Task { await load() } })
                     Button("Write a reply") { reply = true }.padding()
-                    ForEach(data.replies) { post in
+                    ForEach(data.replies.filter { !model.deletedPostIDs.contains($0.id) }) { post in
                         Divider()
                         PostTile(model: model, member: member, post: post, didBlock: { _ in Task { await load() } })
                     }
@@ -1026,6 +1087,10 @@ struct ThreadScreen: View {
             }
         }.background(GiverColors.bg).navigationTitle("Conversation").navigationBarTitleDisplayMode(.inline)
             .task { await load() }.refreshable { await load() }
+            .onChange(of: model.deletedPostIDs) { _, ids in
+                if ids.contains(id) { dismiss() }
+                else { Task { await load() } }
+            }
             .sheet(isPresented: $reply) { ComposeScreen(model: model, replyToId: id) { Task { await load() } } }
     }
     private func load() async {
@@ -1085,7 +1150,7 @@ struct SavedScreen: View {
             LazyVStack(spacing: 0) {
                 if let posts {
                     if posts.isEmpty { Text("No saved posts yet.").padding(20) }
-                    ForEach(posts) { post in
+                    ForEach(posts.filter { !model.deletedPostIDs.contains($0.id) }) { post in
                         PostTile(model: model, member: member, post: post, didBlock: { _ in Task { await load() } })
                         Divider()
                     }
@@ -1093,6 +1158,7 @@ struct SavedScreen: View {
             }
         }.background(GiverColors.bg).navigationTitle("Saved").navigationBarTitleDisplayMode(.inline)
             .task { await load() }.refreshable { await load() }
+            .onChange(of: model.deletedPostIDs) { _, _ in Task { await load() } }
     }
     private func load() async {
         do { posts = try await model.api.saved() } catch { model.present(error) }
@@ -1281,7 +1347,7 @@ struct DMReportScreen: View {
                 Text("Only this reported message and your optional explanation will be shared with moderators.")
                 Picker("Reason", selection: $category) {
                     Text("Choose a reason").tag(ReportCategory?.none)
-                    ForEach(ReportCategory.allCases) { Text($0.rawValue.capitalized).tag(Optional($0)) }
+                    ForEach(ReportCategory.allCases) { Text($0.title).tag(Optional($0)) }
                 }
                 TextField("Optional explanation", text: $details, axis: .vertical)
                 if let errorText { Text(errorText).foregroundStyle(.red) }
@@ -1323,7 +1389,7 @@ struct ReportScreen: View {
                     Text(target.profile ? "Account @\(target.post.author.handle)" : "Post by @\(target.post.author.handle)")
                     Picker("Reason", selection: $category) {
                         Text("Choose a reason").tag(ReportCategory?.none)
-                        ForEach(ReportCategory.allCases) { Text($0.rawValue.capitalized).tag(Optional($0)) }
+                        ForEach(ReportCategory.allCases) { Text($0.title).tag(Optional($0)) }
                     }
                     TextField("Details for the moderator (optional)", text: $details, axis: .vertical)
                     Text("Please don’t repeat someone’s private information in this field.").font(.footnote)
@@ -1370,7 +1436,7 @@ struct SafetyScreen: View {
                 if !loading && reports.isEmpty { Text("No reports filed. Pull down to refresh.").foregroundStyle(.secondary) }
                 ForEach(reports) { report in
                     VStack(alignment: .leading, spacing: 6) {
-                        Text(report.category.capitalized).font(.headline)
+                        Text(ReportCategory.title(for: report.category)).font(.headline)
                         Text("\(report.target_type.capitalized) · \(report.status.capitalized)")
                             .foregroundStyle(.secondary)
                         if let outcome = report.outcome { Text("Outcome: \(outcome)") }
@@ -1409,25 +1475,79 @@ struct ModerationScreen: View {
         } else { Text("Moderator access required.").padding() }
     }
 }
+private struct ModerationFilter: Equatable {
+    var status = "active"
+    var category = "all"
+    var page = 1
+}
 struct ModReportsScreen: View {
     @ObservedObject var model: AppModel
-    @State private var reports: [ModReport]?
+    @State private var filter = ModerationFilter()
+    @State private var queue: ModQueue?
+    @State private var errorText: String?
+    @State private var loading = true
     var body: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 0) {
-                if let reports {
-                    if reports.isEmpty { Text("No reports in the queue.").padding(20) }
-                    ForEach(reports) { item in
+                VStack(alignment: .leading, spacing: 8) {
+                    if let counts = queue?.counts {
+                        Text("Priority \(counts.urgent) · Open \(counts.open) · Reviewing \(counts.reviewing) · Closed \(counts.closed)")
+                            .font(.subheadline.bold())
+                    }
+                    Text("Reports of threats, doxxing, nonconsensual intimate imagery and graphic violence appear first for human review. A report is a claim, not proof of a violation.")
+                        .font(.caption).foregroundStyle(GiverColors.muted)
+                    Picker("Status", selection: Binding(get: { filter.status }, set: { filter.status = $0; filter.page = 1 })) {
+                        Text("Needs review").tag("active")
+                        Text("Open").tag("open")
+                        Text("Reviewing").tag("reviewing")
+                        Text("Closed").tag("closed")
+                        Text("All reports").tag("all")
+                    }.pickerStyle(.menu)
+                    Picker("Category", selection: Binding(get: { filter.category }, set: { filter.category = $0; filter.page = 1 })) {
+                        Text("All categories").tag("all")
+                        ForEach(ReportCategory.allCases) { category in
+                            Text(category.title).tag(category.rawValue)
+                        }
+                    }.pickerStyle(.menu)
+                    Button("Refresh queue") { Task { await load() } }.disabled(loading)
+                }.padding(16)
+                Divider()
+                if let errorText { Text(errorText).foregroundStyle(.red).padding(16) }
+                if loading { ProgressView("Loading reports…").padding() }
+                else if let queue {
+                    if queue.counts == nil { Text("Update required for complete queue filters and totals.").font(.caption).padding(16) }
+                    if queue.reports.isEmpty { Text("No reports match these filters.").padding(20) }
+                    ForEach(queue.reports) { item in
                         ModReportRow(model: model, report: item, refresh: { Task { await load() } })
                         Divider()
                     }
-                } else { ProgressView("Loading reports…").padding() }
+                    if filter.page > 1 || queue.hasMore == true {
+                        HStack {
+                            Button("Previous") { filter.page -= 1 }.disabled(filter.page <= 1)
+                            Spacer()
+                            Text("Page \(filter.page)").font(.caption)
+                            Spacer()
+                            Button("Next") { filter.page += 1 }.disabled(queue.hasMore != true)
+                        }.padding(16)
+                    }
+                }
             }
-        }.task { await load() }.refreshable { await load() }
+        }.task(id: filter) { await load() }.refreshable { await load() }
     }
     private func load() async {
-        do { reports = try await model.api.moderationQueue() }
-        catch { reports = nil; model.present(error) }
+        let requested = filter
+        loading = true; errorText = nil
+        defer { if requested == filter && !Task.isCancelled { loading = false } }
+        do {
+            let result = try await model.api.moderationQueue(status: requested.status, category: requested.category, page: requested.page)
+            guard requested == filter, !Task.isCancelled else { return }
+            queue = result
+        } catch {
+            guard requested == filter, !Task.isCancelled else { return }
+            queue = nil
+            errorText = error.localizedDescription
+            model.present(error)
+        }
     }
 }
 struct ModReportRow: View {
@@ -1440,25 +1560,40 @@ struct ModReportRow: View {
     private let actions: [(String,String)] = [("review","Mark reviewing"),("hide","Hide post"),("remove","Remove post"),("warn","Warn user"),("suspend","Suspend account"),("dismiss","Dismiss report")]
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack { Text(report.category.capitalized).bold(); Spacer(); Text(report.status.capitalized).font(.caption).foregroundStyle(GiverColors.muted) }
-            Text("Reported by @"+report.reporter_handle+(report.target_handle.map { " · target @"+$0 } ?? "")).font(.caption).foregroundStyle(GiverColors.muted)
+            HStack {
+                Text(ReportCategory.title(for: report.category)).bold()
+                if ["open", "reviewing"].contains(report.status) && ReportCategory(rawValue: report.category)?.priorityReview == true {
+                    Text("Priority review").font(.caption.bold()).foregroundStyle(.orange)
+                }
+                Spacer()
+                Text(report.status.capitalized).font(.caption).foregroundStyle(GiverColors.muted)
+            }
+            Text((report.target_type?.capitalized ?? "Member")+" report"+(report.target_handle.map { " · target @"+$0 } ?? "")).font(.caption).foregroundStyle(GiverColors.muted)
+            if let date = parsePostDate(report.created_at) { Text(date.formatted(date: .abbreviated, time: .shortened)).font(.caption).foregroundStyle(GiverColors.muted) }
+            DisclosureGroup("Reporter (staff only)") { Text("@"+report.reporter_handle) }.font(.caption).foregroundStyle(GiverColors.muted)
             if let evidence = report.message_evidence { Text("Reported direct message").font(.caption.bold()); Text(evidence) }
             else if let body = report.post_body { Text(body) }
             if let mediaID = report.media_id, report.post_removed != true {
                 if report.media_mime == "video/mp4" { VideoAttachment(api:model.api, id:mediaID, reportID:report.id) }
                 else { PhotoAttachment(api:model.api, id:mediaID, reportID:report.id) }
             }
+            if let flags = report.pii_flags, !flags.isEmpty { Text("PII flags: "+flags.joined(separator:", ")).font(.caption).foregroundStyle(.orange) }
             if !report.details.isEmpty { Text("Details: "+report.details).font(.subheadline) }
-            if let outcome = report.outcome { Text("Outcome: "+outcome).font(.caption) }
+            if let outcome = report.outcome {
+                Text("Outcome: "+outcome).font(.caption)
+                if let date = parsePostDate(report.resolved_at) { Text("Closed: "+date.formatted(date:.abbreviated,time:.shortened)).font(.caption) }
+                if let reason = report.moderator_note, reason != outcome { Text("Reason: "+reason).font(.caption) }
+            }
             if report.status == "open" || report.status == "reviewing" {
                 TextField("Written reason (required for warnings, suspensions and dismissals)", text: $note, axis: .vertical)
                     .textFieldStyle(.roundedBorder).lineLimit(2...5)
+                Text("The reason may be shown to the reporter or affected account. Do not include private details.").font(.caption).foregroundStyle(GiverColors.muted)
                 Menu("Choose moderation action") {
                     ForEach(actions.indices, id: \.self) { index in
                         let action = actions[index]
                         if (action.0 != "hide" && action.0 != "remove") || report.post_id != nil {
                             Button(action.1) { pending = action.0 }
-                                .disabled(["warn","suspend","dismiss"].contains(action.0) && note.trimmingCharacters(in:.whitespacesAndNewlines).count < 4)
+                                 .disabled((["warn","suspend","dismiss"].contains(action.0) && note.trimmingCharacters(in:.whitespacesAndNewlines).count < 4) || (["warn","suspend"].contains(action.0) && report.target_handle == nil) || (action.0 == "review" && report.status == "reviewing"))
                         }
                     }
                 }.disabled(busy || note.count > 500)
@@ -1470,7 +1605,7 @@ struct ModReportRow: View {
                 Task {
                     defer { busy = false }
                     do { try await model.api.moderate(report.id, action:action, note:note); refresh() }
-                    catch { model.present(error) }
+                    catch { model.present(error); refresh() }
                 }
             }
         } message: { _ in Text("This action affects the reported account or post. Review the evidence before confirming.") }
@@ -1710,7 +1845,7 @@ struct AdminScreen: View {
             if reports.isEmpty { Text("No open reports.").foregroundStyle(.secondary) }
             ForEach(reports) { report in
                 VStack(alignment:.leading,spacing:4) {
-                    Text(report.category.capitalized).bold()
+                    Text(ReportCategory.title(for: report.category)).bold()
                     Text("\(report.targetType.capitalized) report · \(report.status.capitalized)").font(.caption)
                     Text("From @\(report.reporterHandle)" + (report.targetHandle.map { " · for @"+$0 } ?? "")).font(.caption).foregroundStyle(.secondary)
                     Text(formattedDate(report.createdAt)).font(.caption).foregroundStyle(.secondary)
@@ -1888,6 +2023,20 @@ struct ProfileScreen: View {
                                     ConversationScreen(model: model, handle: member.handle, didRead: {})
                                 } label: { GiverPill(title: "Message", selected: false) }.buttonStyle(.plain)
                             }
+                            Button {
+                                let next = profile.muted != true
+                                busy = true
+                                Task {
+                                    defer { busy = false }
+                                    do { try await model.setMuted(member, muted: next); await load() }
+                                    catch { model.present(error) }
+                                }
+                            } label: {
+                                Label(profile.muted == true ? "Unmute account" : "Mute account",
+                                      systemImage: profile.muted == true ? "speaker.wave.2" : "speaker.slash")
+                            }.disabled(busy)
+                            Text(profile.muted == true ? "Muted accounts are hidden from your Home feeds." : "Mute hides this account from your Home feeds without blocking them.")
+                                .font(.caption).foregroundStyle(GiverColors.muted)
                         }
                         if !profile.canView { Label("Posts are private", systemImage: "lock").foregroundStyle(GiverColors.muted) }
                     } else if failed { Button("Try again") { Task { await load() } } }
@@ -1902,7 +2051,7 @@ struct ProfileScreen: View {
                     Divider()
                     if data.posts.isEmpty { Text("Nothing here yet.").padding(16).foregroundStyle(GiverColors.muted) }
                     if let viewer = model.member {
-                        ForEach(data.posts) { post in
+                        ForEach(data.posts.filter { !model.deletedPostIDs.contains($0.id) }) { post in
                             PostTile(model: model, member: viewer, post: post, didBlock: { _ in Task { await load() } })
                             Divider()
                         }
@@ -1911,6 +2060,7 @@ struct ProfileScreen: View {
             }
         }.background(GiverColors.bg).navigationTitle("Profile").navigationBarTitleDisplayMode(.inline)
             .task(id: mode) { await load() }.refreshable { await load() }
+            .onChange(of: model.deletedPostIDs) { _, _ in Task { await load() } }
     }
     private func load() async {
         failed = false; let requested = mode
