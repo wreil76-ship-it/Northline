@@ -29,7 +29,7 @@ struct Profile: Decodable {
     let canView: Bool
     let followers, following: Int?
     let avatarUrl, avatarColor, followStatus, province: String?
-
+    let muted: Bool?
 }
 struct ProfileResponse: Decodable { let profile: Profile; let posts: [Post] }
 enum FollowListDirection: String, CaseIterable, Identifiable, Sendable {
@@ -62,7 +62,16 @@ struct ContextNote: Decodable { let body, sourceUrl: String? }
 struct PostResponse: Decodable { let post: Post }
 struct ThreadResponse: Decodable { let post: Post; let parent: Post?; let replies: [Post] }
 struct FollowResponse: Decodable { let status: String? }
+struct MuteResponse: Decodable { let muted: Bool }
 struct SearchResponse: Decodable { let people: [Member]; let posts: [Post] }
+struct CanadianTopic: Decodable, Identifiable {
+    let tag: String
+    var id: String { tag }
+}
+struct CanadianDiscoveryResponse: Decodable {
+    let tags: [CanadianTopic]
+    let people: [Member]
+}
 struct AlertEntry: Decodable, Identifiable {
     let id, kind, postId, handle, displayName, createdAt: String
     let avatarUrl, avatarColor, reaction: String?
@@ -105,8 +114,17 @@ struct ModReport: Decodable, Identifiable {
     let id, category, status, details, reporter_handle: String
     let target_handle, post_body, post_id, media_id, media_mime, message_evidence, outcome: String?
     let post_removed: Bool?
+    let target_type, created_at, resolved_at, moderator_note: String?
+    let post_hidden: Bool?
+    let pii_flags: [String]?
 }
-struct ModQueue: Decodable { let reports: [ModReport] }
+struct ModQueueCounts: Decodable { let open, reviewing, closed, urgent: Int }
+struct ModQueue: Decodable {
+    let reports: [ModReport]
+    let counts: ModQueueCounts?
+    let hasMore: Bool?
+    let page: Int?
+}
 struct ReviewNote: Decodable, Identifiable {
     let id, body, source_url, post_id, post_body, post_handle, status: String
     let conflict: Bool
@@ -160,8 +178,26 @@ struct ReportInput: Encodable {
     let postId, handle: String?
 }
 enum ReportCategory: String, CaseIterable, Identifiable {
-    case doxxing, harassment, threats, impersonation, spam
+    case doxxing, harassment, threats, hate, impersonation, spam
+    case sexualContent = "sexual_content"
+    case nonconsensualIntimateImagery = "nonconsensual_intimate_imagery"
+    case graphicViolence = "graphic_violence"
     var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .doxxing: return "Doxxing / Personal Info Exposure"
+        case .harassment: return "Targeted Harassment / Pile-on"
+        case .threats: return "Threats / Violence"
+        case .hate: return "Hate Speech / Discrimination"
+        case .sexualContent: return "Explicit Sexual Content"
+        case .nonconsensualIntimateImagery: return "Nonconsensual Intimate Imagery"
+        case .graphicViolence: return "Graphic Violence"
+        case .impersonation: return "Impersonation"
+        case .spam: return "Spam / Bot"
+        }
+    }
+    var priorityReview: Bool { [.threats, .doxxing, .nonconsensualIntimateImagery, .graphicViolence].contains(self) }
+    static func title(for value: String) -> String { Self(rawValue: value)?.title ?? value.capitalized }
 }
 func parsePostDate(_ value: String?) -> Date? {
     guard let value else { return nil }
@@ -354,6 +390,23 @@ private final class NoRedirects: NSObject, URLSessionTaskDelegate, Sendable {
         payload["giphyId"] = giphyId
         let _: Reply = try await write("/api/posts", payload)
     }
+    func deleteOwnPost(_ id: String) async throws {
+        try validateID(id)
+        if csrf == nil { _ = try await viewer() }
+        let generation = sessionGeneration
+        let result: Reply = try await write("/api/posts/\(id)", [String: String](), method: "DELETE")
+        guard generation == sessionGeneration else { throw CancellationError() }
+        guard result.ok == true else { throw URLError(.cannotDecodeContentData) }
+    }
+    func setMute(_ handle: String, muted: Bool) async throws -> Bool {
+        try validateHandle(handle)
+        if csrf == nil { _ = try await viewer() }
+        let generation = sessionGeneration
+        let result: MuteResponse = try await write("/api/users/\(handle)/relate", ["action": muted ? "mute" : "unmute"])
+        guard generation == sessionGeneration else { throw CancellationError() }
+        guard result.muted == muted else { throw URLError(.cannotDecodeContentData) }
+        return result.muted
+    }
     func follow(_ handle: String, follow: Bool = true) async throws -> String? {
         try validateHandle(handle)
         let result: FollowResponse = try await write("/api/users/\(handle)/relate", ["action": follow ? "follow" : "unfollow"])
@@ -399,6 +452,18 @@ private final class NoRedirects: NSObject, URLSessionTaskDelegate, Sendable {
     }
     func search(_ q: String) async throws -> SearchResponse {
         try await read("/api/search", query: [.init(name: "q", value: q)])
+    }
+    func canadianDiscovery() async throws -> CanadianDiscoveryResponse {
+        let generation = sessionGeneration
+        let response: CanadianDiscoveryResponse = try await read("/api/discovery")
+        guard generation == sessionGeneration else { throw CancellationError() }
+        return response
+    }
+    func canadianTopic(_ tag: String) async throws -> [Post] {
+        let generation = sessionGeneration
+        let response: Feed = try await read("/api/discovery", query: [.init(name: "topic", value: tag)])
+        guard generation == sessionGeneration else { throw CancellationError() }
+        return response.posts
     }
     func saved() async throws -> [Post] {
         let result: Feed = try await read("/api/bookmarks")
@@ -447,6 +512,9 @@ private final class NoRedirects: NSObject, URLSessionTaskDelegate, Sendable {
     }
     func moderationQueue() async throws -> [ModReport] {
         let result: ModQueue = try await read("/api/moderation"); return result.reports
+    }
+    func moderationQueue(status: String, category: String, page: Int) async throws -> ModQueue {
+        try await read("/api/moderation", query: [.init(name: "status", value: status), .init(name: "category", value: category), .init(name: "page", value: String(page))])
     }
     func moderate(_ id: String, action: String, note: String) async throws {
         try validateID(id)

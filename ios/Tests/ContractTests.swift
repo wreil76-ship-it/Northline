@@ -18,7 +18,7 @@ final class ContractTests: XCTestCase {
                                 details: "Test note", postId: nil, handle: "tester")
         let decoded = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(input)) as? [String: String])
         XCTAssertEqual(decoded, ["targetType": "profile", "category": "doxxing", "details": "Test note", "handle": "tester"])
-        XCTAssertEqual(Set(ReportCategory.allCases.map(\.rawValue)), ["doxxing", "harassment", "threats", "impersonation", "spam"])
+        XCTAssertEqual(Set(ReportCategory.allCases.map(\.rawValue)), ["doxxing", "harassment", "threats", "impersonation", "spam", "hate", "sexual_content", "nonconsensual_intimate_imagery", "graphic_violence"])
     }
 
     func testReportStatusAndModeratorNote() throws {
