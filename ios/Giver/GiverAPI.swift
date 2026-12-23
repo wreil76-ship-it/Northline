@@ -54,12 +54,22 @@ struct Post: Decodable, Identifiable {
     let contextNote: ContextNote?
     let canSuggestNote: Bool?
     let quote: QuotedPost?
+    var originalQuoteNavigationID: String? {
+        guard removed != true, hidden != true else { return nil }
+        return quote?.originalNavigationID
+    }
 
 }
 struct QuotedPost: Decodable {
     let id, body, authorHandle, authorName: String
     let unavailable, removed, hidden: Bool?
     let authorFounderBadge: Bool?
+    // Require explicit visible flags. A legacy or redacted quote never supplies a route.
+    var originalNavigationID: String? {
+        guard unavailable == false, removed == false, hidden == false,
+              UUID(uuidString: id) != nil else { return nil }
+        return id
+    }
 }
 struct ContextNote: Decodable { let body, sourceUrl: String? }
 struct PostResponse: Decodable { let post: Post }

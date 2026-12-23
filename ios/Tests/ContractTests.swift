@@ -475,3 +475,47 @@ extension ContractTests {
         XCTAssertNil(try decode.decode(DMThread.self, from: Data(legacy.utf8)).person?.founderBadge)
     }
 }
+
+
+private final class QuoteOriginalProtocol: URLProtocol {
+    override class func canInit(with request: URLRequest) -> Bool { request.url?.host == "quoted-original.example.invalid" }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        guard let url = request.url else { return }
+        let target = "00000000-0000-4000-8000-000000000002"
+        let allowed = request.httpMethod == "GET" && url.path == "/api/posts/"+target
+        let response = HTTPURLResponse(url: url, statusCode: allowed ? 200 : 404, httpVersion: nil, headerFields: ["Content-Type":"application/json"])!
+        let payload = allowed
+            ? #"{"post":{"id":"00000000-0000-4000-8000-000000000002","body":"Original post","author":{"id":"a","handle":"original","displayName":"Original"},"likeCount":0,"replyCount":0},"replies":[]}"#
+            : #"{"error":"Unexpected quote target"}"#
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data(payload.utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+    override func stopLoading() {}
+}
+
+extension ContractTests {
+    @MainActor func testQuotedOriginalOnlyRoutesToExplicitVisibleUUIDAndFetchesOriginal() async throws {
+        let decoder = JSONDecoder()
+        let visible = #"{"id":"00000000-0000-4000-8000-000000000002","body":"Original post","authorHandle":"original","authorName":"Original","unavailable":false,"removed":false,"hidden":false}"#
+        let quote = try decoder.decode(QuotedPost.self, from: Data(visible.utf8))
+        let target = try XCTUnwrap(quote.originalNavigationID)
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [QuoteOriginalProtocol.self]
+        let api = GiverAPI(base: URL(string: "https://quoted-original.example.invalid")!, configuration: config)
+        let thread = try await api.thread(target)
+        XCTAssertEqual(thread.post.id, target)
+        XCTAssertEqual(thread.post.body, "Original post")
+        for key in ["unavailable", "removed", "hidden"] {
+            let redacted = visible.replacingOccurrences(of: "\"" + key + "\":false", with: "\"" + key + "\":true")
+            let unknown = visible.replacingOccurrences(of: ",\"" + key + "\":false", with: "")
+            XCTAssertNil(try decoder.decode(QuotedPost.self, from: Data(redacted.utf8)).originalNavigationID)
+            XCTAssertNil(try decoder.decode(QuotedPost.self, from: Data(unknown.utf8)).originalNavigationID)
+        }
+        let malformed = visible.replacingOccurrences(of: target, with: "../api/private")
+        XCTAssertNil(try decoder.decode(QuotedPost.self, from: Data(malformed.utf8)).originalNavigationID)
+        let outer = #"{"id":"quote","body":"Quote","author":{"id":"b","handle":"quoting","displayName":"Quoting"},"likeCount":0,"replyCount":0,"hidden":true,"quote":"# + visible + "}"
+        XCTAssertNil(try decoder.decode(Post.self, from: Data(outer.utf8)).originalQuoteNavigationID)
+    }
+}

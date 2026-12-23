@@ -840,6 +840,20 @@ struct PostTile: View {
                                 else if quoted.hidden == true { Text(quoted.body).font(.subheadline); Text("Hidden by moderation").font(.caption).foregroundStyle(GiverColors.warning) }
                                 else {
                                     Text(linkified(quoted.body)).font(.subheadline)
+                                    if let originalID = post.originalQuoteNavigationID,
+                                       !model.deletedPostIDs.contains(originalID) {
+                                        NavigationLink {
+                                            AnyView(ThreadScreen(model: model, member: member, id: originalID))
+                                        } label: {
+                                            Label("Open original", systemImage: "arrow.up.right")
+                                                .font(.caption.weight(.semibold))
+                                                .foregroundStyle(GiverColors.accent)
+                                                .padding(.vertical, 8)
+                                                .frame(minHeight: 44, alignment: .leading)
+                                                .contentShape(Rectangle())
+                                        }.buttonStyle(.plain)
+                                            .accessibilityHint("Opens the original post and conversation")
+                                    }
                                     if model.youtubeEmbedsAvailable, post.hidden != true, quoted.hidden == false,
                                        let video = YouTubeVideo.first(in: quoted.body) {
                                         YouTubeInlineCard(model: model, video: video).id(video.id)
@@ -2427,6 +2441,11 @@ final class GiverPreviewProtocol: URLProtocol, @unchecked Sendable {
             "id":"00000000-0000-4000-8000-000000000002","body":"A little kindness goes a long way. Glad to have a Canadian place to connect.",
             "author":marc,"likeCount":8,"replyCount":1,"viewCount":29,"boostCount":1,"createdAt":now,"province":"Québec"
         ]
+        var quotedPreview = first
+        let originalID = "00000000-0000-4000-8000-000000000002"
+        quotedPreview["quote"] = ["id":originalID,"body":"A little kindness goes a long way. Glad to have a Canadian place to connect.", "authorHandle":"marcqc","authorName":"Marc T.","unavailable":false,"hidden":false,"removed":false]
+        var redactedPreview = second
+        redactedPreview["quote"] = ["id":"00000000-0000-4000-8000-000000000003","body":"","authorHandle":"","authorName":"","unavailable":true,"hidden":true,"removed":false]
         let alert: [String: Any] = [
             "id":"alert-demo","kind":"reply","postId":"00000000-0000-4000-8000-000000000003",
             "handle":"mayar","displayName":"Maya R.","avatarColor":"#417d68","createdAt":now,"unread":true
@@ -2471,7 +2490,10 @@ final class GiverPreviewProtocol: URLProtocol, @unchecked Sendable {
             data = ["profile": ["displayName":"Maya R.","handle":"mayar","founderBadge":true,"bio":"","canView":true,"followers":1,"following":0], "posts":[first]]
         case "/api/users/marcqc":
             data = ["profile": ["displayName":"Marc T.","handle":"marcqc","founderBadge":false,"bio":"","canView":true,"followers":1,"following":0], "posts":[second]]
-        case "/api/feed": data = ["posts":[first,second]]
+        case "/api/feed":
+            data = ["posts": ProcessInfo.processInfo.arguments.contains("--giver-preview-quote") ? [quotedPreview,redactedPreview] : [first,second]]
+        case "/api/posts/00000000-0000-4000-8000-000000000002":
+            data = ["post":second,"replies":[]]
         case "/api/discovery":
             data = url.query?.hasPrefix("topic=") == true
                 ? ["posts":[first]]
