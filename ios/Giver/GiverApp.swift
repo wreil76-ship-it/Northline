@@ -1196,7 +1196,7 @@ struct ComposeScreen: View {
             else {
                 NavigationStack {
                     ScrollView { fields }.background(GiverColors.bg)
-                        .navigationTitle(replyToId != nil ? "Reply" : "New post").navigationBarTitleDisplayMode(.inline)
+                        .navigationTitle(replyToId != nil ? "Reply" : quoteOfId != nil ? "Quote post" : "New post").navigationBarTitleDisplayMode(.inline)
                         .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.disabled(waiting) } }
                 }.interactiveDismissDisabled(waiting)
             }
@@ -1264,7 +1264,25 @@ struct ComposeScreen: View {
                             }
                         }.padding(8).background(GiverColors.panel, in: RoundedRectangle(cornerRadius: 12))
                     }
-                    Text("\(bodyText.count) / 2000").font(.caption).foregroundStyle(GiverColors.muted)
+                    HStack {
+                        Text("\(bodyText.utf16.count) / 2000").font(.caption).foregroundStyle(GiverColors.muted)
+                        Spacer()
+                        Menu {
+                            ForEach(ComposerEmoji.quickChoices, id: \.symbol) { item in
+                                Button {
+                                    guard let result = ComposerEmoji.inserting(item.symbol, into: bodyText, selection: mentionSelection) else { return }
+                                    bodyText = result.body
+                                    mentionSelection = result.caret
+                                    mentionPeople = []; mentionResultQuery = ""
+                                } label: { Text(item.symbol + " " + item.name) }
+                            }
+                        } label: {
+                            Label("Emoji", systemImage: "face.smiling")
+                                .font(.subheadline)
+                        }
+                        .accessibilityLabel("Add emoji")
+                        .disabled(waiting)
+                    }
                     if let photo {
                         Image(uiImage: photo).resizable().scaledToFit().frame(maxHeight: 220)
                     }
@@ -1292,7 +1310,7 @@ struct ComposeScreen: View {
                         .font(.caption).foregroundStyle(GiverColors.muted)
                     if let errorText { Text(errorText).foregroundStyle(.red) }
                     Button { submit() } label: { GiverPill(title: waiting ? "Posting…" : "Full Send", selected: true).frame(maxWidth: .infinity, alignment: .trailing) }
-                        .disabled(waiting || preparingMedia || (bodyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && photoData == nil && videoData == nil && selectedGIF == nil && quoteOfId == nil) || bodyText.count > 2000)
+                        .disabled(waiting || preparingMedia || (bodyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && photoData == nil && videoData == nil && selectedGIF == nil && quoteOfId == nil) || bodyText.utf16.count > 2000)
         }.padding(inlineCancel == nil ? 18 : 10).disabled(waiting)
             .background(GiverColors.bg, in: RoundedRectangle(cornerRadius: 12))
     }
