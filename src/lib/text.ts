@@ -1,3 +1,5 @@
+import { explicitMentions } from "./mention-text";
+
 const HANDLE_RE = /^[a-z0-9._]{3,20}$/;
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -32,8 +34,7 @@ export function extractHashtags(body: string): string[] {
 }
 
 export function extractMentions(body: string): string[] {
-  const found = body.match(/@[a-zA-Z0-9._]{3,20}/g) ?? [];
-  return [...new Set(found.map((m) => m.slice(1).toLowerCase()))];
+  return explicitMentions(body);
 }
 
 export function passwordProblem(password: string): string | null {
