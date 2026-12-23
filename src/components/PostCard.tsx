@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useRef, useState, type ReactNode } from "react";
 import { api } from "@/lib/client";
+import { REPORT_CATEGORIES } from "@/lib/report-categories";
 import { GiphyMedia } from "./GiphyMedia";
 import { Avatar } from "./Avatar";
 import { useMe } from "./AppFrame";
@@ -77,14 +78,6 @@ export function applyPostUpdate(post: Post, next: Post): Post {
 export function updatePostList(posts: Post[], next: Post): Post[] {
   return posts.map((post) => applyPostUpdate(post, next)).filter((post) => !post.removed);
 }
-
-const CATEGORIES = [
-  ["doxxing", "Doxxing / Personal Info Exposure"],
-  ["harassment", "Targeted Harassment / Pile-on"],
-  ["threats", "Threats / Violence"],
-  ["impersonation", "Impersonation"],
-  ["spam", "Spam / Bot"],
-] as const;
 
 export function PostCard({
   post,
@@ -243,7 +236,7 @@ export function PostCard({
         {reporting ? (
           <div className="stack" style={{ marginTop: 10 }}>
             <select className="field" value={category} onChange={(e) => setCategory(e.target.value)}>
-              {CATEGORIES.map(([value, label]) => (
+              {REPORT_CATEGORIES.map(([value, label]) => (
                 <option key={value} value={value}>
                   {label}
                 </option>

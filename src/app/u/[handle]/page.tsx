@@ -7,6 +7,7 @@ import { Avatar } from "@/components/Avatar";
 import { PostCard, updatePostList, type Post } from "@/components/PostCard";
 import { useMe } from "@/components/AppFrame";
 import { api } from "@/lib/client";
+import { REPORT_CATEGORIES } from "@/lib/report-categories";
 import { locationLabel } from "@/lib/location";
 
 const SECTIONS = [
@@ -162,11 +163,7 @@ function ProfileView({ handle }: { handle: string }) {
               <div className="stack profile-meta" id="profile-report">
                 <label htmlFor="profile-report-reason">Reason for reporting</label>
                 <select className="field" id="profile-report-reason" value={category} onChange={(event) => setCategory(event.target.value)}>
-                  <option value="doxxing">Doxxing / Personal Info Exposure</option>
-                  <option value="harassment">Targeted Harassment / Pile-on</option>
-                  <option value="threats">Threats / Violence</option>
-                  <option value="impersonation">Impersonation</option>
-                  <option value="spam">Spam / Bot</option>
+                  {REPORT_CATEGORIES.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
                 </select>
                 <button className="primary" disabled={busy} onClick={() => runAction(async () => {
                   await api("/api/reports", { method: "POST", body: JSON.stringify({ targetType: "profile", handle: profile.handle, category }) });

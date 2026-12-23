@@ -46,7 +46,7 @@ for(let i=0;i<9;i++) {
 let issued = 0;
 for (const reporter of members) {
   for (let i=0; i<9; i++) {
-    const category = issued === 43 ? "threats" : issued === 44 ? "doxxing" : "spam";
+    const category = ["threats","doxxing","hate","sexual_content","nonconsensual_intimate_imagery","graphic_violence"][issued - 39] ?? "spam";
     const r = await request(reporter.jar, "/api/reports", "POST", {
       targetType:"post",postId:postIds[i],category,details:"Synthetic report "+issued,
     });
@@ -69,9 +69,9 @@ assert.ok(legacy.data.reports.every(r => typeof r.reporter_handle === "string"))
 const first = await request(moderator.jar, endpoint+"?status=active&category=all&page=1");
 assert.equal(first.status,200);
 assert.match(first.cache,/no-store/);
-assert.deepEqual(first.data.counts,{open:45,reviewing:0,closed:0,urgent:2});
-assert.deepEqual(first.data.reports.slice(0,2).map(r=>r.category),["threats","doxxing"]);
-assert.equal(first.data.reports[2].details,"Synthetic report 0");
+assert.deepEqual(first.data.counts,{open:45,reviewing:0,closed:0,urgent:4});
+assert.deepEqual(first.data.reports.slice(0,4).map(r=>r.category),["threats","doxxing","nonconsensual_intimate_imagery","graphic_violence"]);
+assert.equal(first.data.reports[4].details,"Synthetic report 0");
 assert.equal(first.data.reports.length,40);
 assert.equal(first.data.hasMore,true);
 assert.equal(first.data.page,1);
@@ -105,13 +105,38 @@ assert.equal(closed.reports.length,1);
 assert.equal(closed.reports[0].id,id);
 assert.ok(closed.reports[0].resolved_at);
 assert.equal(closed.counts.closed,1);
-assert.equal(closed.counts.urgent,1);
+assert.equal(closed.counts.urgent,3);
 assert.equal((await request(moderator.jar,action,"POST",{action:"review"})).status,409);
 const reopened=(await request(owner.jar,endpoint+"?status=active&page=1")).data;
 assert.equal(reopened.reports.some(r=>r.id===id),false);
 assert.equal(reopened.counts.reviewing,0);
 assert.equal(reopened.counts.open,44);
 
+// New categories can be reported on profiles as well as posts.
+assert.equal((await request(members[0].jar,"/api/reports","POST",{
+  targetType:"profile",handle:target.handle,category:"hate",details:"Synthetic profile report"
+})).status,201);
+assert.equal((await request(members[1].jar,"/api/reports","POST",{
+  targetType:"profile",handle:target.handle,category:"sexual_content",details:"Synthetic profile report"
+})).status,201);
+for (const category of ["hate","sexual_content","nonconsensual_intimate_imagery","graphic_violence"]) {
+  const filtered=await request(owner.jar,endpoint+"?category="+category+"&status=active&page=1");
+  assert.equal(filtered.status,200);
+  assert.ok(filtered.data.reports.length > 0);
+  assert.ok(filtered.data.reports.every(r=>r.category===category));
+}
+assert.equal((await request(members[2].jar,"/api/me","PATCH",{dmPolicy:"everyone"})).status,200);
+const dm=await request(target.jar,"/api/messages/"+members[2].handle,"POST",{body:"Synthetic reported message"});
+assert.equal(dm.status,201,JSON.stringify(dm.data));
+const thread=await request(members[2].jar,"/api/messages/"+target.handle);
+assert.equal(thread.status,200);
+const evidence=thread.data.messages.find(m=>m.body==="Synthetic reported message");
+assert.ok(evidence);
+assert.equal((await request(members[2].jar,"/api/reports","POST",{
+  targetType:"message",messageId:evidence.id,category:"nonconsensual_intimate_imagery",details:"Synthetic DM report"
+})).status,201);
+const messageCases=(await request(owner.jar,endpoint+"?category=nonconsensual_intimate_imagery&page=1")).data.reports;
+assert.ok(messageCases.some(r=>r.target_type==="message" && r.message_evidence==="Synthetic reported message"));
 // Revoked staff access must immediately remove both reports and aggregate totals.
 assert.equal((await request(owner.jar,"/api/admin/moderator","POST",{handle:moderator.handle,role:"user"})).status,200);
 const revoked=await request(moderator.jar,endpoint);

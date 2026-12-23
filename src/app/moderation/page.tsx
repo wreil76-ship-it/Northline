@@ -6,6 +6,7 @@ import { useMe } from "@/components/AppFrame";
 import { canReviewReports } from "@/lib/staff-navigation";
 import { api } from "@/lib/client";
 import { PostAttachment } from "@/components/PostCard";
+import { REPORT_CATEGORIES, PRIORITY_REPORT_CATEGORIES, reportCategoryLabel } from "@/lib/report-categories";
 
 type QueueItem = {
   id: string;
@@ -31,7 +32,7 @@ type QueueItem = {
 
 type Counts = { open: number; reviewing: number; closed: number; urgent: number };
 type Queue = { reports: QueueItem[]; counts: Counts; hasMore: boolean };
-const categories = ["all", "threats", "doxxing", "harassment", "impersonation", "spam"] as const;
+
 
 function readableDate(value: string) {
   const date = new Date(value);
@@ -110,7 +111,7 @@ export default function ModerationPage() {
           <span className="badge">Reviewing: {counts.reviewing}</span>
           <span className="badge">Closed: {counts.closed}</span>
         </div> : null}
-        <p className="small muted">Threat and doxxing reports appear first for human review. A report is a claim, not proof of a violation. Older active reports are next.</p>
+        <p className="small muted">Reports of threats, doxxing, nonconsensual intimate imagery and graphic violence appear first for human review. A report is a claim, not proof of a violation. Older active reports are next.</p>
         <div className="row">
           <label className="stack">Status
             <select className="field" value={status} disabled={busy} onChange={(e) => { setStatus(e.target.value); setPage(1); setError(""); }}>
@@ -123,7 +124,8 @@ export default function ModerationPage() {
           </label>
           <label className="stack">Category
             <select className="field" value={category} disabled={busy} onChange={(e) => { setCategory(e.target.value); setPage(1); setError(""); }}>
-              {categories.map((value) => <option key={value} value={value}>{value === "all" ? "All categories" : value[0].toUpperCase() + value.slice(1)}</option>)}
+              <option value="all">All categories</option>
+              {REPORT_CATEGORIES.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
             </select>
           </label>
           <button className="ghost" disabled={busy || !loaded} onClick={() => { setError(""); setRefresh((v) => v + 1); }}>Refresh queue</button>
@@ -135,8 +137,8 @@ export default function ModerationPage() {
       {reports.map((report) => (
         <div key={report.id} className="panel stack">
           <div className="spread">
-            <b>{report.category}</b>
-            {["open", "reviewing"].includes(report.status) && ["threats", "doxxing"].includes(report.category) ? <span className="badge warn">Priority review</span> : null}
+            <b>{reportCategoryLabel(report.category)}</b>
+            {["open", "reviewing"].includes(report.status) && PRIORITY_REPORT_CATEGORIES.has(report.category) ? <span className="badge warn">Priority review</span> : null}
             <span className="badge">{report.status}</span>
           </div>
           <p className="small muted">{report.target_type} report{report.target_handle ? " · target @" + report.target_handle : ""} · {readableDate(report.created_at)}</p>
