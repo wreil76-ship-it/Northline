@@ -28,8 +28,8 @@ export default function SupportPage() {
       <h2>Privacy and account deletion</h2>
       <p>Read the <Link href="/charter">Privacy &amp; Safety Charter</Link>. To permanently delete your account,
         sign in and open Privacy, then choose Delete account and confirm your handle.
-        This removes your account on both the website and iPhone app. If you cannot get into your account,
-        contact support for help regaining access.</p>
+        This removes your account on both the website and iPhone app. Other members’ safety reports may contain limited evidence that remains after deletion, and protected backups may persist as described in the Charter.</p>
+      <p>If you cannot sign in, including if your account is suspended, you can still <a href="mailto:wreil76@gmail.com?subject=Giv%27er%20account%20deletion%20request">request account deletion through Giv’er Support</a>. Include your @handle and, if available, contact us from the email registered with that account. We may need to verify ownership securely before carrying out the request. Do not send passwords, recovery codes, reset links or private messages. We will explain the next steps and confirm when the request is completed.</p>
     </article>
   );
 }
