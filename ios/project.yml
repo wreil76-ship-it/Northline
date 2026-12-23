@@ -11,7 +11,9 @@ targets:
     platform: iOS
     sources:
       - path: Giver
-        excludes: [Giver.entitlements]
+        excludes: [Giver.entitlements, PrivacyInfo.xcprivacy]
+      - path: Giver/PrivacyInfo.xcprivacy
+        buildPhase: resources
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: ca.joingiver.app
