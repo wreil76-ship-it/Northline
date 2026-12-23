@@ -109,12 +109,17 @@ try{
     let original=openOriginal("wrapper","author");
     await original.scrollIntoViewIfNeeded();
     const beforeScroll=await page.evaluate(()=>window.scrollY);
+    const beforeTop=(await original.boundingBox()).y;
     await original.click();await page.waitForURL("**/p/"+posts.source);await card("source").waitFor();
     assert.equal(await card("wrapper").count(),0);
     await page.goBack();await page.waitForURL(base+"/");await card("wrapper").waitFor();
+    await page.waitForFunction(({source,top})=>{
+      const link=document.querySelector('a.quote-open[href="/p/'+source+'"]');
+      return link && Math.abs(link.getBoundingClientRect().top-top)<100;
+    },{source:posts.source,top:beforeTop},{timeout:10000});
     const afterScroll=await page.evaluate(()=>window.scrollY);
     console.log("Home back scroll positions:",beforeScroll,afterScroll);
-    assert.equal(await openOriginal("wrapper","author").count(),1,"Back returns to the original quote wrapper");
+    assert.equal(await openOriginal("wrapper","author").count(),1,"Back returns to original quote wrapper at its previous visible position");
 
     for(const path of ["/u/quoter","/p/"+posts.wrapper]){
       await page.goto(base+path);await card("wrapper").waitFor();
