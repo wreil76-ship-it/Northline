@@ -6,7 +6,7 @@ import {api} from "@/lib/client";
 import {useMe} from "@/components/AppFrame";
 
 type Status={available:boolean;mode?:"mock"|"livekit-build";healthy?:boolean;eligible?:boolean;accepted?:boolean;hostAllowed?:boolean;owner?:boolean;staff?:boolean;emergency?:boolean;
- room?:{id:string;isHost:boolean;hasSeat:boolean;expiresAt:string}|null;staffRoom?:{id:string;state:string;reports:number}|null};
+ room?:{id:string;handle:string|null;isHost:boolean;hasSeat:boolean;expiresAt:string}|null;staffRoom?:{id:string;handle:string|null;state:string;reports:number;categories:Array<{category:string;n:number}>}|null};
 type Active={roomId:string;mode:"mock"|"livekit-build";host:boolean;deadline:number};
 const explain="Pilot only, for approved adults 18+. LiveKit is a third-party media service and processes connection information, audio and video. Project analytics region is US; media processing can occur outside Canada. Giv’er does not record the pilot; do not share personal information. Streams are not guaranteed end-to-end encrypted. Participants may record independently. Report abuse and leave any time.";
 export default function LivePilot(){
@@ -98,14 +98,14 @@ export default function LivePilot(){
    {state.emergency?<button className="ghost" disabled={busy||Boolean(state.staffRoom)} onClick={()=>change({action:"clearEmergency"},"Emergency lock cleared.")}>Clear emergency lock</button>:null}
    </section>:null}
    {state.staff?<section className="panel stack"><h2>Moderator safety</h2><button className="ghost" disabled={busy} onClick={()=>{if(confirm("Stop all pilot media and lock admission?"))void change({action:"emergency"},"Emergency stop requested; waiting for verified closure.");}}>Emergency stop and lock</button>
-   {state.staffRoom?<><p>Room: {state.staffRoom.state} · {state.staffRoom.reports} private reports</p><button className="ghost" disabled={busy} onClick={()=>change({action:"stop",roomId:state.staffRoom!.id},"Stop requested; watchdog verifies closure.")}>Stop room</button></>:null}</section>:null}
+   {state.staffRoom?<><p>Room: {state.staffRoom.state} · {state.staffRoom.handle?"@"+state.staffRoom.handle:"Unavailable host"} · {state.staffRoom.reports} private reports</p>{state.staffRoom.categories.length?<ul>{state.staffRoom.categories.map(c=><li key={c.category}>{c.category}: {c.n}</li>)}</ul>:null}<button className="ghost" disabled={busy} onClick={()=>change({action:"stop",roomId:state.staffRoom!.id},"Stop requested; watchdog verifies closure.")}>Stop room</button></>:null}</section>:null}
    {!state.eligible?<section className="panel">Only invited adults approved by the owner may take part.</section>:!state.accepted?<section className="panel stack">
    <p>{explain}</p><label><input type="checkbox" checked={consent} onChange={e=>setConsent(e.target.checked)}/> I am at least 18 and accept this pilot disclosure.</label>
    <button className="primary" disabled={!consent||busy} onClick={()=>change({action:"accept",adult:true,consent},"Pilot consent saved.")}>Accept pilot terms</button></section>:<>
    <section className="panel stack"><button className="ghost" disabled={busy} onClick={()=>{if(confirm("Withdraw pilot consent and access? Your regular Giv’er account is unchanged.")){disconnect();void change({action:"withdraw"},"Pilot consent and access withdrawn.");}}}>Withdraw pilot consent</button></section>
    {state.hostAllowed&&!state.room?<section className="panel stack"><h2>Broadcast</h2><p>Up to ten minutes, five viewers, no recording.</p><button className="primary" disabled={busy||!state.healthy} onClick={()=>change({action:"start",minutes:10},"Room requested. Wait for the watchdog to open it.")}>Request broadcast room</button></section>:null}
    <section className="panel stack"><h2>Live room</h2>
-   {state.room?<><p>Ends by {new Date(state.room.expiresAt).toLocaleTimeString()}</p>
+   {state.room?<><p>{state.room.handle?"Broadcast by @"+state.room.handle:"Broadcast"} · Ends by {new Date(state.room.expiresAt).toLocaleTimeString()}</p>
    {!connected?<button className="primary" disabled={busy||!state.healthy} onClick={connect}>{state.room.isHost?(state.mode==="mock"?"Connect simulated broadcaster":"Start camera and microphone"):"Join as viewer"}</button>:
     <><button className="ghost" onClick={()=>disconnect()}>{state.room.isHost?"End broadcast":"Leave"}</button>
     {state.mode==="mock"?<p role="status">Simulated media seat connected; no actual camera or microphone.</p>:null}
@@ -113,7 +113,7 @@ export default function LivePilot(){
    <div ref={elements} aria-label="Live media area"/>
    {!state.room.isHost?<><label htmlFor="pilot-report">Report category</label><select id="pilot-report" className="field" value={category} onChange={e=>setCategory(e.target.value)}>
    {["doxxing","harassment","threats","impersonation","spam","other"].map(x=><option key={x}>{x}</option>)}</select>
-   <button className="ghost" disabled={busy} onClick={()=>change({action:"report",roomId:state.room!.id,category},"Private report submitted.")}>Report broadcast</button></>:null}
+   <button className="ghost" disabled={busy} onClick={()=>change({action:"report",roomId:state.room!.id,category},"Private report submitted.")}>Report broadcast</button>{state.room.handle?<Link className="ghost" href={`/u/${state.room.handle}`}>Open profile to block or mute</Link>:null}</>:null}
    </>:<p>No available broadcast.</p>}</section></>}
    </>}
   </>;

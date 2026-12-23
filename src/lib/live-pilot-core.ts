@@ -62,11 +62,13 @@ export async function pilotStatus(tx:Transaction,peer:Peer){
  const healthy=fresh(g);
  if(r&&m?.accepted_at&&healthy&&r.state==="open"&&ms(r.expires_at)>g.now.getTime()&&await hostValid(q,r)&&await visible(q,r,peer)){
    const [s]=await q<Seat>("select * from live_pilot_seats where room_id=$1 and user_id=$2 and session_id=$3 and state='active'",[r.id,peer.userId,peer.sessionId]);
-   show={id:r.id,expiresAt:iso(r.expires_at),isHost:r.broadcaster===peer.userId,hasSeat:Boolean(s&&ms(s.expires_at)>g.now.getTime())};
+   const [host]=await q<{handle:string}>("select handle from users where id=$1",[r.broadcaster]);
+   show={id:r.id,handle:host?.handle??null,expiresAt:iso(r.expires_at),isHost:r.broadcaster===peer.userId,hasSeat:Boolean(s&&ms(s.expires_at)>g.now.getTime())};
  }
- const [count]=r&&peer.staff?await q<{n:number}>("select count(*)::integer as n from live_pilot_reports where room_id=$1",[r.id]):[];
+ const reports=r&&peer.staff?await q<{category:string;n:number}>("select category,count(*)::integer as n from live_pilot_reports where room_id=$1 group by category order by category",[r.id]):[];
+ const [host]=r&&peer.staff?await q<{handle:string}>("select handle from users where id=$1",[r.broadcaster]):[];
  return {available:true,healthy,emergency:peer.staff?g.emergency:undefined,eligible:Boolean(m),accepted:Boolean(m?.accepted_at),
-   hostAllowed:Boolean(m?.host_allowed),owner:peer.owner,staff:peer.staff,room:show,staffRoom:r&&peer.staff?{id:r.id,state:r.state,reports:Number(count?.n??0)}:null};
+   hostAllowed:Boolean(m?.host_allowed),owner:peer.owner,staff:peer.staff,room:show,staffRoom:r&&peer.staff?{id:r.id,state:r.state,handle:host?.handle??null,reports:reports.reduce((n,x)=>n+Number(x.n),0),categories:reports}:null};
  });
 }
 export async function pilotAction(tx:Transaction,peer:Peer,b:Record<string,unknown>,provider:Provider,roomName:()=>string){

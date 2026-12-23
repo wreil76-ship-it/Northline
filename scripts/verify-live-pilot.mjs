@@ -12,7 +12,7 @@ assert.match(path,/^\/tmp\//);
 const pool=new pg.Pool({connectionString:dburl});
 let worker;
 const startWorker=()=>{worker=spawn(process.execPath,["scripts/live-pilot-watchdog.mjs"],{env:process.env,stdio:["ignore","inherit","inherit"]});};
-async function killWorker(){if(!worker)return;const p=worker;worker=undefined;const ended=new Promise(r=>p.once("exit",r));p.kill("SIGKILL");await ended;}
+async function killWorker(){if(!worker)return;const p=worker;worker=undefined;if(p.exitCode!==null||p.signalCode!==null)return;const ended=new Promise(r=>p.once("exit",r));p.kill("SIGKILL");await ended;}
 const wait=ms=>new Promise(r=>setTimeout(r,ms));
 async function until(fn,label,timeout=25000){
  const end=Date.now()+timeout;
@@ -69,7 +69,7 @@ try{
  const winner=devices[claims.findIndex(x=>x.status===200)];
  assert.equal((await action(winner,{action:"report",roomId:room,category:"harassment"})).status,200);
  assert.equal((await action(winner,{action:"report",roomId:room,category:"threats"})).status,200);
- assert.equal((await status(owner)).staffRoom.reports,1);
+ assert.equal((await status(owner)).staffRoom.reports,1);assert.deepEqual((await status(owner)).staffRoom.categories,[{category:"harassment",n:1}]);
  const active=await current();assert.equal((await mock()).rooms[active.provider_room].capacity,6);
  // A block changes authorization mid-room: immediate API rejection, worker
  // revokes the actual mock media seat, no need for a web request to close it.
@@ -100,6 +100,16 @@ try{
  assert.equal((await action(host,{action:"start",minutes:1})).status,503);
  assert.equal((await action(owner,{action:"clearEmergency"})).status,200);
  await until(async()=> (await status(host)).healthy,"owner clear");
+ const third=await action(host,{action:"start",minutes:1});assert.equal(third.status,200);
+ await until(async()=> (await status(host)).room?.id===third.data.roomId,"third room opens");
+ await killWorker();
+ // Simulate interrupted create: provider room exists, durable claim was not
+ // finalized. Recovery must quarantine, then delete; never issue new join.
+ await db("update live_pilot_rooms set state='creating',claimed_at=clock_timestamp()-interval '20 seconds' where id=$1",[third.data.roomId]);
+ startWorker();
+ await until(async()=> !(await current()) && (await status(host)).healthy,"interrupted create cleanup");
+ assert.equal(Object.keys((await mock()).rooms).length,0);
+ assert.equal((await db("select sum(participant_minutes)::int n from live_pilot_reservations"))[0].n,96);
  assert.equal((await action(owner,{action:"revoke",handle:host.handle})).status,200);
  assert.equal((await action(host,{action:"start",minutes:1})).status,403);
  assert.equal((await action(v2,{action:"withdraw"})).status,200);
