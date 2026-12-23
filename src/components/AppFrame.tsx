@@ -13,6 +13,8 @@ import { Avatar } from "./Avatar";
 import { Logo } from "./Logo";
 import { PwaSupport } from "./PwaSupport";
 import { RecoveryCodesPanel } from "./RecoveryCodes";
+import { AgeSafetyPanel } from "./AgeSafetyPanel";
+import type { AgePolicy } from "@/lib/age-policy";
 
 export type Me = {
   id: string;
@@ -34,6 +36,7 @@ export type Me = {
   dmPolicy: DmPolicy;
   warningNote: string | null;
   isAdmin?: boolean;
+  agePolicy?: AgePolicy;
 };
 
 const MeContext = createContext<{ me: Me | null; refresh: () => Promise<void> }>({
@@ -53,7 +56,8 @@ export function AppFrame({ children }: { children: React.ReactNode }) {
   const [theme, setTheme] = useState<"dark" | "light">("dark");
   const [query, setQuery] = useState("");
   const [trendingState, setTrendingState] = useState<{ accountId: string; tags: Array<{ tag: string; uses: number }> } | null>(null);
-  const accountId = me?.id;
+  const restrictedAge = Boolean(me?.agePolicy && me.agePolicy.access !== "normal");
+  const accountId = restrictedAge ? undefined : me?.id;
   const tags = trendingState?.accountId === accountId ? trendingState?.tags ?? [] : [];
   const [dmUnread, setDmUnread] = useState<{ accountId: string; count: number } | null>(null);
   const unreadCount = dmUnread && dmUnread.accountId === accountId ? dmUnread.count : 0;
@@ -79,6 +83,23 @@ export function AppFrame({ children }: { children: React.ReactNode }) {
       .catch(() => setMe(null))
       .finally(() => setReady(true));
   }, []);
+
+  useEffect(() => {
+    if (!me?.id || passwordResetPage) return;
+    const memberId = me.id;
+    let pending: AbortController | undefined;
+    function recheck() {
+      if (document.hidden || pending) return;
+      const controller = new AbortController(); pending = controller;
+      void api<{user: Me | null}>("/api/me", {cache:"no-store", signal:controller.signal})
+        .then(({user}) => {if (!controller.signal.aborted) setMe(current => current?.id === memberId ? user : current);})
+        .catch(() => {if (!controller.signal.aborted) setMe(current => current?.id === memberId ? null : current);})
+        .finally(() => {if (pending === controller) pending=undefined;});
+    }
+    const timer=window.setInterval(recheck,30000);
+    window.addEventListener("focus",recheck); document.addEventListener("visibilitychange",recheck);
+    return () => {pending?.abort();clearInterval(timer);window.removeEventListener("focus",recheck);document.removeEventListener("visibilitychange",recheck);};
+  }, [me?.id,passwordResetPage]);
 
   useEffect(() => {
     if (!accountId) { setTrendingState(null); return; }
@@ -197,6 +218,12 @@ export function AppFrame({ children }: { children: React.ReactNode }) {
     );
   }
 
+  if (me && restrictedAge && publicPage) {
+    return <main className="charter" id="main"><Link href="/">Back to Giv’er</Link>{children}</main>;
+  }
+  if (me && restrictedAge && !publicPage && me.agePolicy) {
+    return <AgeSafetyPanel key={me.id} policy={me.agePolicy} handle={me.handle} refresh={refresh} logout={logout}/>;
+  }
   const links = [
     ["/", "Home"],
     ["/search", "Search"],
@@ -206,6 +233,7 @@ export function AppFrame({ children }: { children: React.ReactNode }) {
     ["/safety", "Safety Center"],
     ["/settings", "Privacy"],
     ["/charter", "Charter"],
+    ...(me?.agePolicy?.enabled && canReviewContext(me) ? [["/youth-review", "Youth review"]] : []),
   ];
   if (canReviewContext(me)) links.push(["/moderation", "Moderation"]);
   if (canReviewContext(me)) links.push(["/context-review", "Context reviews"]);
@@ -353,6 +381,7 @@ function Landing({
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [recoveryCodes, setRecoveryCodes] = useState<string[]>([]);
+  const [agePolicy, setAgePolicy] = useState<boolean | null>(null);
   const authRef = useRef<HTMLElement>(null);
   const [form, setForm] = useState({
     login: "",
@@ -363,8 +392,10 @@ function Landing({
     location: "",
     recoveryCode: "",
     newPassword: "",
+    birthDate: "",
   });
 
+  useEffect(() => { api<{enabled:boolean;signupPaused?:boolean}>("/api/age/policy").then(x=>setAgePolicy(x.signupPaused ? null : x.enabled)).catch(()=>setAgePolicy(null)); }, []);
   useEffect(() => {
     if (new URLSearchParams(window.location.search).get("recover") === "code") setMode("reset");
   }, []);
@@ -393,8 +424,9 @@ function Landing({
       await ensureCsrf();
       const data = await api<{ recoveryCodes: string[] }>("/api/auth/signup", {
         method: "POST",
-        body: JSON.stringify(form),
+        body: JSON.stringify(agePolicy ? form : {...form, birthDate: undefined}),
       });
+      setForm(current=>({...current,birthDate:"",password:""}));
       setRecoveryCodes(data.recoveryCodes ?? []);
       setMode("codes");
     } catch (err) {
@@ -458,12 +490,14 @@ function Landing({
               signup();
             }}
           >
+            {agePolicy === null ? <p className="small muted">Account eligibility is loading. If it stays unavailable, reload before creating an account.</p> : null}
+            {agePolicy ? <label>Birth date<input className="field" type="date" required aria-label="Birth date" value={form.birthDate} onChange={e=>setForm({...form,birthDate:e.target.value})}/><span className="small muted">We use this to determine your age band, not store your exact birth date.</span></label> : null}
             <input className="field" placeholder="Display name" value={form.displayName} onChange={(e) => setForm({ ...form, displayName: e.target.value })} />
             <input className="field" placeholder="Handle" value={form.handle} onChange={(e) => setForm({ ...form, handle: e.target.value })} />
             <input className="field" placeholder="Email" value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} />
             <input className="field" type="password" placeholder="Password, 10+ characters with a letter and number" value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} />
             <input className="field" placeholder="Location, optional" value={form.location} onChange={(e) => setForm({ ...form, location: e.target.value })} />
-            <button className="primary" type="submit">Sign up</button>
+            <button className="primary" type="submit" disabled={agePolicy === null || (agePolicy && !form.birthDate)}>Sign up</button>
           </form>
         ) : null}
         {mode === "reset" ? (
@@ -520,14 +554,14 @@ function LandingHero() {
       <div className="brand">
         <div>
           <strong>Giv'er</strong>
-          <span>Privacy-first, built in Canada, open to everyone</span>
+          <span>Privacy-first, built in Canada</span>
         </div>
       </div>
       <h1>Giv’er, a Canadian social network</h1>
       <p>
         Chronological posts, optional location, and safety tools that actually do something.
         No ads, no tracking pixels, and no engagement machine deciding what you should be angry about.
-        Anyone, anywhere, can join.
+        Join conversations with people near and far.
       </p>
       <div className="pillars">
         <div><b>Privacy by default.</b> Session control, full JSON export, and account deletion that cascades.</div>

@@ -5,6 +5,7 @@ import { applyCsrfCookie, applySessionCookie, json, readCookie, SESSION_COOKIE }
 import { SESSION_IDLE_MS, SESSION_MAX_AGE_MS, sessionExpired } from "./limits";
 import { avatarUrl } from "./avatar-url";
 import { NextResponse } from "next/server";
+import { ownAgePolicy, type AgeBand } from "./age-policy";
 
 export type SessionUser = {
   id: string;
@@ -26,6 +27,9 @@ export type SessionUser = {
   warning_note: string | null;
   created_at: string;
   founder_badge?: boolean;
+  age_band?: AgeBand;
+  adult_eligible_on?: string | null;
+  age_gate_active?: boolean;
 };
 
 export type SessionRecord = {
@@ -36,7 +40,8 @@ export type SessionRecord = {
 const USER_COLUMNS = `
   u.id, u.handle, u.display_name, u.email, u.bio, u.province, u.role, u.avatar_color, u.avatar_id,
   u.visibility, u.hide_follow_lists, u.search_indexable, u.mention_policy, u.reply_policy,
-  u.dm_policy, u.suspended, u.warning_note, u.created_at, u.founder_badge
+  u.dm_policy, u.suspended, u.warning_note, u.created_at, u.founder_badge, u.age_band, u.adult_eligible_on::text as adult_eligible_on,
+  exists (select 1 from youth_policy_latch) as age_gate_active
 `;
 
 export async function pruneExpiredSessions(): Promise<void> {
@@ -123,5 +128,6 @@ export function publicUser(user: SessionUser) {
     dmPolicy: user.dm_policy,
     warningNote: user.warning_note,
     createdAt: user.created_at,
+    agePolicy: ownAgePolicy(user),
   };
 }
