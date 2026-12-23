@@ -62,10 +62,39 @@ enum FollowListDirection: String, CaseIterable, Identifiable, Sendable {
 }
 struct FollowListResponse: Decodable { let members: [Member]; let page: Int; let hasNext: Bool }
 struct Feed: Decodable { let posts: [Post] }
+enum MediaReviewState: Equatable {
+    case ordinary, pending, rejected, unavailable
+    init(_ status: String?) {
+        switch status {
+        case nil, "approved": self = .ordinary
+        case "pending": self = .pending
+        case "rejected": self = .rejected
+        default: self = .unavailable // don't reveal future or unknown held states
+        }
+    }
+    var isHeld: Bool { self == .pending || self == .rejected }
+    var notice: String? {
+        switch self {
+        case .ordinary: return nil
+        case .pending: return "Attachment awaiting safety review."
+        case .rejected: return "Attachment not approved for sharing."
+        case .unavailable: return "Attachment unavailable."
+        }
+    }
+    func permittedID(_ id: String?, isOwner: Bool) -> String? {
+        guard let id, UUID(uuidString: id) != nil else { return nil }
+        switch self {
+        case .ordinary: return id
+        case .pending, .rejected: return isOwner ? id : nil
+        case .unavailable: return nil
+        }
+    }
+}
 struct Post: Decodable, Identifiable {
     let id, body: String
     let author: Member
     let giphyId, mediaId, boostedBy: String?
+    let mediaReviewStatus: String?
     let likeCount, replyCount: Int
     let createdAt, mediaKind, reaction, province, replyToId: String?
     let boostCount, viewCount: Int?
@@ -74,6 +103,17 @@ struct Post: Decodable, Identifiable {
     let contextNote: ContextNote?
     let canSuggestNote: Bool?
     let quote: QuotedPost?
+    var mediaReviewState: MediaReviewState { MediaReviewState(mediaReviewStatus) }
+    // Screen refresh must revoke any previously displayed attachment if the server redacts it.
+    var mediaAccessFingerprint: [String?] {
+        [mediaId, mediaKind, mediaReviewStatus, hidden.map { String($0) }, removed.map { String($0) },
+         quote?.id, quote?.mediaId, quote?.mediaKind, quote?.mediaReviewStatus,
+         quote?.unavailable.map { String($0) }, quote?.hidden.map { String($0) }, quote?.removed.map { String($0) }]
+    }
+    func permittedMediaID(viewerID: String) -> String? {
+        guard removed != true, hidden != true else { return nil }
+        return mediaReviewState.permittedID(mediaId, isOwner: author.id == viewerID)
+    }
     var originalQuoteNavigationID: String? {
         guard removed != true, hidden != true else { return nil }
         return quote?.originalNavigationID
@@ -84,6 +124,14 @@ struct QuotedPost: Decodable {
     let id, body, authorHandle, authorName: String
     let unavailable, removed, hidden: Bool?
     let authorFounderBadge: Bool?
+    let mediaId, mediaKind, mediaReviewStatus: String?
+    var mediaReviewState: MediaReviewState { MediaReviewState(mediaReviewStatus) }
+    func permittedPrivatePreviewID(viewerHandle: String) -> String? {
+        guard originalNavigationID != nil, mediaReviewState.isHeld else { return nil }
+        // The server returns a held ID only to its uploader. This extra exact
+        // owner check never grants access; media delivery reauthorizes each read.
+        return mediaReviewState.permittedID(mediaId, isOwner: authorHandle == viewerHandle)
+    }
     // Require explicit visible flags. A legacy or redacted quote never supplies a route.
     var originalNavigationID: String? {
         guard unavailable == false, removed == false, hidden == false,

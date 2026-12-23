@@ -884,12 +884,35 @@ struct FeedScreen: View {
         } catch { if request == generation { model.present(error) } }
     }
 }
+struct MediaReviewNotice: View {
+    let state: MediaReviewState
+    let privatePreview: Bool
+    var body: some View {
+        if let notice = state.notice {
+            VStack(alignment: .leading, spacing: 4) {
+                Label(notice, systemImage: state == .pending ? "clock" : "lock")
+                if privatePreview { Text("Private preview: other members cannot see this attachment.") }
+            }.font(.caption).foregroundStyle(GiverColors.muted)
+                .padding(8).frame(maxWidth: .infinity, alignment: .leading)
+                .background(GiverColors.soft, in: RoundedRectangle(cornerRadius: 8))
+                .accessibilityElement(children: .combine)
+        }
+    }
+}
+
 struct PostTile: View {
     @ObservedObject var model: AppModel
     let member: Member
-    @State var post: Post
-    var didBlock: (Member) -> Void = { _ in }
-    var didReply: () -> Void = {}
+    let sourcePost: Post
+    @State private var post: Post
+    var didBlock: (Member) -> Void
+    var didReply: () -> Void
+    init(model: AppModel, member: Member, post: Post,
+         didBlock: @escaping (Member) -> Void = { _ in }, didReply: @escaping () -> Void = {}) {
+        self.model = model; self.member = member; sourcePost = post
+        _post = State(initialValue: post)
+        self.didBlock = didBlock; self.didReply = didReply
+    }
     @State private var replying = false
     @State private var replyIncrement = 0
     @State private var replySent = false
@@ -903,7 +926,11 @@ struct PostTile: View {
     @State private var views: Int?
     private let reactions = [("like", "👍"), ("love", "❤️"), ("laugh", "😂"), ("wow", "😮"), ("sad", "😢"), ("cheer", "🙌")]
     var body: some View {
-        if !model.deletedPostIDs.contains(post.id) { tile }
+        if !model.deletedPostIDs.contains(post.id) {
+            tile.onChange(of: sourcePost.mediaAccessFingerprint) { _, _ in
+                post = sourcePost // discard stale attachment IDs on server policy refresh
+            }
+        }
     }
     private var tile: some View {
         HStack(alignment: .top, spacing: 11) {
@@ -954,9 +981,12 @@ struct PostTile: View {
                     }
                     if post.hidden == true { Text("Hidden by moderation").font(.caption).foregroundStyle(GiverColors.warning) }
                     if !(post.piiFlags ?? []).isEmpty { Text("Personal-info safeguard flagged this post").font(.caption).foregroundStyle(GiverColors.warning) }
-                    if let id = post.mediaId {
-                        if post.mediaKind == "video" { VideoAttachment(api: model.api, id: id) }
-                        else { PhotoAttachment(api: model.api, id: id) }
+                    if post.hidden != true {
+                        MediaReviewNotice(state: post.mediaReviewState, privatePreview: post.mediaReviewState.isHeld && post.permittedMediaID(viewerID: member.id) != nil)
+                        if let id = post.permittedMediaID(viewerID: member.id) {
+                            if post.mediaKind == "video" { VideoAttachment(api: model.api, id: id) }
+                            else { PhotoAttachment(api: model.api, id: id) }
+                        }
                     }
                     if let giphyId = post.giphyId { NativeGiphyAttachment(api: model.api, id: giphyId) }
                     if let quoted = post.quote {
@@ -971,6 +1001,14 @@ struct PostTile: View {
                                 else if quoted.hidden == true { Text(quoted.body).font(.subheadline); Text("Hidden by moderation").font(.caption).foregroundStyle(GiverColors.warning) }
                                 else {
                                     Text(linkified(quoted.body)).font(.subheadline)
+                                    if post.hidden != true, quoted.originalNavigationID != nil {
+                                        let previewID = quoted.permittedPrivatePreviewID(viewerHandle: member.handle)
+                                        MediaReviewNotice(state: quoted.mediaReviewState, privatePreview: previewID != nil)
+                                        if let id = previewID {
+                                            if quoted.mediaKind == "video" { VideoAttachment(api: model.api, id: id) }
+                                            else { PhotoAttachment(api: model.api, id: id) }
+                                        }
+                                    }
                                     if let originalID = post.originalQuoteNavigationID,
                                        !model.deletedPostIDs.contains(originalID) {
                                         NavigationLink {
@@ -2580,13 +2618,13 @@ struct DeleteAccountScreen: View {
         NavigationStack {
             Form {
                 Section {
-                    Text("This permanently deletes your Giv’er account, including on the web. You can’t undo it.")
+                    Text("This deletes your account, posts, messages, sessions and related records from the active service on both iPhone and the web. Other members’ reports may retain selected evidence for safety or legal reasons, and protected backups may persist. You can’t undo account deletion.")
                     TextField("Type \(member.handle) to confirm", text: $confirmation)
                         .textInputAutocapitalization(.never).autocorrectionDisabled().disabled(waiting)
                     if let errorText { Text(errorText).foregroundStyle(.red) }
                 }
                 Section {
-                    Button(waiting ? "Deleting…" : "Permanently delete account", role: .destructive) {
+                    Button(waiting ? "Deleting…" : "Delete my account", role: .destructive) {
                         waiting = true
                         Task {
                             defer { waiting = false }
@@ -2627,6 +2665,8 @@ final class GiverPreviewProtocol: URLProtocol, @unchecked Sendable {
         if ineligiblePreview || declarePreview {
             owner["agePolicy"] = ["enabled": true, "access": ineligiblePreview ? "ineligible" : "declare", "canRedeclare": declarePreview]
             owner["dmPolicy"] = "off"
+        } else {
+            owner["agePolicy"] = ["enabled": true, "access": "normal", "canRedeclare": false]
         }
         let maya: [String: Any] = ["id":"demo-maya","handle":"mayar","displayName":"Maya R.","founderBadge":true,"avatarColor":"#417d68","province":"Ontario"]
         let marc: [String: Any] = ["id":"demo-marc","handle":"marcqc","displayName":"Marc T.","founderBadge":false,"avatarColor":"#426e9f","province":"Québec", "followStatus": "accepted"]
@@ -2643,6 +2683,10 @@ final class GiverPreviewProtocol: URLProtocol, @unchecked Sendable {
         quotedPreview["quote"] = ["id":originalID,"body":"A little kindness goes a long way. Glad to have a Canadian place to connect.", "authorHandle":"marcqc","authorName":"Marc T.","unavailable":false,"hidden":false,"removed":false]
         var redactedPreview = second
         redactedPreview["quote"] = ["id":"00000000-0000-4000-8000-000000000003","body":"","authorHandle":"","authorName":"","unavailable":true,"hidden":true,"removed":false]
+        var pendingMediaPreview = first
+        pendingMediaPreview["mediaReviewStatus"] = "pending"
+        var rejectedMediaPreview = second
+        rejectedMediaPreview["mediaReviewStatus"] = "rejected"
         let alert: [String: Any] = [
             "id":"alert-demo","kind":"reply","postId":"00000000-0000-4000-8000-000000000003",
             "handle":"mayar","displayName":"Maya R.","founderBadge":true,"avatarColor":"#417d68","createdAt":now,"unread":true,
@@ -2691,7 +2735,9 @@ final class GiverPreviewProtocol: URLProtocol, @unchecked Sendable {
         case "/api/users/marcqc":
             data = ["profile": ["displayName":"Marc T.","handle":"marcqc","founderBadge":false,"bio":"","canView":true,"followers":1,"following":0], "posts":[second]]
         case "/api/feed":
-            data = ["posts": ProcessInfo.processInfo.arguments.contains("--giver-preview-quote") ? [quotedPreview,redactedPreview] : [first,second]]
+            let args = ProcessInfo.processInfo.arguments
+            if args.contains("--giver-preview-media-review") { data = ["posts":[pendingMediaPreview,rejectedMediaPreview]] }
+            else { data = ["posts": args.contains("--giver-preview-quote") ? [quotedPreview,redactedPreview] : [first,second]] }
         case "/api/posts/00000000-0000-4000-8000-000000000002":
             data = ["post":second,"replies":[]]
         case "/api/discovery":
