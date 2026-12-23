@@ -51,6 +51,9 @@ function settings(member, data) {
 function list(viewer, owner, type) {
   return request(viewer.jar, `/u/${owner.handle}/${type}`);
 }
+function nativeList(viewer, owner, type) {
+  return request(viewer.jar, `/api/users/${owner.handle}/${type}`);
+}
 function counts(viewer, owner) {
   return request(viewer.jar, `/api/users/${owner.handle}`).then(r => ({
     followers: r.data.profile.followers, following: r.data.profile.following,
@@ -68,10 +71,20 @@ function denied(page, expected) {
   assert.doesNotMatch(page.data, /follow-list-members|follow-list-person/);
 }
 denied(await list({ jar: new Map() }, owner, "followers"), 401);
+assert.equal((await nativeList({ jar: new Map() }, owner, "followers")).status, 401);
 assert.equal((await relate(follower, owner, "follow")).data.status, "accepted");
 assert.equal((await relate(owner, followed, "follow")).data.status, "accepted");
 assert.deepEqual(await counts(owner, owner), { followers: 1, following: 1 });
 assert.deepEqual(await counts(viewer, owner), { followers: 1, following: 1 });
+const nativeFollowers = await nativeList(owner, owner, "followers");
+assert.equal(nativeFollowers.status, 200);
+assert.deepEqual(nativeFollowers.data.members.map(m => m.handle), [follower.handle]);
+assert.deepEqual(Object.keys(nativeFollowers.data.members[0]).sort(), ["avatarColor","avatarUrl","displayName","handle","id"].sort());
+assert.deepEqual((await nativeList(owner, owner, "following")).data.members.map(m => m.handle), [followed.handle]);
+assert.deepEqual((await nativeList(owner, owner, "followers?page=2")).data, {members: [], page: 2, hasNext: false});
+assert.equal((await nativeList(owner, owner, "followers?page=0")).status, 404);
+assert.equal((await nativeList(owner, owner, "followers?page=1001")).status, 404);
+assert.equal((await nativeList(owner, owner, "followers?page=1&page=2")).status, 404);
 const followersPage = await list(owner, owner, "followers");
 assert.equal(followersPage.status, 200);
 assert.equal(includesMember(followersPage, follower), true);
@@ -83,26 +96,31 @@ assert.equal((await list(owner, owner, "followers?page=2")).status, 200);
 
 assert.equal((await settings(follower, { hideFollowLists: true })).status, 200);
 assert.equal(includesMember(await list(viewer, owner, "followers"), follower), false);
+assert.deepEqual((await nativeList(viewer, owner, "followers")).data.members, []);
 assert.equal(includesMember(await list(owner, owner, "followers"), follower), true);
 assert.deepEqual(await counts(viewer, owner), { followers: 0, following: 1 });
 
 assert.equal((await relate(viewer, followed, "block")).data.blocked, true);
 assert.equal(includesMember(await list(viewer, owner, "following"), followed), false);
+assert.deepEqual((await nativeList(viewer, owner, "following")).data.members, []);
 assert.deepEqual(await counts(viewer, owner), { followers: 0, following: 0 });
 
 assert.equal((await settings(owner, { hideFollowLists: true })).status, 200);
 assert.deepEqual(await counts(viewer, owner), { followers: null, following: null });
 denied(await list(viewer, owner, "following"), 404);
+assert.equal((await nativeList(viewer, owner, "following")).status, 404);
 assert.equal(includesMember(await list(owner, owner, "following"), followed), true);
 
 assert.equal((await settings(owner, { hideFollowLists: false, visibility: "approved" })).status, 200);
 assert.equal((await relate(viewer, owner, "follow")).data.status, "pending");
 assert.deepEqual(await counts(owner, owner), { followers: 1, following: 1 });
 denied(await list(viewer, owner, "followers"), 404);
+assert.equal((await nativeList(viewer, owner, "followers")).status, 404);
 assert.equal((await relate(owner, viewer, "approve")).status, 200);
 assert.equal((await list(viewer, owner, "followers")).status, 200);
 assert.equal(includesMember(await list(viewer, owner, "followers"), follower), false);
 assert.deepEqual(await counts(owner, owner), { followers: 2, following: 1 });
 assert.equal((await relate(owner, viewer, "block")).data.blocked, true);
 denied(await list(viewer, owner, "followers"), 404);
+assert.equal((await nativeList(viewer, owner, "followers")).status, 404);
 console.log("Follow counts, linked members, privacy settings, approval and blocked-account behavior passed.");
