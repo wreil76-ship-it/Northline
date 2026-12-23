@@ -60,6 +60,17 @@ export default async function CharterPage() {
         <a href="https://support.giphy.com/hc/en-us/articles/360032872931-GIPHY-Privacy-Policy" rel="noreferrer"> privacy policy</a>.
       </p>
       <p>Post view totals count each signed-in account once, excluding the author. Giv’er stores the account and post identifiers to avoid counting repeat views. Other members see the total, not who viewed. Your own records are included in your data export and deleted if you delete your account.</p>
+      <h2>Optional YouTube playback</h2>
+      <p>Ordinary video links do not load a player. If optional in-app YouTube viewing is available to
+        you and you choose to load a video, Giv’er sends only its video identifier to the YouTube Data API
+        to check eligibility. We do not send account identifiers, post contents or device cookies in
+        this request. A shared in-memory cache expires within one minute. Restricted, child-directed,
+        unavailable, or uncertain videos remain links. Loading the optional player connects your device
+        to YouTube and may share your IP address, app identity and playback activity with Google under its
+        <a href="https://policies.google.com/privacy" rel="noreferrer"> privacy policy</a> and
+        <a href="https://www.youtube.com/t/terms" rel="noreferrer"> YouTube Terms of Service</a>.
+        You can decline to load the player and open the link externally instead. Giv’er does not upload or
+        modify YouTube videos or sign you into Google.</p>
       <h2>Anti-doxxing and anti-harassment</h2>
       <ul>
         <li>Posting personal phone numbers, government ID-like numbers, or street addresses is against the rules.</li>
