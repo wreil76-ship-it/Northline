@@ -1,0 +1,27 @@
+name: Giv’er notification actor navigation
+on:
+  pull_request:
+    paths:
+      - 'src/lib/notifications.ts'
+      - 'src/lib/notification-types.ts'
+      - 'src/app/notifications/**'
+      - 'src/app/globals.css'
+      - 'scripts/verify-notification-actor-navigation.mjs'
+      - '.github/workflows/notification-actor-navigation.yml'
+permissions:
+  contents: read
+jobs:
+  notification-actor:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Compile
+        run: npm ci && npm run typecheck && npm run build
+      - name: Install isolated browser driver
+        run: |
+          mkdir -p "$RUNNER_TEMP/giver-notifications-browser"
+          npm install --prefix "$RUNNER_TEMP/giver-notifications-browser" --no-save --package-lock=false playwright@1.64.1
+          "$RUNNER_TEMP/giver-notifications-browser/node_modules/.bin/playwright" install chromium --with-deps
+      - name: Exercise notification actor and conversation links
+        run: PLAYWRIGHT_DRIVER_PATH="$RUNNER_TEMP/giver-notifications-browser" node scripts/verify-notification-actor-navigation.mjs

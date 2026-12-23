@@ -12,6 +12,8 @@ export type Notification = {
   founderBadge?: boolean;
   avatarColor: string;
   avatarUrl: string | null;
+  // Present only when current actor visibility allows opening their profile.
+  actorProfile?: { id: string; handle: string; displayName: string; founderBadge?: boolean; avatarColor: string; avatarUrl: string | null } | null;
   createdAt: string;
   unread: boolean;
 };

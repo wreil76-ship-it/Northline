@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { avatarUrl } from "./avatar-url";
 import { sql, sqlOne } from "./db";
 import type { Notification, NotificationInbox } from "./notification-types";
@@ -46,7 +47,9 @@ const CANDIDATES = `
   ),
   visible as (
     select e.kind, e.actor_id, e.post_id, e.created_at, e.reaction,
-           a.handle, a.display_name, a.founder_badge, a.avatar_color, a.avatar_id
+           a.handle, a.display_name, a.founder_badge, a.avatar_color, a.avatar_id,
+           (a.visibility = 'public' or exists (select 1 from follows f where f.follower_id = $1
+              and f.followee_id = a.id and f.status = 'accepted')) as actor_profile_visible
     from events e join users a on a.id = e.actor_id
       join posts p on p.id = e.post_id join users u on u.id = p.author_id
     where e.actor_id <> $1 and not a.suspended and ${notBlockedOrMuted("a.id")}
@@ -66,6 +69,7 @@ const CANDIDATES = `
 type Row = {
   kind: Notification["kind"] | null;
   actor_id: string;
+  actor_profile_visible: boolean;
   post_id: string;
   reaction: Notification["reaction"];
   handle: string;
@@ -88,15 +92,21 @@ export async function notificationInbox(userId: string): Promise<NotificationInb
   return {
     through: rows[0]?.through ?? "",
     items: rows.flatMap((row): Notification[] => row.kind ? [{
-      id: `${row.kind}:${row.post_id}:${row.actor_id}`,
+      // Keep the activity item but do not leak a private actor reference in its key.
+      id: row.actor_profile_visible ? `${row.kind}:${row.post_id}:${row.actor_id}` : createHash("sha256").update(`${row.kind}:${row.post_id}:${row.actor_id}`).digest("hex"),
       kind: row.kind,
       postId: row.post_id,
       reaction: row.reaction,
-      handle: row.handle,
-      displayName: row.display_name,
-      founderBadge: Boolean(row.founder_badge),
-      avatarColor: row.avatar_color,
-      avatarUrl: avatarUrl(row.handle, row.avatar_id),
+      handle: row.actor_profile_visible ? row.handle : "",
+      displayName: row.actor_profile_visible ? row.display_name : "A member",
+      founderBadge: row.actor_profile_visible && Boolean(row.founder_badge),
+      avatarColor: row.actor_profile_visible ? row.avatar_color : "#777777",
+      avatarUrl: row.actor_profile_visible ? avatarUrl(row.handle, row.avatar_id) : null,
+      actorProfile: row.actor_profile_visible ? {
+        id: row.actor_id, handle: row.handle, displayName: row.display_name,
+        founderBadge: Boolean(row.founder_badge), avatarColor: row.avatar_color,
+        avatarUrl: avatarUrl(row.handle, row.avatar_id),
+      } : null,
       createdAt: new Date(row.created_at).toISOString(),
       unread: row.unread,
     }] : []),
