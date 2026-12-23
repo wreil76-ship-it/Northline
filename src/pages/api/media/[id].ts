@@ -5,6 +5,7 @@ import { sqlOne } from "@/lib/db";
 import { mediaRange } from "@/lib/media-range";
 import { blockedEitherWay, canViewAuthor } from "@/lib/social";
 import { readUpload } from "@/lib/uploads";
+import { ageRestricted } from "@/lib/age-policy";
 
 // The Node response preserves the byte counts Safari needs for MP4 range requests.
 export const config = { api: { bodyParser: false, responseLimit: false } };
@@ -25,6 +26,7 @@ export default async function media(request: NextApiRequest, response: NextApiRe
   const head = request.method === "HEAD";
   const session = await getSession(new Request("http://localhost", { headers: { cookie: request.headers.cookie ?? "" } }));
   if (!session) return deny(response, 401);
+  if (ageRestricted(session.user)) return deny(response, 403);
 
   const { id } = request.query;
   if (typeof id !== "string" || !UUID.test(id)) return deny(response, 404);

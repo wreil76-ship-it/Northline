@@ -1,13 +1,16 @@
 import { isResponse, requireUser } from "@/lib/guard";
 import { sql } from "@/lib/db";
+import { publicAgeSql, ageRestricted } from "@/lib/age-policy";
 
 export async function GET(request: Request) {
-  const session = await requireUser(request);
+  const session = await requireUser(request, { accountOnly: true });
   if (isResponse(session)) return session;
   const userId = session.user.id;
+  const restricted = ageRestricted(session.user);
   const [profile] = await sql(
     `select handle, display_name, email, bio, province, visibility, hide_follow_lists, search_indexable, founder_badge,
-            mention_policy, reply_policy, dm_policy, notifications_seen_at, created_at, avatar_id is not null as has_avatar
+            mention_policy, reply_policy, dm_policy, notifications_seen_at, created_at, avatar_id is not null as has_avatar,
+            age_band, age_declared_at
      from users where id = $1`,
     [userId],
   );
@@ -18,19 +21,19 @@ export async function GET(request: Request) {
   const boosts = await sql("select post_id, created_at from boosts where user_id = $1", [userId]);
   const bookmarks = await sql("select post_id, created_at from bookmarks where user_id = $1", [userId]);
   const following = await sql(
-    `select u.handle, f.status, f.created_at from follows f join users u on u.id = f.followee_id where f.follower_id = $1`,
+    `select case when ${restricted ? "false" : publicAgeSql("u")} then u.handle else null end as handle, f.status, f.created_at from follows f join users u on u.id = f.followee_id where f.follower_id = $1`,
     [userId],
   );
   const followers = await sql(
-    `select u.handle, f.status, f.created_at from follows f join users u on u.id = f.follower_id where f.followee_id = $1`,
+    `select case when ${restricted ? "false" : publicAgeSql("u")} then u.handle else null end as handle, f.status, f.created_at from follows f join users u on u.id = f.follower_id where f.followee_id = $1`,
     [userId],
   );
   const blocks = await sql(
-    `select u.handle, b.created_at from blocks b join users u on u.id = b.blocked_id where b.blocker_id = $1`,
+    `select case when ${restricted ? "false" : publicAgeSql("u")} then u.handle else null end as handle, b.created_at from blocks b join users u on u.id = b.blocked_id where b.blocker_id = $1`,
     [userId],
   );
   const mutes = await sql(
-    `select u.handle, m.created_at from mutes m join users u on u.id = m.muted_id where m.muter_id = $1`,
+    `select case when ${restricted ? "false" : publicAgeSql("u")} then u.handle else null end as handle, m.created_at from mutes m join users u on u.id = m.muted_id where m.muter_id = $1`,
     [userId],
   );
   const keywords = await sql("select phrase, created_at from muted_keywords where user_id = $1", [userId]);
@@ -44,7 +47,9 @@ export async function GET(request: Request) {
     [userId],
   );
   const directMessages = await sql(
-    `select d.id, d.body, d.created_at, sender.handle as sender, recipient.handle as recipient
+    `select d.id, case when d.sender_id=$1 or ${restricted ? "false" : publicAgeSql("sender")} then d.body else null end as body, d.created_at,
+      case when d.sender_id=$1 or ${restricted ? "false" : publicAgeSql("sender")} then sender.handle else null end as sender,
+      case when d.recipient_id=$1 or ${restricted ? "false" : publicAgeSql("recipient")} then recipient.handle else null end as recipient
       from direct_messages d join users sender on sender.id = d.sender_id
       join users recipient on recipient.id = d.recipient_id
       where d.sender_id = $1 or d.recipient_id = $1 order by d.created_at, d.id`,
@@ -56,7 +61,7 @@ export async function GET(request: Request) {
     where s.user_id = $1 and s.revoked_at is null`, [userId]);
   const payload = {
     exportedAt: new Date().toISOString(),
-    notice: "Privacy-aligned export of the personal data Giv'er holds for this account.",
+    notice: "Privacy-aligned export of personal data held for this account. Other protected or undeclared members’ identities and inbound messages are withheld when eligibility restrictions apply; contact support for assistance.",
     profile,
     posts,
     likes,

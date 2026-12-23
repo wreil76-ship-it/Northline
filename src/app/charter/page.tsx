@@ -1,5 +1,8 @@
 import type { Metadata } from "next";
 import Link from "next/link";
+import { agePolicyEnabled } from "@/lib/age-policy";
+import { sqlOne } from "@/lib/db";
+export const dynamic = "force-dynamic";
 
 export const metadata: Metadata = {
   title: "Privacy & Safety Charter | Giv’er",
@@ -8,15 +11,20 @@ export const metadata: Metadata = {
   alternates: { canonical: "/charter" },
 };
 
-export default function CharterPage() {
+export default async function CharterPage() {
+  const ageSafetyApplies = agePolicyEnabled() || Boolean(await sqlOne("select 1 from adult_policy_latch"));
   return (
     <article>
       <h1>Privacy & Safety Charter</h1>
       <p>
-        Giv'er is a chronological town square built in Canada and open to anyone, anywhere. The product is
+        Giv'er is a chronological town square built in Canada. The product is
         built around privacy, safety, and a refusal to sell attention. This charter describes the commitments
         the platform makes to the people who use it.
       </p>
+      {ageSafetyApplies ? <section>
+        <h2>Adult eligibility</h2>
+        <p>Giv’er is currently restricted to people aged 18 and older who are legally eligible to use this service in their jurisdiction. Eligibility is self-declared, not independently verified. We keep the declaration status and time, not a birth date, identity document or biometric information. Existing accounts must declare before entering social features. Accounts that have not declared or are ineligible cannot use the social features or be discovered by ordinary members. Account recovery, data export, deletion and support remain available. If enrollment pauses, restrictions remain. Contact support to correct a mistaken declaration.</p>
+      </section> : null}
       <h2>Privacy by default</h2>
       <ul>
         <li>We collect account details (including your email, handle and display name), content and attachments you share, direct messages, reactions, follows, blocks, safety actions, and session records to run the service.</li>
