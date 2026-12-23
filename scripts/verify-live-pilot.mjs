@@ -102,6 +102,8 @@ try{
  await until(async()=> (await status(host)).healthy,"owner clear");
  assert.equal((await action(owner,{action:"revoke",handle:host.handle})).status,200);
  assert.equal((await action(host,{action:"start",minutes:1})).status,403);
+ assert.equal((await action(v2,{action:"withdraw"})).status,200);
+ assert.equal((await status(v2)).eligible,false);
  const page=await req(owner.jar,"/live-pilot");assert.equal(page.status,200);assert.match(page.policy,/camera=\(\)/);
  console.log("Postgres pilot: adult consent and grants, CSRF, no admission without watchdog, atomic cap and reserve, block seat revocation, crash/restart, quarantine on ambiguous close, emergency stop, protected mock-only page passed.");
 }finally{await killWorker();await pool.end();}

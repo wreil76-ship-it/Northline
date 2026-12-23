@@ -19,7 +19,7 @@ const LEASE=30_000, FRESH=9_000, CLAIM=15_000, LIMIT=5;
 const DAILY=100, MONTHLY=1000;
 const CATEGORIES=["doxxing","harassment","threats","impersonation","spam","other"];
 const validId=(v:unknown):v is string=>typeof v==="string"&&/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(v);
-export class PilotError extends Error{constructor(readonly status:number,message:string){super(message);}}
+export class PilotError extends Error{readonly status:number;constructor(status:number,message:string){super(message);this.status=status;}}
 const need=(v:unknown,status:number,msg:string)=>{if(!v)throw new PilotError(status,msg);};
 const eligibleSession=(alias:string,user:string)=>`exists(select 1 from sessions sx join users ux on ux.id=sx.user_id
  join live_pilot_members ax on ax.user_id=ux.id where sx.id=${alias} and sx.user_id=${user}
@@ -98,6 +98,12 @@ export async function pilotAction(tx:Transaction,peer:Peer,b:Record<string,unkno
    await q("update live_pilot_gate set emergency=false,heartbeat=null where id=1");return{ok:true};
  }
  const m=await member(q,peer);
+ if(action==="withdraw"){
+   await q("delete from live_pilot_members where user_id=$1",[peer.userId]);
+   if(r&&r.broadcaster===peer.userId)await stop(q,r,"consent-withdrawn");
+   await q("update live_pilot_seats set state='leaving' where user_id=$1 and state='active'",[peer.userId]);
+   return{ok:true};
+ }
  if(action==="accept"){
    need(m&&b.adult===true&&b.consent===true,403,"Adult and disclosure confirmation required.");
    await q("update live_pilot_members set accepted_at=clock_timestamp() where user_id=$1",[peer.userId]);return {ok:true};

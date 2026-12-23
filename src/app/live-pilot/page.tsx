@@ -102,6 +102,7 @@ export default function LivePilot(){
    {!state.eligible?<section className="panel">Only invited adults approved by the owner may take part.</section>:!state.accepted?<section className="panel stack">
    <p>{explain}</p><label><input type="checkbox" checked={consent} onChange={e=>setConsent(e.target.checked)}/> I am at least 18 and accept this pilot disclosure.</label>
    <button className="primary" disabled={!consent||busy} onClick={()=>change({action:"accept",adult:true,consent},"Pilot consent saved.")}>Accept pilot terms</button></section>:<>
+   <section className="panel stack"><button className="ghost" disabled={busy} onClick={()=>{if(confirm("Withdraw pilot consent and access? Your regular Giv’er account is unchanged.")){disconnect();void change({action:"withdraw"},"Pilot consent and access withdrawn.");}}}>Withdraw pilot consent</button></section>
    {state.hostAllowed&&!state.room?<section className="panel stack"><h2>Broadcast</h2><p>Up to ten minutes, five viewers, no recording.</p><button className="primary" disabled={busy||!state.healthy} onClick={()=>change({action:"start",minutes:10},"Room requested. Wait for the watchdog to open it.")}>Request broadcast room</button></section>:null}
    <section className="panel stack"><h2>Live room</h2>
    {state.room?<><p>Ends by {new Date(state.room.expiresAt).toLocaleTimeString()}</p>
