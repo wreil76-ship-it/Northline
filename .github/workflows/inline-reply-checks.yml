@@ -4,6 +4,10 @@ on:
     paths:
       - 'src/components/PostCard.tsx'
       - 'src/components/Composer.tsx'
+      - 'src/components/MentionTextarea.tsx'
+      - 'src/app/api/mentions/**'
+      - 'src/lib/mention-text.ts'
+      - 'scripts/verify-mention-autocomplete.mjs'
       - 'src/components/HomeFeed.tsx'
       - 'src/app/p/**'
       - 'src/app/search/**'
@@ -33,3 +37,5 @@ jobs:
           command -v ffmpeg || sudo apt-get install -y ffmpeg
       - name: Exercise actual mobile inline composer and safety guards
         run: PLAYWRIGHT_DRIVER_PATH="$RUNNER_TEMP/giver-reply-browser" node scripts/verify-inline-replies.mjs
+      - name: Exercise mention suggestions, privacy and mobile composer
+        run: PLAYWRIGHT_DRIVER_PATH="$RUNNER_TEMP/giver-reply-browser" node --experimental-strip-types scripts/verify-mention-autocomplete.mjs
