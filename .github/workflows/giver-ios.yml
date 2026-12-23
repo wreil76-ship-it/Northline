@@ -34,6 +34,11 @@ jobs:
             -destination 'generic/platform=iOS' -configuration Release \
             -archivePath "$RUNNER_TEMP/Giver.xcarchive" CODE_SIGNING_ALLOWED=NO archive
           test -f "$RUNNER_TEMP/Giver.xcarchive/Products/Applications/Giver.app/Giver"
+          manifest="$RUNNER_TEMP/Giver.xcarchive/Products/Applications/Giver.app/PrivacyInfo.xcprivacy"
+          test -f "$manifest"
+          plutil -lint "$manifest"
+          /usr/libexec/PlistBuddy -c "Print :NSPrivacyAccessedAPITypes" "$manifest" | grep -F CA92.1
+          /usr/libexec/PlistBuddy -c "Print :NSPrivacyAccessedAPITypes" "$manifest" | grep -F C617.1
 
       - name: Capture synthetic iPhone preview
         id: preview
