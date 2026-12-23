@@ -1,4 +1,5 @@
 import { sql, sqlOne } from "./db";
+import { mediaHeld, type MediaReviewStatus } from "./media-review";
 import { CANADIAN_LOCATION_PATTERN } from "./canadian-feed";
 import type { SessionUser } from "./auth";
 import { extractHashtags, extractMentions } from "./text";
@@ -24,6 +25,7 @@ export type FeedPost = {
   quoteOfId: string | null;
   mediaId: string | null;
   mediaKind: "video" | "image" | null;
+  mediaReviewStatus?: "pending" | "rejected";
   giphyId: string | null;
   metadataStripped: boolean;
   author: {
@@ -61,6 +63,7 @@ export type FeedPost = {
     unavailable: boolean;
     mediaId: string | null;
     mediaKind: "video" | "image" | null;
+    mediaReviewStatus?: "pending" | "rejected";
     giphyId: string | null;
   };
 };
@@ -82,6 +85,7 @@ type PostRow = {
   quote_of_id: string | null;
   media_id: string | null;
   media_mime: string | null;
+  media_review_status: MediaReviewStatus | null;
   giphy_id: string | null;
   metadata_stripped: boolean | null;
   author_id: string;
@@ -113,6 +117,7 @@ type PostRow = {
   quote_suspended: boolean | null;
   quote_media_id: string | null;
   quote_media_mime: string | null;
+  quote_media_review_status: MediaReviewStatus | null;
   quote_giphy_id: string | null;
   author_suspended?: boolean;
   author_follow_status: "accepted" | "pending" | null;
@@ -122,7 +127,7 @@ const POST_SELECT = `
   p.id, p.body, p.created_at, p.reply_control, p.province, p.hidden, p.removed, p.pii_flags,
   context_note.id as context_note_id, context_note.body as context_note_body, context_note.source_url as context_note_source,
   (p.author_id <> $1 and ${NOTE_ELIGIBLE}) as can_suggest_note,
-  p.reply_to_id, p.quote_of_id, p.media_id, m.mime as media_mime, p.giphy_id, m.metadata_stripped,
+  p.reply_to_id, p.quote_of_id, p.media_id, m.mime as media_mime, m.review_status as media_review_status, p.giphy_id, m.metadata_stripped,
   u.id as author_id, u.handle, u.display_name, u.founder_badge, u.avatar_color, u.avatar_id, u.province as author_province, u.role,
   (select f.status from follows f where f.follower_id = $1 and f.followee_id = p.author_id) as author_follow_status,
   reaction_summary.total::text as like_count,
@@ -135,7 +140,7 @@ const POST_SELECT = `
   exists(select 1 from bookmarks bm where bm.post_id = p.id and bm.user_id = $1) as bookmarked,
   qp.body as quote_body, qu.handle as quote_handle, qu.display_name as quote_name, qu.founder_badge as quote_founder_badge,
   qu.avatar_color as quote_avatar_color, qu.avatar_id as quote_avatar_id,
-  qp.hidden as quote_hidden, qp.removed as quote_removed, qp.media_id as quote_media_id, qm.mime as quote_media_mime, qp.giphy_id as quote_giphy_id,
+  qp.hidden as quote_hidden, qp.removed as quote_removed, qp.media_id as quote_media_id, qm.mime as quote_media_mime, qm.review_status as quote_media_review_status, qp.giphy_id as quote_giphy_id,
   qp.author_id as quote_author_id, qu.visibility as quote_visibility, qu.suspended as quote_suspended
 `;
 
@@ -256,6 +261,16 @@ export async function presentPost(
   boostedBy: string | null = null,
 ): Promise<FeedPost> {
   const post = mapPost(row, boostedBy);
+  {
+    if (post.mediaId && mediaHeld(row.media_review_status)) {
+      post.mediaReviewStatus = row.media_review_status === "rejected" ? "rejected" : "pending";
+      if (viewer.id !== row.author_id) { post.mediaId = null; post.mediaKind = null; post.metadataStripped = false; }
+    }
+    if (post.quote?.mediaId && mediaHeld(row.quote_media_review_status)) {
+      post.quote.mediaReviewStatus = row.quote_media_review_status === "rejected" ? "rejected" : "pending";
+      if (viewer.id !== row.quote_author_id) { post.quote.mediaId = null; post.quote.mediaKind = null; }
+    }
+  }
   if (post.quote && !(await canViewQuote(viewer, row))) {
     post.quote = { id: post.quote.id, ...UNAVAILABLE_QUOTE, mediaId: null };
   }
