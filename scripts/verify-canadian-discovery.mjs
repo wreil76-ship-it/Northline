@@ -120,7 +120,12 @@ try {
   const context=await browser.newContext({viewport:{width:390,height:844},isMobile:true,deviceScaleFactor:1});
   await context.addCookies([{name:"nl_session",value:token,url:base}]);
   const page=await context.newPage();
-  await page.goto(base+"/search");
+  await page.goto(base+"/");
+  const homeChips=page.locator(".chips").filter({has:page.getByRole("button",{name:"🇨🇦 Canada only",exact:true})});
+  await homeChips.getByRole("button",{name:"Trending",exact:true}).waitFor({timeout:30000});
+  assert.deepEqual(await homeChips.getByRole("button").allTextContents(),["Anywhere","🇨🇦 Canada only","Trending"]);
+  await homeChips.getByRole("button",{name:"Trending",exact:true}).click();
+  await page.waitForURL("**/search");
   await page.getByRole("heading",{name:"Discover Canada 🇨🇦"}).waitFor({timeout:30000});
   const section=page.getByRole("region",{name:"Discover Canada"});
   await section.getByRole("link",{name:"#maple",exact:true}).click();
