@@ -10,6 +10,14 @@ export function normalizeHandle(value: unknown): string {
   return cleanText(value, 20).toLowerCase();
 }
 
+// Login accepts the form users see beside their profile name. Strip only a
+// single leading @ from a syntactically valid handle; keep existing email
+// normalization and reject malformed identifiers via the normal lookup.
+export function normalizeLogin(value: unknown): string {
+  const login = cleanText(value, 120).toLowerCase();
+  return login.startsWith("@") && isValidHandle(login.slice(1)) ? login.slice(1) : login;
+}
+
 export function isValidHandle(handle: string): boolean {
   return HANDLE_RE.test(handle);
 }

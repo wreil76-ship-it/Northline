@@ -1,0 +1,84 @@
+name: Giv’er password reset reproduction and repair
+on:
+  pull_request:
+    paths:
+      - 'src/app/api/auth/**'
+      - 'src/lib/text.ts'
+      - 'src/components/AppFrame.tsx'
+      - 'src/components/EmailRecovery.tsx'
+      - 'scripts/verify-auth-reset-regression.mjs'
+      - 'scripts/NativeResetProbe.swift'
+      - '.github/workflows/auth-reset-regression.yml'
+permissions:
+  contents: read
+jobs:
+  auth:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: historical-release34
+            historical: '1'
+            ref: 78e7406bb469b37b2134e4fdf48dafd003814fa3
+          - name: repaired-candidate
+            historical: '0'
+            ref: fixed
+    name: Reset and sign in (${{ matrix.name }})
+    env:
+      EXPECT_AUTH_BUG: ${{ matrix.historical }}
+      SOURCE: ${{ matrix.ref }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Checkout exact historical website
+        if: matrix.historical == '1'
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 78e7406bb469b37b2134e4fdf48dafd003814fa3
+          path: source-under-test
+      - name: Checkout exact released Beta6 API code
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 74963083a16b3fa908fa37fcfd96acd97d43e889
+          path: beta6-source
+          sparse-checkout: |
+            ios/Giver/GiverAPI.swift
+            ios/Giver/NativeGiphyClient.swift
+            ios/Giver/GiverSupport.swift
+            ios/Giver/YouTubeLink.swift
+          sparse-checkout-cone-mode: false
+      - name: Compile website
+        run: |
+          if [ "$SOURCE" != fixed ]; then
+            cp scripts/verify-auth-reset-regression.mjs source-under-test/scripts/
+            cd source-under-test
+          fi
+          npm ci
+          npm run typecheck
+          npm run build
+      - name: Compile exact released native Swift transport for isolated loopback (diagnostic)
+        id: native-compile
+        continue-on-error: true
+        run: |
+          swiftc -swift-version 5 -parse-as-library beta6-source/ios/Giver/GiverAPI.swift beta6-source/ios/Giver/NativeGiphyClient.swift beta6-source/ios/Giver/GiverSupport.swift beta6-source/ios/Giver/YouTubeLink.swift scripts/NativeResetProbe.swift -o "$RUNNER_TEMP/giver-native-reset-probe"
+      - name: Install synthetic browser test driver
+        run: |
+          mkdir -p "$RUNNER_TEMP/giver-auth-browser"
+          npm install --prefix "$RUNNER_TEMP/giver-auth-browser" --no-save --package-lock=false playwright@1.64.1
+          "$RUNNER_TEMP/giver-auth-browser/node_modules/.bin/playwright" install chromium --with-deps
+      - name: Required actual reset link, browser and native wire API compatibility
+        run: |
+          if [ "$SOURCE" != fixed ]; then cd source-under-test; fi
+          PLAYWRIGHT_DRIVER_PATH="$RUNNER_TEMP/giver-auth-browser" node scripts/verify-auth-reset-regression.mjs
+          node scripts/verify-email-recovery.mjs
+      - name: Optional released Swift Linux transport diagnostic
+        id: native-diagnostic
+        if: steps.native-compile.outcome == 'success'
+        continue-on-error: true
+        run: |
+          if [ "$SOURCE" != fixed ]; then cd source-under-test; fi
+          PLAYWRIGHT_DRIVER_PATH="$RUNNER_TEMP/giver-auth-browser" NATIVE_RESET_PROBE="$RUNNER_TEMP/giver-native-reset-probe" node scripts/verify-auth-reset-regression.mjs
+      - name: State native diagnostic limitation
+        if: steps.native-compile.outcome == 'failure' || steps.native-diagnostic.outcome == 'failure'
+        run: echo '::warning::Exact Beta6 Linux Swift diagnostic did not complete. Required browser and native wire API test result is separate; physical iPhone verification remains outstanding.'

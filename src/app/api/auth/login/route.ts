@@ -4,14 +4,14 @@ import { sqlOne } from "@/lib/db";
 import { assertSameOrigin, error, readJson } from "@/lib/http";
 import { clientIp, hitRateLimit } from "@/lib/rate-limit";
 import { rememberSignupBrowser } from "@/lib/signup-safety";
-import { cleanText } from "@/lib/text";
+import { normalizeLogin } from "@/lib/text";
 
 export async function POST(request: Request) {
   const originError = assertSameOrigin(request);
   if (originError) return error(originError, 403);
   const body = await readJson(request);
   if (!body) return error("Invalid request.", 400);
-  const login = cleanText(body.login, 120).toLowerCase();
+  const login = normalizeLogin(body.login);
   if (
     (await hitRateLimit(`login-ip:${clientIp(request)}`, 20, 60_000)) ||
     (await hitRateLimit(`login:${login || "unknown"}`, 10, 60_000))
