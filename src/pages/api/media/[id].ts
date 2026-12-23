@@ -5,6 +5,8 @@ import { sqlOne } from "@/lib/db";
 import { mediaRange } from "@/lib/media-range";
 import { blockedEitherWay, canViewAuthor } from "@/lib/social";
 import { readUpload } from "@/lib/uploads";
+import { mediaReviewEnabled, mediaHeld, REVIEWABLE_MEDIA, type MediaReviewStatus } from "@/lib/media-review";
+import { ageRestricted } from "@/lib/age-policy";
 
 // The Node response preserves the byte counts Safari needs for MP4 range requests.
 export const config = { api: { bodyParser: false, responseLimit: false } };
@@ -25,15 +27,33 @@ export default async function media(request: NextApiRequest, response: NextApiRe
   const head = request.method === "HEAD";
   const session = await getSession(new Request("http://localhost", { headers: { cookie: request.headers.cookie ?? "" } }));
   if (!session) return deny(response, 401);
+  if (ageRestricted(session.user)) return deny(response, 403);
 
   const { id } = request.query;
   if (typeof id !== "string" || !UUID.test(id)) return deny(response, 404);
-  const attachment = await sqlOne<{ owner_id: string; mime: string; length: number }>(
-    "select owner_id, mime, octet_length(bytes) as length from media where id = $1", [id],
+  const attachment = await sqlOne<{ owner_id: string; mime: string; length: number; review_status: MediaReviewStatus }>(
+    "select owner_id, mime, octet_length(bytes) as length, review_status from media where id = $1", [id],
   );
   if (!attachment) return deny(response, 404);
 
-  if (attachment.owner_id !== session.user.id) {
+  // Explicit staff preview, separate from ordinary media access; never disclose private drafts.
+  const reviewing = request.query.review === "1";
+  if (reviewing) {
+    if (!mediaReviewEnabled() || !["pending","unreviewed"].includes(attachment.review_status) ||
+        (session.user.role !== "moderator" && !(await isAdminUser(session.user)))) return deny(response, 404);
+    const eligible = await sqlOne(`select 1 from media m where m.id = $1 and ${REVIEWABLE_MEDIA}`, [id]);
+    if (!eligible) return deny(response, 404);
+  } else if (attachment.owner_id !== session.user.id) {
+    if (mediaHeld(attachment.review_status)) {
+      // Human report evidence still uses the existing post visibility checks below.
+      const report = request.query.report;
+      if (typeof report !== "string" || !UUID.test(report) ||
+          (session.user.role !== "moderator" && !(await isAdminUser(session.user)))) return deny(response, 404);
+      const evidence = await sqlOne(
+        "select 1 from reports r join posts p on p.id=r.target_post_id where r.id=$1 and p.media_id=$2",
+        [report,id]);
+      if (!evidence) return deny(response, 404);
+    }
     const post = await sqlOne<{ id: string; author_id: string; hidden: boolean; removed: boolean; visibility: string; suspended: boolean }>(
       `select p.id, p.author_id, p.hidden, p.removed, u.visibility, u.suspended
        from posts p join users u on u.id = p.author_id

@@ -1,0 +1,47 @@
+import assert from "node:assert/strict";
+import { createRequire } from "node:module";
+import { join } from "node:path";
+import { randomBytes } from "node:crypto";
+const DRIVER=process.env.PLAYWRIGHT_DRIVER_PATH;
+assert(DRIVER,"isolated browser driver location required");
+const {chromium}=createRequire(join(DRIVER,"package.json"))("playwright");
+const BASE=process.env.BASE_URL ?? "http://127.0.0.1:3118";
+assert.equal(new URL(BASE).hostname,"127.0.0.1");
+const password=randomBytes(12).toString("base64url")+"A1";
+const dob=(years)=>{const d=new Date();return new Date(Date.UTC(d.getUTCFullYear()-years,d.getUTCMonth(),Math.min(d.getUTCDate(),28))).toISOString().slice(0,10)};
+const headers={origin:BASE,"sec-fetch-site":"same-origin"};
+const browser=await chromium.launch({headless:true});
+const mobile={viewport:{width:390,height:844},isMobile:true,hasTouch:true};
+
+try{
+  const context=await browser.newContext(mobile),page=await context.newPage();
+  await page.goto(BASE);await page.getByRole("button",{name:"Need an account? Sign up"}).click();
+  await page.getByLabel("I am under 18").check();
+  await page.getByText("You cannot create an account at this time.").waitFor();
+  assert.equal(await page.getByPlaceholder("Email",{exact:true}).count(),0);
+  assert(await page.getByRole("button",{name:"Sign up",exact:true}).isDisabled());
+  await page.getByLabel("I am 18 or older").check();
+  await page.getByPlaceholder("Display name",{exact:true}).fill("Synthetic Adult");
+  await page.getByPlaceholder("Handle",{exact:true}).fill("uiadult");
+  await page.getByPlaceholder("Email",{exact:true}).fill("uiadult@example.invalid");
+  await page.getByPlaceholder("Password, 10+ characters with a letter and number").fill(password);
+  await page.getByRole("button",{name:"Sign up",exact:true}).click();
+  await page.getByRole("button",{name:"I saved these codes"}).click();
+  await page.getByRole("button",{name:"Sign out",exact:true}).waitFor();
+  const legacy=await browser.newContext(mobile),legacyPage=await legacy.newPage();
+  await legacyPage.goto(BASE);
+  await legacyPage.getByLabel("Email or @username").fill("uiowner");
+  await legacyPage.getByLabel("Password",{exact:true}).fill("Local-isolated-owner-1A!");
+  await legacyPage.getByRole("button",{name:"Sign in",exact:true}).click();
+  await legacyPage.getByRole("heading",{name:"Confirm your eligibility"}).waitFor();
+  await legacyPage.getByLabel("I am under 18").check();
+  await legacyPage.getByRole("button",{name:"Confirm eligibility"}).click();
+  await legacyPage.getByRole("heading",{name:"Account access is restricted"}).waitFor();
+  await legacyPage.goto(BASE+"/messages");
+  await legacyPage.getByRole("heading",{name:"Account access is restricted"}).waitFor();
+  assert.equal(await legacyPage.getByRole("link",{name:"Download my data"}).count(),1);
+  assert.equal(await legacyPage.getByRole("link",{name:"Account recovery"}).count(),1);
+  assert.equal(await legacyPage.getByRole("link",{name:"Messages",exact:true}).count(),0);
+  assert.equal((await legacy.request.get(BASE+"/api/feed",{headers})).status(),403);
+  console.log("Actual mobile UI: age choice before signup details, adult signup, restricted legacy member, direct route denial and account controls.");
+}finally{await browser.close();}

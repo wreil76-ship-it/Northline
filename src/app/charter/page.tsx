@@ -1,5 +1,8 @@
 import type { Metadata } from "next";
 import Link from "next/link";
+import { agePolicyEnabled } from "@/lib/age-policy";
+import { sqlOne } from "@/lib/db";
+export const dynamic = "force-dynamic";
 
 export const metadata: Metadata = {
   title: "Privacy & Safety Charter | Giv’er",
@@ -8,20 +11,25 @@ export const metadata: Metadata = {
   alternates: { canonical: "/charter" },
 };
 
-export default function CharterPage() {
+export default async function CharterPage() {
+  const ageSafetyApplies = agePolicyEnabled() || Boolean(await sqlOne("select 1 from adult_policy_latch"));
   return (
     <article>
       <h1>Privacy & Safety Charter</h1>
       <p>
-        Giv'er is a chronological town square built in Canada and open to anyone, anywhere. The product is
+        Giv'er is a chronological town square built in Canada. The product is
         built around privacy, safety, and a refusal to sell attention. This charter describes the commitments
         the platform makes to the people who use it.
       </p>
+      {ageSafetyApplies ? <section>
+        <h2>Adult eligibility</h2>
+        <p>Giv’er is currently restricted to people aged 18 and older who are legally eligible to use this service in their jurisdiction. Eligibility is self-declared, not independently verified. We keep the declaration status and time, not a birth date, identity document or biometric information. Existing accounts must declare before entering social features. Accounts that have not declared or are ineligible cannot use the social features or be discovered by ordinary members. Account recovery, data export, deletion and support remain available. If enrollment pauses, restrictions remain. Contact support to correct a mistaken declaration.</p>
+      </section> : null}
       <h2>Privacy by default</h2>
       <ul>
         <li>We collect account details (including your email, handle and display name), content and attachments you share, direct messages, reactions, follows, blocks, safety actions, and session records to run the service.</li>
         <li>You can export your data as JSON from the Privacy & Security Center on the website. You can optionally share a general location, such as a city or province. We do not access your GPS to personalize the feed.</li>
-        <li>You can delete your account in Privacy settings on the website or iPhone app. Deletion removes the account and its associated posts, messages, sessions and related records from the active service. Protected operational backups may persist according to backup retention.</li>
+        <li>You can delete your account in Privacy settings on the website or iPhone app. Deletion removes the account and its associated posts, messages, sessions and related records from the active service. Other members’ reports are separate safety records: they may contain the reported content or a selected message and can remain after account deletion to support abuse investigations, safety and legal obligations. Access to report evidence is restricted to authorized reviewers. Protected operational backups may also persist according to backup retention. Contact Giv’er Support if you have a question or request about retained information.</li>
         <li>Passwords are stored with scrypt. Sessions use HttpOnly cookies. We do not keep plaintext credentials. Session records include a client user-agent and timestamps. We use short-lived IP-based rate-limit records to protect sign-in, signup and recovery from abuse.</li>
         <li>New accounts receive one-time recovery codes for password reset. Only salted hashes of those codes are stored.</li>
         <li>You can limit account visibility, hide your Crew and Crowd lists, and opt out of search indexing.</li>
@@ -57,6 +65,7 @@ export default function CharterPage() {
         <li>Posting personal phone numbers, government ID-like numbers, or street addresses is against the rules.</li>
         <li>The composer warns when a post looks like it contains that information. Clear direct threats and requests for exploitative sexual material involving children are screened before publication. No automatic screen can identify every harmful post; use Report for human review.</li>
         <li>Image uploads are re-encoded on the server so EXIF and GPS metadata are stripped before storage.</li>
+        <li>When prepublication media review is enabled, photos and videos selected for sharing, including profile photos and attachments on approved-follower accounts, are held from other members until an authorized reviewer approves them. Only you and authorized reviewers can inspect held material; unattached drafts are not reviewed. A rejected attachment stays private, and you can remove it.</li>
         <li>Hard block, mute, and keyword mute are available to every account.</li>
         <li>To discourage repeat signups during a suspension, Giv’er uses a random cookie on this site and links its hash to the account for 90 days. It is not used for advertising, and sharing an internet connection is not a reason to block signups.</li>
         <li>Do not post targeted threats, hate, sexually explicit content, nonconsensual intimate imagery or graphic violence. Reports cover these categories as well as doxxing, harassment, impersonation and spam.</li>

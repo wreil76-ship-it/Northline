@@ -5,6 +5,7 @@ import { blockedEitherWay, canViewAuthor, getPost, type FeedPost } from "@/lib/s
 import { normalizeHandle } from "@/lib/text";
 import { canViewFollowLists, followCounts } from "@/lib/follow-lists";
 import { avatarUrl } from "@/lib/avatar-url";
+import { publicAgeSql } from "@/lib/age-policy";
 
 export async function GET(request: Request, context: { params: Promise<{ handle: string }> }) {
   const session = await requireUser(request);
@@ -34,8 +35,8 @@ export async function GET(request: Request, context: { params: Promise<{ handle:
     suspended: boolean;
   }>(
     `select id, handle, display_name, founder_badge, bio, province, role, avatar_color, avatar_id, visibility, hide_follow_lists, created_at, suspended
-     from users where handle = $1`,
-    [handle],
+     from users u where handle = $1 and (${publicAgeSql("u")} or id=$2)`,
+    [handle, viewer.id],
   );
   if (!user || user.suspended) return error("Account not found.", 404);
   if (await blockedEitherWay(session.user.id, user.id)) return error("Account not found.", 404);
