@@ -8,7 +8,7 @@ import {
   findMatchingRecoveryCode,
   normalizeRecoveryCode,
 } from "@/lib/recovery";
-import { cleanText, passwordProblem } from "@/lib/text";
+import { normalizeLogin, passwordProblem } from "@/lib/text";
 
 const GENERIC_RESET_ERROR = "Those reset details did not match.";
 const RESET_WINDOW_MS = 15 * 60_000;
@@ -25,7 +25,7 @@ export async function POST(request: Request) {
   const body = await readJson(request);
   if (!body) return error("Invalid request.", 400);
 
-  const login = cleanText(body.login, 120).toLowerCase();
+  const login = normalizeLogin(body.login);
   const recoveryCode = normalizeRecoveryCode(body.recoveryCode);
   const token = typeof body.token === "string" ? body.token : "";
   const password = typeof body.password === "string" ? body.password : "";
