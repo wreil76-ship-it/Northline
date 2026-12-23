@@ -40,7 +40,7 @@ jobs:
           trap 'xcrun simctl shutdown "$device" >/dev/null 2>&1 || true; xcrun simctl delete "$device" >/dev/null 2>&1 || true' EXIT
           python3 -c 'import subprocess,sys; subprocess.run(["xcrun","simctl","boot",sys.argv[1]],check=True,timeout=90)' "$device"
           python3 -c 'import subprocess,sys; subprocess.run(["xcrun","simctl","bootstatus",sys.argv[1],"-b"],check=True,timeout=720)' "$device"
-          xcrun simctl status_bar "$device" override --time "9:41" --dataNetwork wifi --wifiMode active --wifiBars 3 --cellularMode active --cellularBars 4 --batteryState unplugged --batteryLevel 100
+          xcrun simctl status_bar "$device" override --time "9:41" --dataNetwork wifi --wifiMode active --wifiBars 3 --cellularMode active --cellularBars 4 --batteryState discharging --batteryLevel 100
           xcrun simctl install "$device" "$RUNNER_TEMP/GiverStoreBuild/Build/Products/Debug-iphonesimulator/Giver.app"
           mkdir -p "$RUNNER_TEMP/GiverStore"
           capture() {
@@ -50,16 +50,19 @@ jobs:
             xcrun simctl io "$device" screenshot "$RUNNER_TEMP/GiverStore/$name.png"
             xcrun simctl terminate "$device" ca.joingiver.app
             output="$RUNNER_TEMP/GiverStore/$name.jpg"
-            # App Store Connect does not accept alpha channels. Export lossless-sized,
-            # high quality JPEG from the actual PNG; do not scale or composite.
+            # Export native-size, high-quality JPEG from the actual PNG.
+            # No resizing, overlays, composites, or alpha channels.
             sips -s format jpeg -s formatOptions best "$RUNNER_TEMP/GiverStore/$name.png" --out "$output" >/dev/null
             dims="$(sips -g pixelWidth -g pixelHeight "$output" | awk '/pixelWidth/ {w=$2} /pixelHeight/ {h=$2} END {print w "x" h}')"
             test "$dims" = "$PIXELS"
+            sips -g hasAlpha "$output" | grep -q 'hasAlpha: no'
+            printf '%s captured: %s, JPEG, opaque\n' "$name" "$dims"
             rm "$RUNNER_TEMP/GiverStore/$name.png"
           }
           capture 01-Home
-          capture 02-Profile --giver-preview-profile
-          capture 03-Messages --giver-preview-messages
+          capture 02-Discover --giver-preview-search
+          capture 03-Profile --giver-preview-profile
+          capture 04-Messages --giver-preview-messages
       - name: Upload actual app screenshots for human visual verification
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
