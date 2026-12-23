@@ -2,7 +2,7 @@ import Link from "next/link";
 import type { ReactNode } from "react";
 
 // Consume URLs before mentions and hashtags so URL queries and fragments stay intact.
-const TOKEN = /(?<![\p{L}\p{N}\p{M}_@./:+%=-])(?:https?:\/\/|www\.|(?:(?:m|music)\.)?youtube\.com(?=[/?#])|youtu\.be(?=\/))[^\s<>"'“”‘’\\]+|[#@][\p{L}\p{N}._]{1,40}/giu;
+const TOKEN = /(?<![\p{L}\p{N}\p{M}_@./:+%=-])(?:https?:\/\/|www\.|(?:(?:m|music)\.)?youtube\.com(?=[/?#])|youtu\.be(?=\/))[^\s<>"'“”‘’\\]+|#[\p{L}\p{N}._]{1,40}|(?<![\p{L}\p{N}\p{M}_@./:+%=-])@[a-z0-9._]{3,20}(?![a-z0-9._])/giu;
 const CLOSING_PAIRS: Readonly<Record<string, string>> = { ")": "(", "]": "[", "}": "{" };
 
 function splitUrl(value: string): [string, string] {
