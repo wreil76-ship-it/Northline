@@ -84,7 +84,10 @@ enum ComposerEmoji {
         let target: Range<String.Index>
         if selection.location != NSNotFound, selection.location <= count,
            selection.length <= count - selection.location,
-           let selected = Range(selection, in: text) {
+           let selected = Range(selection, in: text),
+           NSRange(selected, in: text) == selection,
+           (selected.lowerBound == text.endIndex || text.indices.contains(selected.lowerBound)),
+           (selected.upperBound == text.endIndex || text.indices.contains(selected.upperBound)) {
             target = selected
         } else {
             target = text.endIndex..<text.endIndex
