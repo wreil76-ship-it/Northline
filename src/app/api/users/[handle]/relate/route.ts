@@ -5,6 +5,7 @@ import { normalizeHandle } from "@/lib/text";
 import { scheduleNativePush } from "@/lib/native-push";
 import { blockedEitherWay } from "@/lib/social";
 import { socialRateResponse } from "@/lib/social-abuse";
+import { adultContactSql } from "@/lib/age-policy";
 
 export async function POST(request: Request, context: { params: Promise<{ handle: string }> }) {
   const session = await requireUser(request, { mutate: true });
@@ -20,6 +21,7 @@ export async function POST(request: Request, context: { params: Promise<{ handle
   if (target.id === session.user.id) return error("You cannot do that to your own account.", 400);
 
   if (action === "follow") {
+    if (!await sqlOne("select 1 from users u where id=$1 and " + adultContactSql("u"), [target.id])) return error("Account not found.", 404);
     if (await blockedEitherWay(session.user.id, target.id)) return error("Account not found.", 404);
     const limited = await socialRateResponse(session.user, "follow", target.id);
     if (limited) return limited;
@@ -28,7 +30,7 @@ export async function POST(request: Request, context: { params: Promise<{ handle
       const pair = [session.user.id, target.id];
       await query("select id from users where id in ($1, $2) order by id for update", pair);
       const valid = await query(`select 1 from users actor, users recipient where actor.id = $1 and recipient.id = $2
-        and not actor.suspended and not recipient.suspended and not exists (
+        and not actor.suspended and not recipient.suspended and ${adultContactSql("actor")} and ${adultContactSql("recipient")} and not exists (
           select 1 from blocks b where (b.blocker_id = $1 and b.blocked_id = $2) or (b.blocker_id = $2 and b.blocked_id = $1))`, pair);
       if (!valid.length) return null;
       const previous = await query<{ status: "accepted" | "pending" }>("select status from follows where follower_id = $1 and followee_id = $2", pair);
@@ -72,6 +74,7 @@ export async function POST(request: Request, context: { params: Promise<{ handle
     return json({ blocked: false });
   }
   if (action === "approve" || action === "deny") {
+    if (action === "approve" && !await sqlOne("select 1 from users u where id=$1 and " + adultContactSql("u"), [target.id])) return error("Account not found.", 404);
     const pending = await sqlOne(
       "select 1 from follows where follower_id = $1 and followee_id = $2 and status = 'pending'",
       [target.id, session.user.id],

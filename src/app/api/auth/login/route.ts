@@ -24,7 +24,7 @@ export async function POST(request: Request) {
   const user = await sqlOne<SessionUser & { password_hash: string }>(
     `select id, handle, display_name, email, bio, province, role, avatar_color, avatar_id, visibility,
             hide_follow_lists, search_indexable, mention_policy, reply_policy, suspended, warning_note,
-            created_at, password_hash
+            created_at, password_hash, age_band, adult_eligible_on::text as adult_eligible_on, dm_policy, exists (select 1 from youth_policy_latch) as age_gate_active
      from users where handle = $1 or email = $1`,
     [login],
   );

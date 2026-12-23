@@ -4,6 +4,7 @@ import { after } from "next/server";
 import { sql, sqlOne, withTransaction } from "./db";
 import { SESSION_IDLE_MS, SESSION_MAX_AGE_MS } from "./limits";
 import { allowedToReceive } from "./direct-messages";
+import { adultContactSql } from "./age-policy";
 
 export type PushKind = "dm" | "reply" | "follower";
 type Environment = "production" | "sandbox";
@@ -15,7 +16,7 @@ const TOPIC = "ca.joingiver.app";
 const sessionMax = Math.floor(Math.min(SESSION_MAX_AGE_MS, 14 * 24 * 60 * 60 * 1000) / 1000);
 const sessionIdle = Math.floor(SESSION_IDLE_MS / 1000);
 const active = (session: string, user: string) => `
-  ${session}.revoked_at is null and not ${user}.suspended
+  ${session}.revoked_at is null and not ${user}.suspended and ${adultContactSql(user)}
   and ${session}.created_at >= now() - (${sessionMax} * interval '1 second')
   and ${session}.last_seen_at >= now() - (${sessionIdle} * interval '1 second')`;
 type Configuration = { team: string; keyId: string; key: KeyObject; environment: Environment; host: string };
