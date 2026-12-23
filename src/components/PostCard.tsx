@@ -20,6 +20,8 @@ import type { PublicContextNote } from "@/lib/context-note-policy";
 export type Post = {
   id: string;
   replyToId?: string | null;
+  cabinId?: string | null;
+  cabinName?: string | null;
   body: string;
   createdAt: string;
   replyControl: string;
@@ -280,6 +282,7 @@ export function PostCard({
             Open
           </Link>
         </div>
+        {post.cabinId && post.cabinName && !post.hidden ? <Link href={`/cabins/${encodeURIComponent(post.cabinId)}`} className="badge">🛖 {post.cabinName}</Link> : null}
         {post.removed ? <p className="muted">This post was removed.</p> : <p><RichText text={post.body} /></p>}
         {post.piiFlags.length > 0 ? <span className="badge warn">Personal-info safeguard flagged this post</span> : null}
         {post.hidden ? <span className="badge warn">Hidden by moderation</span> : null}

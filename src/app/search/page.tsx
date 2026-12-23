@@ -48,7 +48,7 @@ function SearchInner() {
   if (!me) return null;
   return (
     <>
-      <div className="topbar"><h1>Search</h1></div>
+      <div className="topbar spread"><h1>Search</h1><Link href="/cabins" className="ghost">🛖 Cabins</Link></div>
       <div className="panel">
         <input className="field" aria-label="Search posts and accounts" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search posts and accounts" />
         {discoveryTopic ? <div className="row" style={{flexWrap: "wrap", justifyContent: "space-between"}}>
