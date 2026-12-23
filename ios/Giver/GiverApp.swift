@@ -311,6 +311,7 @@ struct GiverHome: View {
     @Environment(\.scenePhase) private var phase
     @State private var section: MainArea = {
         #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("--giver-preview-search") { return .search }
         if ProcessInfo.processInfo.arguments.contains("--giver-preview-alerts") { return .alerts }
         if ProcessInfo.processInfo.arguments.contains("--giver-preview-messages") { return .messages }
         if ProcessInfo.processInfo.arguments.contains("--giver-preview-admin") { return .privacy }
@@ -335,12 +336,15 @@ struct GiverHome: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 8) {
-                Button { section = .home } label: {
-                    HStack(spacing: 7) {
-                        Image("GiverMark").resizable().scaledToFit().frame(width: 32, height: 32)
-                        Text("Giv’er").font(.system(size: 23, weight: .semibold, design: .serif))
-                    }.foregroundStyle(GiverColors.ink)
-                }.buttonStyle(.plain)
+                if section != .home {
+                    Button { section = .home } label: {
+                        HStack(spacing: 7) {
+                            Image("GiverMark").resizable().scaledToFit().frame(width: 32, height: 32)
+                            Text("Giv’er").font(.system(size: 23, weight: .semibold, design: .serif))
+                                .lineLimit(1).minimumScaleFactor(0.65)
+                        }.foregroundStyle(GiverColors.ink)
+                    }.buttonStyle(.plain).accessibilityLabel("Giv’er Home")
+                }
                 Spacer()
                 Button { profile = true } label: {
                     MemberAvatar(api: model.api, name: member.displayName, path: member.avatarUrl, color: member.avatarColor, size: 32)
@@ -1039,6 +1043,12 @@ struct SearchScreen: View {
     let member: Member
     @State private var query = ""
     @State private var result: SearchResponse?
+    @State private var discovery: CanadianDiscoveryResponse?
+    @State private var discoveryError: String?
+    @State private var searching = false
+    @State private var requestID = UUID()
+    private var queryIsEmpty: Bool { query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+
     var body: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 10) {
@@ -1047,16 +1057,12 @@ struct SearchScreen: View {
                         .onSubmit { Task { await load() } }
                     Button("Search") { Task { await load() } }
                 }.padding(16)
-                if let result {
-                    ForEach(result.people) { person in
-                        NavigationLink { ProfileScreen(model: model, member: person) } label: {
-                            HStack {
-                                MemberAvatar(api: model.api, name: person.displayName, path: person.avatarUrl, color: person.avatarColor, size: 42)
-                                VStack(alignment: .leading) { Text(person.displayName).bold(); Text("@"+person.handle).font(.caption).foregroundStyle(GiverColors.muted) }
-                                Spacer()
-                            }.padding(.horizontal, 16)
-                        }.buttonStyle(.plain)
-                    }
+                if queryIsEmpty {
+                    discoveryContent
+                } else if searching {
+                    ProgressView("Searching…").padding(16)
+                } else if let result {
+                    ForEach(result.people) { person in personLink(person) }
                     ForEach(result.posts) { post in
                         PostTile(model: model, member: member, post: post, didBlock: { _ in Task { await load() } })
                         Divider()
@@ -1065,14 +1071,121 @@ struct SearchScreen: View {
                 }
             }
         }.background(GiverColors.bg).navigationTitle("Search").navigationBarTitleDisplayMode(.inline)
+            .task(id: member.id) { await loadDiscovery() }
+            .refreshable { if queryIsEmpty { await loadDiscovery() } else { await load() } }
+            .onChange(of: query) { _, _ in
+                requestID = UUID(); result = nil; searching = false
+            }
+    }
+    private var discoveryContent: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("Discover Canada 🇨🇦").font(.title2.bold()).accessibilityAddTraits(.isHeader)
+                Spacer(minLength: 4)
+                Button("Refresh") { Task { await loadDiscovery() } }
+                    .accessibilityLabel("Refresh Canadian discovery")
+            }
+            Text("Public activity from members who shared a Canadian location. No GPS or follower-list data is used.")
+                .font(.footnote).foregroundStyle(GiverColors.muted)
+            if let discoveryError {
+                Text(discoveryError).font(.footnote).foregroundStyle(GiverColors.warning)
+            } else if let discovery {
+                Text("Trending topics").font(.headline).accessibilityAddTraits(.isHeader)
+                if discovery.tags.isEmpty {
+                    Text("The Campfire is still warming up. Topics appear when at least three established accounts post about them.")
+                        .font(.footnote).foregroundStyle(GiverColors.muted)
+                }
+                ForEach(discovery.tags) { topic in
+                    NavigationLink {
+                        CanadianTopicScreen(model: model, member: member, tag: topic.tag)
+                    } label: {
+                        HStack { Text("#" + topic.tag).bold(); Spacer(); Image(systemName: "chevron.right").accessibilityHidden(true) }
+                            .frame(minHeight: 44)
+                    }
+                }
+                Divider()
+                Text("Suggested accounts").font(.headline).accessibilityAddTraits(.isHeader)
+                if discovery.people.isEmpty {
+                    Text("No suggestions yet. Check back as Giv’er grows.")
+                        .font(.footnote).foregroundStyle(GiverColors.muted)
+                }
+                ForEach(discovery.people) { person in personLink(person) }
+                Text("Suggestions rotate daily. Choose a profile to see their posts or follow them.")
+                    .font(.footnote).foregroundStyle(GiverColors.muted)
+            } else {
+                ProgressView("Loading discovery…")
+            }
+        }.padding(16)
+    }
+    private func personLink(_ person: Member) -> some View {
+        NavigationLink { ProfileScreen(model: model, member: person) } label: {
+            HStack {
+                MemberAvatar(api: model.api, name: person.displayName, path: person.avatarUrl, color: person.avatarColor, size: 42)
+                VStack(alignment: .leading) { Text(person.displayName).bold(); Text("@"+person.handle).font(.caption).foregroundStyle(GiverColors.muted) }
+                Spacer()
+            }.padding(.horizontal, 4).frame(minHeight: 44)
+        }.buttonStyle(.plain).accessibilityHint("Opens profile")
+    }
+    private func loadDiscovery() async {
+        discovery = nil; discoveryError = nil
+        do {
+            let value = try await model.api.canadianDiscovery()
+            guard !Task.isCancelled, model.member?.id == member.id else { return }
+            discovery = value
+        } catch {
+            guard !Task.isCancelled, !(error is CancellationError), model.member?.id == member.id else { return }
+            if (error as? APIError)?.status == 401 { model.present(error) }
+            else { discoveryError = "Discovery unavailable. Try Refresh." }
+        }
     }
     private func load() async {
         let value = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !value.isEmpty else { result = nil; return }
+        let id = UUID()
+        requestID = id; searching = true; result = nil
+        defer { if requestID == id { searching = false } }
         do {
             let response = try await model.api.search(String(value.prefix(80)))
-            if query.trimmingCharacters(in: .whitespacesAndNewlines) == value { result = response }
-        } catch { model.present(error) }
+            if requestID == id, model.member?.id == member.id { result = response }
+        } catch { if requestID == id { model.present(error) } }
+    }
+}
+
+struct CanadianTopicScreen: View {
+    @ObservedObject var model: AppModel
+    let member: Member
+    let tag: String
+    @State private var posts: [Post]?
+    @State private var failed = false
+    var body: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 0) {
+                Text("Recent public Canadian posts").font(.caption).foregroundStyle(GiverColors.muted).padding(16)
+                if failed {
+                    Text("Couldn’t load this topic.").padding(16)
+                    Button("Try again") { Task { await load() } }.padding(16)
+                } else if let posts {
+                    if posts.isEmpty { Text("No Canadian posts on this topic right now.").padding(16) }
+                    ForEach(posts) { post in
+                        PostTile(model: model, member: member, post: post, didBlock: { _ in Task { await load() } })
+                        Divider()
+                    }
+                } else { ProgressView().padding(16) }
+            }
+        }.navigationTitle("#"+tag).navigationBarTitleDisplayMode(.inline)
+            .background(GiverColors.bg).task { await load() }.refreshable { await load() }
+    }
+    private func load() async {
+        failed = false
+        do {
+            let result = try await model.api.canadianTopic(tag)
+            guard !Task.isCancelled, model.member?.id == member.id else { return }
+            posts = result
+        } catch {
+            guard !Task.isCancelled, !(error is CancellationError) else { return }
+            if (error as? APIError)?.status == 401 { model.present(error) }
+            else { posts = nil; failed = true }
+        }
     }
 }
 
@@ -2101,6 +2214,10 @@ final class GiverPreviewProtocol: URLProtocol, @unchecked Sendable {
         case "/api/users/marcqc":
             data = ["profile": ["displayName":"Marc T.","handle":"marcqc","bio":"","canView":true,"followers":1,"following":0], "posts":[second]]
         case "/api/feed": data = ["posts":[first,second]]
+        case "/api/discovery":
+            data = url.query?.hasPrefix("topic=") == true
+                ? ["posts":[first]]
+                : ["tags":[["tag":"Canada"],["tag":"Hockey"]], "people":[maya]]
         case "/api/dm-unread": data = ["unreadConversations":2]
         case "/api/notifications":
             if request.httpMethod == "POST" { data = ["ok":true] }
