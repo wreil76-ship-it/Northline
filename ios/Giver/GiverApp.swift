@@ -1001,6 +1001,10 @@ struct PostTile: View {
                                 else if quoted.hidden == true { Text(quoted.body).font(.subheadline); Text("Hidden by moderation").font(.caption).foregroundStyle(GiverColors.warning) }
                                 else {
                                     MentionPostText(model: model, value: quoted.body).font(.subheadline)
+                                        .textSelection(.enabled)
+                                    if post.hidden != true, !quoted.body.isEmpty {
+                                        CopyVisibleTextButton(value: quoted.body, kind: "original post")
+                                    }
                                     if post.hidden != true, quoted.originalNavigationID != nil {
                                         let previewID = quoted.permittedPrivatePreviewID(viewerHandle: member.handle)
                                         MediaReviewNotice(state: quoted.mediaReviewState, privatePreview: previewID != nil)
@@ -1071,6 +1075,9 @@ struct PostTile: View {
                     }
                     HStack {
                         Button("Quote") { quote = true }.disabled(post.removed == true)
+                        if post.hidden != true, post.removed != true, !post.body.isEmpty {
+                            CopyVisibleTextButton(value: post.body, kind: "post")
+                        }
                         Spacer()
                         if member.id != post.author.id {
                             Menu("Report") {
@@ -1196,7 +1203,7 @@ struct ComposeScreen: View {
             else {
                 NavigationStack {
                     ScrollView { fields }.background(GiverColors.bg)
-                        .navigationTitle(replyToId != nil ? "Reply" : "New post").navigationBarTitleDisplayMode(.inline)
+                        .navigationTitle(replyToId != nil ? "Reply" : quoteOfId != nil ? "Quote post" : "New post").navigationBarTitleDisplayMode(.inline)
                         .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.disabled(waiting) } }
                 }.interactiveDismissDisabled(waiting)
             }
@@ -1264,7 +1271,25 @@ struct ComposeScreen: View {
                             }
                         }.padding(8).background(GiverColors.panel, in: RoundedRectangle(cornerRadius: 12))
                     }
-                    Text("\(bodyText.count) / 2000").font(.caption).foregroundStyle(GiverColors.muted)
+                    HStack {
+                        Text("\(bodyText.utf16.count) / 2000").font(.caption).foregroundStyle(GiverColors.muted)
+                        Spacer()
+                        Menu {
+                            ForEach(ComposerEmoji.quickChoices, id: \.symbol) { item in
+                                Button {
+                                    guard let result = ComposerEmoji.inserting(item.symbol, into: bodyText, selection: mentionSelection) else { return }
+                                    bodyText = result.body
+                                    mentionSelection = result.caret
+                                    mentionPeople = []; mentionResultQuery = ""
+                                } label: { Text(item.symbol + " " + item.name) }
+                            }
+                        } label: {
+                            Label("Emoji", systemImage: "face.smiling")
+                                .font(.subheadline)
+                        }
+                        .accessibilityLabel("Add emoji")
+                        .disabled(waiting)
+                    }
                     if let photo {
                         Image(uiImage: photo).resizable().scaledToFit().frame(maxHeight: 220)
                     }
@@ -1292,7 +1317,7 @@ struct ComposeScreen: View {
                         .font(.caption).foregroundStyle(GiverColors.muted)
                     if let errorText { Text(errorText).foregroundStyle(.red) }
                     Button { submit() } label: { GiverPill(title: waiting ? "Posting…" : "Full Send", selected: true).frame(maxWidth: .infinity, alignment: .trailing) }
-                        .disabled(waiting || preparingMedia || (bodyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && photoData == nil && videoData == nil && selectedGIF == nil && quoteOfId == nil) || bodyText.count > 2000)
+                        .disabled(waiting || preparingMedia || (bodyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && photoData == nil && videoData == nil && selectedGIF == nil && quoteOfId == nil) || bodyText.utf16.count > 2000)
         }.padding(inlineCancel == nil ? 18 : 10).disabled(waiting)
             .background(GiverColors.bg, in: RoundedRectangle(cornerRadius: 12))
     }
@@ -1755,6 +1780,37 @@ struct MessagesScreen: View {
         do { entries = try await model.api.messages() } catch { model.present(error) }
     }
 }
+// Copy only the visible, selected text and only to this device. Do not
+// read the clipboard, attach account metadata, or make network requests.
+@MainActor private func copyVisibleText(_ value: String) {
+    guard !value.isEmpty else { return }
+    UIPasteboard.general.setItems([[UTType.utf8PlainText.identifier: value]], options: [.localOnly: true])
+    UIAccessibility.post(notification: .announcement, argument: "Copied")
+}
+
+private struct CopyVisibleTextButton: View {
+    let value: String
+    let kind: String
+    @State private var copied = false
+    var body: some View {
+        Button {
+            copyVisibleText(value); copied = true
+        } label: {
+            Label(copied ? "Copied" : "Copy", systemImage: copied ? "checkmark" : "doc.on.doc")
+                .font(.caption)
+                .foregroundStyle(GiverColors.muted)
+                .frame(minHeight: 32)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(copied ? "Copied " + kind : "Copy " + kind)
+        .task(id: copied) {
+            guard copied else { return }
+            do { try await Task.sleep(for: .seconds(2)); copied = false } catch { }
+        }
+        .onChange(of: value) { _, _ in copied = false }
+    }
+}
+
 struct ConversationScreen: View {
     @ObservedObject var model: AppModel
     let handle: String
@@ -1774,12 +1830,23 @@ struct ConversationScreen: View {
                         ForEach(thread.messages) { message in
                             Text(linkified(message.body)).padding(12)
                                 .background(message.outgoing ? GiverColors.accent.opacity(0.28) : GiverColors.soft, in: RoundedRectangle(cornerRadius: 14))
+                                .contextMenu {
+                                    if !message.body.isEmpty {
+                                        Button { copyVisibleText(message.body) } label: { Label("Copy message", systemImage: "doc.on.doc") }
+                                    }
+                                }
                                 .frame(maxWidth: .infinity, alignment: message.outgoing ? .trailing : .leading)
-                            if !message.outgoing {
-                                Button("Report message") { report = message }
-                                    .font(.caption).foregroundStyle(GiverColors.muted)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                            }
+                            HStack(spacing: 16) {
+                                if message.outgoing { Spacer(minLength: 0) }
+                                if !message.body.isEmpty {
+                                    CopyVisibleTextButton(value: message.body, kind: "message")
+                                }
+                                if !message.outgoing {
+                                    Button("Report message") { report = message }
+                                        .font(.caption).foregroundStyle(GiverColors.muted)
+                                    Spacer(minLength: 0)
+                                }
+                            }.frame(maxWidth: .infinity)
                         }
                     } else { ProgressView() }
                 }.padding(16)

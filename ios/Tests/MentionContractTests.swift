@@ -22,6 +22,30 @@ final class MentionContractTests: XCTestCase {
         XCTAssertNil(MentionDraft.current(in: link, selection: NSRange(location: (link as NSString).length,length: 0)))
     }
 
+    func testComposerEmojiInsertionAndUTF16Limit() throws {
+        let original = "🍁 Hello world"
+        let caret = NSRange(location: "🍁 Hello".utf16.count, length: 0)
+        let result = try XCTUnwrap(ComposerEmoji.inserting("👍🏽", into: original, selection: caret))
+        XCTAssertEqual(result.body, "🍁 Hello👍🏽 world")
+        XCTAssertEqual(result.caret.location, "🍁 Hello👍🏽".utf16.count)
+        let replaced = try XCTUnwrap(ComposerEmoji.inserting("🇨🇦", into: "Hi 😀", selection: NSRange(location: 3, length: 2)))
+        XCTAssertEqual(replaced.body, "Hi 🇨🇦")
+        let family = try XCTUnwrap(ComposerEmoji.inserting("👨‍👩‍👧‍👦", into: "", selection: NSRange(location: 0, length: 0)))
+        XCTAssertEqual(family.body, "👨‍👩‍👧‍👦")
+        XCTAssertEqual(family.caret.location, family.body.utf16.count)
+        let fallback = try XCTUnwrap(ComposerEmoji.inserting("❤️", into: "🍁", selection: NSRange(location: 1, length: 0)))
+        XCTAssertEqual(fallback.body, "🍁❤️")
+        XCTAssertNil(ComposerEmoji.inserting("🇨🇦", into: String(repeating: "a", count: 1997),
+                                             selection: NSRange(location: 1997, length: 0)))
+    }
+
+    @MainActor func testQuotePublishPreservesEmoji() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [QuoteEmojiTestProtocol.self]
+        let api = GiverAPI(base: URL(string: "https://quote-emoji-test.invalid")!, configuration: config)
+        try await api.publish("😂 👍🏽 🇨🇦 👨‍👩‍👧‍👦", quoteOfId: "00000000-0000-4000-8000-000000000001")
+    }
+
     func testExplicitTagsAndSafeRoutes() throws {
         let text = "Hi @targetpublic @TARGETFOLLOWS; email@targetprivate https://example.com/?q=@targethidden"
         XCTAssertEqual(nativeMentionRanges(text).map(\.handle), ["targetpublic","targetfollows"])
@@ -55,6 +79,42 @@ private final class MentionTestProtocol: URLProtocol {
             headerFields:["Content-Type":"application/json"])!
         client?.urlProtocol(self,didReceive:response,cacheStoragePolicy:.notAllowed)
         client?.urlProtocol(self,didLoad:Data(json.utf8)); client?.urlProtocolDidFinishLoading(self)
+    }
+    override func stopLoading() {}
+}
+
+private final class QuoteEmojiTestProtocol: URLProtocol {
+    override class func canInit(with request: URLRequest) -> Bool { request.url?.host == "quote-emoji-test.invalid" }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        guard let url = request.url else { return }
+        var ok = false
+        var json = #"{"error":"Wrong quote payload"}"#
+        if url.path == "/api/me", request.httpMethod == "GET" {
+            ok = true; json = #"{"user":null,"csrf":"fixture"}"#
+        } else if url.path == "/api/posts", request.httpMethod == "POST" {
+            var data = request.httpBody ?? Data()
+            if data.isEmpty, let stream = request.httpBodyStream {
+                stream.open(); defer { stream.close() }
+                var buf = [UInt8](repeating: 0, count: 4096)
+                while true {
+                    let n = stream.read(&buf, maxLength: 4096)
+                    if n <= 0 { break }
+                    data.append(contentsOf: buf.prefix(n))
+                }
+            }
+            if let payload = try? JSONSerialization.jsonObject(with: data) as? [String: String] {
+                ok = payload["body"] == "😂 👍🏽 🇨🇦 👨‍👩‍👧‍👦" &&
+                     payload["quoteOfId"] == "00000000-0000-4000-8000-000000000001" &&
+                     request.value(forHTTPHeaderField: "X-CSRF-Token") == "fixture"
+                if ok { json = #"{"ok":true}"# }
+            }
+        }
+        let response = HTTPURLResponse(url: url, statusCode: ok ? 200 : 400, httpVersion: "HTTP/1.1",
+                                      headerFields: ["Content-Type": "application/json"])!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data(json.utf8))
+        client?.urlProtocolDidFinishLoading(self)
     }
     override func stopLoading() {}
 }

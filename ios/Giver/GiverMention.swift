@@ -61,3 +61,40 @@ func mentionProfileHandle(_ url: URL) -> String? {
     let handle = String(url.path.dropFirst())
     return handle.range(of: "^[a-z0-9._]{3,20}$", options: .regularExpression) != nil ? handle : nil
 }
+
+
+// A quick-access alternative when the device does not offer its Emoji keyboard.
+// Use the same UTF-16 limit as the API and preserve extended grapheme clusters.
+enum ComposerEmoji {
+    struct Choice {
+        let symbol: String
+        let name: String
+    }
+    static let quickChoices = [
+        Choice(symbol: "😀", name: "Smile"), Choice(symbol: "😂", name: "Laugh"),
+        Choice(symbol: "❤️", name: "Heart"), Choice(symbol: "👍", name: "Thumbs up"),
+        Choice(symbol: "🙌", name: "Celebrate"), Choice(symbol: "🎉", name: "Party"),
+        Choice(symbol: "🔥", name: "Fire"), Choice(symbol: "😮", name: "Surprised"),
+        Choice(symbol: "😢", name: "Sad"), Choice(symbol: "🙏", name: "Thanks"),
+        Choice(symbol: "🍁", name: "Maple leaf"), Choice(symbol: "🇨🇦", name: "Canada")
+    ]
+    static func inserting(_ emoji: String, into text: String, selection: NSRange) -> (body: String, caret: NSRange)? {
+        guard emoji.count == 1 else { return nil }
+        let count = text.utf16.count
+        let target: Range<String.Index>
+        if selection.location != NSNotFound, selection.location <= count,
+           selection.length <= count - selection.location,
+           let selected = Range(selection, in: text),
+           NSRange(selected, in: text) == selection,
+           (selected.lowerBound == text.endIndex || text.indices.contains(selected.lowerBound)),
+           (selected.upperBound == text.endIndex || text.indices.contains(selected.upperBound)) {
+            target = selected
+        } else {
+            target = text.endIndex..<text.endIndex
+        }
+        let before = String(text[..<target.lowerBound])
+        let body = before + emoji + String(text[target.upperBound...])
+        guard body.utf16.count <= 2000 else { return nil }
+        return (body, NSRange(location: before.utf16.count + emoji.utf16.count, length: 0))
+    }
+}
