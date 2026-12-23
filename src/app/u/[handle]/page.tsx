@@ -33,6 +33,8 @@ type Profile = {
   postCount: number | null;
   followStatus: string | null;
   radar?: boolean;
+  pinning?: boolean;
+  pinnedPostId?: string | null;
   muted: boolean;
   blocked: boolean;
   isSelf: boolean;
@@ -202,16 +204,28 @@ function ProfileView({ handle }: { handle: string }) {
             {!current ? <div className="empty" role="status">Loading activity…</div> : null}
             {current?.posts.length === 0 ? <div className="empty">{SECTIONS.find((section) => section.id === tab)?.empty}</div> : null}
             {current?.posts.map((post) => (
-              <PostCard key={post.id} post={post} onReplyPosted={(reply) => {
+              <div key={post.id}>
+              {tab === "posts" && (profile.pinnedPostId === post.id || (profile.isSelf && profile.pinning)) ? (
+                <div className="row small muted" style={{padding:"8px 16px",justifyContent:"space-between"}}>
+                  {profile.pinnedPostId === post.id ? <span>📌 Pinned post</span> : <span />}
+                  {profile.isSelf && profile.pinning && !post.removed && !post.hidden && !post.replyToId ? (
+                    <button className="ghost" disabled={busy} onClick={() => runAction(() => api(`/api/posts/${encodeURIComponent(post.id)}/pin`, {method: profile.pinnedPostId === post.id ? "DELETE" : "POST"}), true)}>
+                      {profile.pinnedPostId === post.id ? "Unpin from profile" : "Pin to profile"}
+                    </button>
+                  ) : null}
+                </div>
+              ) : null}
+              <PostCard post={post} onReplyPosted={(reply) => {
                 setResults((value) => value?.tab === tab ? { ...value, posts: value.posts.map((item) => addReplyCount(item, reply.replyToId ?? "")) } : value);
               }} onChange={(next) => {
                 setResults((value) => value?.tab === tab
                   ? { ...value, posts: updatePostList(value.posts, next) } : value);
                 if (next.removed && !post.replyToId && !post.hidden) {
                   setProfile((value) => value?.postCount != null
-                    ? { ...value, postCount: Math.max(0, value.postCount - 1) } : value);
+                    ? { ...value, pinnedPostId: value.pinnedPostId === next.id ? null : value.pinnedPostId, postCount: Math.max(0, value.postCount - 1) } : value);
                 }
               }} />
+              </div>
             ))}
           </section>
         </>

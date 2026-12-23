@@ -17,7 +17,9 @@ export async function DELETE(request: Request, context: { params: Promise<{ id: 
   if (isResponse(session)) return session;
   const { id } = await context.params;
   const result = await sql(
-    "update posts set removed = true, giphy_id = null where id = $1 and author_id = $2 and removed = false returning id",
+    `with removed_post as (update posts set removed = true, giphy_id = null where id = $1 and author_id = $2 and removed = false returning id),
+     cleared as (update users set pinned_post_id = null where id = $2 and pinned_post_id in (select id from removed_post))
+     select id from removed_post`,
     [id, session.user.id],
   );
   if (result.length === 0) return error("Post not found.", 404);
