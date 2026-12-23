@@ -537,25 +537,88 @@ struct MemberAvatar: View {
     let path: String?
     let color: String?
     let size: CGFloat
+    var enlargeProfile: String? = nil
+    @State private var enlarged = false
     @Environment(\.displayScale) private var displayScale
     @State private var photo: UIImage?
     private var background: Color {
         guard let color, let code = UInt32(color.trimmingCharacters(in: CharacterSet(charactersIn: "#")), radix: 16) else { return GiverColors.soft }
         return Color(red: Double((code >> 16) & 255) / 255, green: Double((code >> 8) & 255) / 255, blue: Double(code & 255) / 255)
     }
-    var body: some View {
+    private var thumbnail: some View {
         ZStack {
             Circle().fill(background)
             if let photo { Image(uiImage: photo).resizable().scaledToFill() }
             else { Text(String(name.prefix(1)).uppercased()).font(.headline).foregroundStyle(.white) }
         }.frame(width: size, height: size).clipShape(Circle())
-            .accessibilityHidden(true)
-            .task(id: path) {
-                photo = nil
-                guard let path, let data = try? await api.imageData(path: path), !Task.isCancelled,
-                      let decoded = await downsampleImage(data, maxPixels: max(1, Int(size * displayScale))),
-                      !Task.isCancelled else { return }
-                photo = decoded
+    }
+    var body: some View {
+        Group {
+            if let enlargeProfile, let path, photo != nil {
+                Button { enlarged = true } label: { thumbnail }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Enlarge \(name) profile picture")
+                    .fullScreenCover(isPresented: $enlarged) {
+                        ProfilePhotoViewer(api: api, name: name, handle: enlargeProfile, path: path,
+                                           close: { enlarged = false })
+                    }
+            } else {
+                thumbnail.accessibilityHidden(true)
+            }
+        }
+        .task(id: path) {
+            photo = nil
+            guard let path, let data = try? await api.imageData(path: path), !Task.isCancelled,
+                  let decoded = await downsampleImage(data, maxPixels: max(1, Int(size * displayScale))),
+                  !Task.isCancelled else { return }
+            photo = decoded
+        }
+    }
+}
+
+struct FullScreenPhoto: View {
+    let photo: UIImage?
+    let label: String
+    var failed = false
+    let close: () -> Void
+    var body: some View {
+        ZStack(alignment: .topTrailing) {
+            Color.black.ignoresSafeArea()
+            if let photo {
+                Image(uiImage: photo).resizable().scaledToFit()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .accessibilityLabel(label)
+            } else if failed {
+                Text("This photo couldn’t be loaded.").foregroundStyle(.white)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ProgressView("Loading photo…").tint(.white).foregroundStyle(.white)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+            Button(action: close) {
+                Image(systemName: "xmark.circle.fill").font(.largeTitle).foregroundStyle(.white)
+                    .frame(width: 44, height: 44).padding()
+            }.accessibilityLabel("Close photo")
+        }
+        .accessibilityAction(.escape) { close() }
+    }
+}
+
+struct ProfilePhotoViewer: View {
+    let api: GiverAPI
+    let name, handle, path: String
+    let close: () -> Void
+    @State private var photo: UIImage?
+    @State private var failed = false
+    var body: some View {
+        FullScreenPhoto(photo: photo, label: "\(name) profile picture", failed: failed, close: close)
+            .task {
+                do {
+                    let bytes = try await api.profilePhotoData(handle: handle, expectedPath: path)
+                    guard !Task.isCancelled, let decoded = await downsampleImage(bytes, maxPixels: 1024),
+                          !Task.isCancelled else { if !Task.isCancelled { failed = true }; return }
+                    photo = decoded
+                } catch { if !Task.isCancelled { failed = true } }
             }
     }
 }
@@ -579,12 +642,7 @@ struct PhotoAttachment: View {
                         }
                 }.buttonStyle(.plain).accessibilityLabel("Enlarge posted photo")
                 .fullScreenCover(isPresented: $enlarged) {
-                    ZStack(alignment: .topTrailing) {
-                        Color.black.ignoresSafeArea()
-                        Image(uiImage: photo).resizable().scaledToFit().frame(maxWidth: .infinity, maxHeight: .infinity)
-                        Button { enlarged = false } label: { Image(systemName: "xmark.circle.fill").font(.largeTitle).foregroundStyle(.white).padding() }
-                            .accessibilityLabel("Close photo")
-                    }
+                    FullScreenPhoto(photo: photo, label: "Post photo", close: { enlarged = false })
                 }
             } else if failed { Label("Photo unavailable", systemImage: "photo").font(.caption).foregroundStyle(GiverColors.muted) }
             else { ProgressView().frame(maxWidth: .infinity, minHeight: 90) }
@@ -1377,6 +1435,33 @@ struct SavedScreen: View {
     }
 }
 
+// Do not show cached actor identity in a new destination until the authenticated
+// profile endpoint has confirmed current access and the same immutable account ID.
+struct AlertActorProfileScreen: View {
+    @ObservedObject var model: AppModel
+    let actor: Member
+    @State private var allowed = false
+    @State private var finished = false
+    var body: some View {
+        Group {
+            if allowed { ProfileScreen(model: model, member: actor) }
+            else if finished { Text("This profile is unavailable.").foregroundStyle(GiverColors.muted).padding() }
+            else { ProgressView("Opening profile…").padding() }
+        }.task(id: actor.id) {
+            allowed = false; finished = false
+            let viewerID = model.member?.id
+            defer { if !Task.isCancelled { finished = true } }
+            do {
+                let result = try await model.api.profile(actor.handle)
+                guard !Task.isCancelled, viewerID != nil, model.member?.id == viewerID else { return }
+                allowed = result.profile.authorizesAlertActor(actor)
+            } catch {
+                if (error as? APIError)?.status == 401 { model.present(error) }
+            }
+        }
+    }
+}
+
 struct AlertsScreen: View {
     @ObservedObject var model: AppModel
     let member: Member
@@ -1388,26 +1473,51 @@ struct AlertsScreen: View {
                 if let items {
                     if items.isEmpty { Text("No notifications yet.").padding(20) }
                     ForEach(items) { entry in
-                        NavigationLink { ThreadScreen(model: model, member: member, id: entry.postId) } label: {
-                            HStack(alignment: .top) {
-                                MemberAvatar(api: model.api, name: entry.displayName, path: entry.avatarUrl, color: entry.avatarColor, size: 42)
-                                VStack(alignment: .leading, spacing: 4) {
-                                    if entry.founderBadge == true {
-                                        HStack(spacing: 4) { Text(entry.displayName).bold(); FounderBadge(earned: entry.founderBadge) }
-                                        Text(entry.action)
-                                    } else { Text(entry.displayName + " " + entry.action) }
-                                    Text("@" + entry.handle).font(.caption).foregroundStyle(GiverColors.muted)
-                                }
-                                Spacer()
-                                if entry.unread { Circle().fill(GiverColors.accent).frame(width: 8, height: 8) }
-                            }.padding(16).frame(maxWidth: .infinity, alignment: .leading)
-                        }.buttonStyle(.plain)
+                        HStack(alignment: .center, spacing: 10) {
+                            if let actor = entry.authorizedActor {
+                                NavigationLink {
+                                    AlertActorProfileScreen(model: model, actor: actor)
+                                } label: {
+                                    actorLabel(entry)
+                                }.buttonStyle(.plain)
+                                    .accessibilityLabel("Open profile for @" + actor.handle)
+                            } else { actorLabel(entry) }
+                            if let id = entry.conversationID {
+                                NavigationLink {
+                                    ThreadScreen(model: model, member: member, id: id)
+                                } label: {
+                                    activityLabel(entry)
+                                }.buttonStyle(.plain)
+                                    .accessibilityLabel("Open conversation: " + entry.action)
+                            } else { activityLabel(entry) }
+                        }.padding(16).frame(maxWidth: .infinity, alignment: .leading)
                         Divider()
                     }
                 } else { ProgressView().padding() }
             }
         }.background(GiverColors.bg).navigationTitle("Alerts").navigationBarTitleDisplayMode(.inline)
             .task { await load() }.refreshable { await load() }
+    }
+    private func actorLabel(_ entry: AlertEntry) -> some View {
+        HStack(spacing: 6) {
+            MemberAvatar(api: model.api, name: entry.displayName, path: entry.avatarUrl, color: entry.avatarColor, size: 42)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(entry.displayName).bold().lineLimit(2)
+                FounderBadge(earned: entry.founderBadge)
+                if !entry.handle.isEmpty { Text("@" + entry.handle).font(.caption).foregroundStyle(GiverColors.muted).lineLimit(1) }
+            }
+        }.frame(minHeight: 44, alignment: .leading).contentShape(Rectangle())
+    }
+    private func activityLabel(_ entry: AlertEntry) -> some View {
+        HStack(spacing: 5) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(entry.action).font(.subheadline)
+                if let date = parsePostDate(entry.createdAt) { Text(date, style: .relative).font(.caption).foregroundStyle(GiverColors.muted) }
+            }
+            Spacer(minLength: 3)
+            if entry.unread { Circle().fill(GiverColors.accent).frame(width: 8, height: 8).accessibilityLabel("New") }
+            Image(systemName: "chevron.right").font(.caption).foregroundStyle(GiverColors.muted)
+        }.frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(Rectangle())
     }
     private func load() async {
         do {
@@ -2200,11 +2310,19 @@ struct ProfileScreen: View {
     var body: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 0) {
-                Rectangle().fill(GiverColors.soft).frame(height: 100)
-                    .overlay(alignment: .bottomLeading) {
-                        MemberAvatar(api: model.api, name: member.displayName, path: data?.profile.avatarUrl ?? member.avatarUrl, color: data?.profile.avatarColor ?? member.avatarColor, size: 72)
-                            .overlay(Circle().stroke(GiverColors.bg, lineWidth: 4)).offset(x: 16, y: 32)
+                ZStack(alignment: .bottomLeading) {
+                    VStack(spacing: 0) {
+                        Rectangle().fill(GiverColors.soft).frame(height: 100)
+                        Color.clear.frame(height: 36)
                     }
+                    MemberAvatar(api: model.api, name: member.displayName,
+                                 path: data == nil ? member.avatarUrl : data?.profile.avatarUrl,
+                                 color: data?.profile.avatarColor ?? member.avatarColor, size: 72,
+                                 enlargeProfile: data?.profile.canView == true ? member.handle : nil)
+                        .id(data?.profile.avatarUrl ?? (data == nil ? member.avatarUrl : nil))
+                        .overlay(Circle().stroke(GiverColors.bg, lineWidth: 4).allowsHitTesting(false))
+                        .padding(.leading, 16)
+                }
                 VStack(alignment: .leading, spacing: 8) {
                     HStack(spacing: 6) {
                         Text(member.displayName).font(.system(.title2, design: .serif).bold())
@@ -2262,7 +2380,7 @@ struct ProfileScreen: View {
                         if !profile.canView { Label("Posts are private", systemImage: "lock").foregroundStyle(GiverColors.muted) }
                     } else if failed { Button("Try again") { Task { await load() } } }
                     else { ProgressView("Loading profile…") }
-                }.padding(.horizontal, 16).padding(.top, 42).padding(.bottom, 16)
+                }.padding(.horizontal, 16).padding(.top, 6).padding(.bottom, 16)
                 if let data, data.profile.canView {
                     HStack {
                         ForEach(["posts", "replies", "media"], id: \.self) { value in
@@ -2448,7 +2566,8 @@ final class GiverPreviewProtocol: URLProtocol, @unchecked Sendable {
         redactedPreview["quote"] = ["id":"00000000-0000-4000-8000-000000000003","body":"","authorHandle":"","authorName":"","unavailable":true,"hidden":true,"removed":false]
         let alert: [String: Any] = [
             "id":"alert-demo","kind":"reply","postId":"00000000-0000-4000-8000-000000000003",
-            "handle":"mayar","displayName":"Maya R.","avatarColor":"#417d68","createdAt":now,"unread":true
+            "handle":"mayar","displayName":"Maya R.","founderBadge":true,"avatarColor":"#417d68","createdAt":now,"unread":true,
+            "actorProfile":["id":"00000000-0000-4000-8000-000000000005","handle":"mayar","displayName":"Maya R.","founderBadge":true,"avatarColor":"#417d68"]
         ]
         var status = 200
         let data: [String: Any]
@@ -2487,7 +2606,7 @@ final class GiverPreviewProtocol: URLProtocol, @unchecked Sendable {
         case "/api/users/demo/following", "/api/users/demo/followers":
             data = ["members": url.path.hasSuffix("/following") ? [maya, marc] : [maya], "page":1, "hasNext":false]
         case "/api/users/mayar":
-            data = ["profile": ["displayName":"Maya R.","handle":"mayar","founderBadge":true,"bio":"","canView":true,"followers":1,"following":0], "posts":[first]]
+            data = ["profile": ["id":"00000000-0000-4000-8000-000000000005","displayName":"Maya R.","handle":"mayar","founderBadge":true,"bio":"","canView":true,"followers":1,"following":0], "posts":[first]]
         case "/api/users/marcqc":
             data = ["profile": ["displayName":"Marc T.","handle":"marcqc","founderBadge":false,"bio":"","canView":true,"followers":1,"following":0], "posts":[second]]
         case "/api/feed":

@@ -26,12 +26,16 @@ struct RecoveryResult: Decodable {
     let message: String
 }
 struct Profile: Decodable {
+    let id: String?
     let displayName, handle, bio: String
     let canView: Bool
     let followers, following: Int?
     let avatarUrl, avatarColor, followStatus, province: String?
     let muted: Bool?
     let founderBadge: Bool?
+    func authorizesAlertActor(_ actor: Member) -> Bool {
+        canView && id == actor.id && handle == actor.handle
+    }
 }
 struct ProfileResponse: Decodable { let profile: Profile; let posts: [Post] }
 enum FollowListDirection: String, CaseIterable, Identifiable, Sendable {
@@ -90,11 +94,38 @@ struct AlertEntry: Decodable, Identifiable {
     let avatarUrl, avatarColor, reaction: String?
     let unread: Bool
     let founderBadge: Bool?
+    private let actorProfile: Member?
+    enum CodingKeys: String, CodingKey {
+        case id, kind, postId, handle, displayName, createdAt, avatarUrl, avatarColor, reaction, unread, founderBadge, actorProfile
+    }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        kind = try c.decode(String.self, forKey: .kind)
+        postId = try c.decode(String.self, forKey: .postId)
+        createdAt = try c.decode(String.self, forKey: .createdAt)
+        unread = try c.decodeIfPresent(Bool.self, forKey: .unread) ?? false
+        handle = try c.decodeIfPresent(String.self, forKey: .handle) ?? ""
+        displayName = try c.decodeIfPresent(String.self, forKey: .displayName) ?? "A member"
+        avatarUrl = try c.decodeIfPresent(String.self, forKey: .avatarUrl)
+        avatarColor = try c.decodeIfPresent(String.self, forKey: .avatarColor)
+        reaction = try c.decodeIfPresent(String.self, forKey: .reaction)
+        founderBadge = try c.decodeIfPresent(Bool.self, forKey: .founderBadge)
+        actorProfile = try? c.decode(Member.self, forKey: .actorProfile)
+    }
+    var authorizedActor: Member? {
+        guard let actorProfile, actorProfile.handle == handle,
+              actorProfile.handle.range(of: "^[a-z0-9._]{3,20}$", options: .regularExpression) != nil,
+              UUID(uuidString: actorProfile.id) != nil else { return nil }
+        return actorProfile
+    }
+    var conversationID: String? { UUID(uuidString: postId) == nil ? nil : postId }
     var action: String {
         switch kind {
         case "reply": return "replied to your post"
         case "mention": return "mentioned you"
         case "boost": return "boosted your post"
+        case "reaction": return reaction == "like" ? "liked your post" : "reacted to your post"
         default: return "reacted to your post"
         }
     }
@@ -360,6 +391,19 @@ private final class NoRedirects: NSObject, URLSessionTaskDelegate, Sendable {
     func profile(_ handle: String, tab: String = "posts") async throws -> ProfileResponse {
         try validateHandle(handle)
         return try await read("/api/users/\(handle)", query: [.init(name: "tab", value: tab)])
+    }
+    // Revalidate profile authorization and avatar identity before enlarging.
+    func profilePhotoData(handle: String, expectedPath: String) async throws -> Data {
+        let generation = sessionGeneration
+        let current = try await profile(handle)
+        guard generation == sessionGeneration, !Task.isCancelled,
+              current.profile.canView, current.profile.avatarUrl == expectedPath,
+              expectedPath.hasPrefix("/api/avatars/") else {
+            throw APIError(status: 404, message: "Profile photo unavailable.")
+        }
+        let bytes = try await imageData(path: expectedPath)
+        guard generation == sessionGeneration, !Task.isCancelled else { throw CancellationError() }
+        return bytes
     }
     func followList(_ handle: String, direction: FollowListDirection, page: Int = 1) async throws -> FollowListResponse {
         try validateHandle(handle)
