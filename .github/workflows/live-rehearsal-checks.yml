@@ -34,7 +34,7 @@ jobs:
           export BASE_URL=http://127.0.0.1:3124
           unset DATABASE_URL FLY_APP_NAME CURSOR_APP_ID
           if [ "$GIVER_LIVE_MODE" = disabled ]; then export VERIFY_LIVE_DISABLED=1; fi
-          npm start > /tmp/giver-live-test.log 2>&1 &
+          node node_modules/next/dist/bin/next start --hostname 127.0.0.1 --port "$PORT" > /tmp/giver-live-test.log 2>&1 &
           server=$!
           trap 'status=$?; if [ "$status" -ne 0 ]; then tail -n 45 /tmp/giver-live-test.log; fi; kill "$server" 2>/dev/null || true; rm -rf "$DATA_DIR"; exit "$status"' EXIT
           for attempt in $(seq 1 60); do

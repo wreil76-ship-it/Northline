@@ -1,6 +1,6 @@
 # Giv’er Live — local no-spend rehearsal
 
-**This is not livestreaming in production.** It is a control-plane rehearsal: no video provider, account, billing, camera, microphone, stream keys, playback URL, or media upload. It cannot be turned on on the current Fly app. The feature is off unless `GIVER_LIVE_MODE=simulation` is explicitly set on a loopback-only, isolated server; set `ADMIN_HANDLES` for the synthetic owner before starting. Sign in locally, open `/live`, approve an active public-profile broadcaster and try starting, joining, reporting and stopping a simulated broadcast. No component needs to be added to production navigation yet.
+**This is not livestreaming in production.** It is a control-plane rehearsal: no video provider, account, billing, camera, microphone, stream keys, playback URL, or media upload. It cannot be turned on on the current Fly app. The feature is off unless `GIVER_LIVE_MODE=simulation` is explicitly set on a loopback-only, isolated server; set `ADMIN_HANDLES` for the synthetic owner before starting. Bind the Next server to loopback explicitly (e.g. `node node_modules/next/dist/bin/next start --hostname 127.0.0.1 --port 3124`), sign in locally, open `/live`, approve an active public-profile broadcaster and try starting, joining, reporting and stopping a simulated broadcast. No component needs to be added to production navigation yet.
 
 ## Guardrails exercised
 
@@ -15,7 +15,7 @@
 
 Official Cloudflare docs:
 - https://developers.cloudflare.com/stream/pricing/ — current pricing is US$1 per 1,000 minutes delivered and US$5 per 1,000 minutes of stored video, prepaid in storage increments. Delivered playback is rounded to segment durations; buffering/prefetch, replays and embedded/direct clients can consume delivery.
-- https://developers.cloudflare.com/stream/stream-live/ and https://developers.cloudflare.com/stream/stream-live/start-stream-live/ — live broadcasts are recorded automatically; configure signed playback and deletion after an approved retention period.
+- https://developers.cloudflare.com/stream/stream-live/ and https://developers.cloudflare.com/stream/stream-live/start-stream-live/ — RTMP/SRT live recordings are automatic (WebRTC currently cannot be recorded); configure signed playback and deletion after an approved retention period.
 - https://developers.cloudflare.com/stream/viewing-videos/securing-your-stream/ — signed URLs restrict access, with expiry and optional restrictions, but are not single-use, account-bound concurrent seats. Exposed signed URLs may be reused until expiration.
 - https://developers.cloudflare.com/api/stream/live-inputs/methods/delete/ — disabling/deleting live input is not evidence every recording or every previously issued playback URL has become inaccessible.
 

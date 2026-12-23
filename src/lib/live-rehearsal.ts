@@ -13,8 +13,12 @@ type Config = { maxMinutes: number; viewers: number; daily: number; monthly: num
 export function liveConfig(request: Request): Config | null {
   if (process.env.GIVER_LIVE_MODE !== "simulation" || process.env.FLY_APP_NAME || process.env.CURSOR_APP_ID) return null;
   try {
-    const url = new URL(request.url);
-    if (!["127.0.0.1", "localhost", "[::1]"].includes(url.hostname)) return null;
+    // Next reconstructs its internal URL from the bind address (often 0.0.0.0).
+    // Validate the actual loopback host header as well as the known peer hops.
+    const host = request.headers.get("host") ?? "";
+    if (!/^(127\.0\.0\.1|localhost|\[::1\])(?::[0-9]{1,5})?$/.test(host)) return null;
+    const forwardedHost = request.headers.get("x-forwarded-host");
+    if (forwardedHost && forwardedHost !== host) return null;
     // Do not trust forwarded host from a public intermediary.
     const hops = (request.headers.get("x-forwarded-for") ?? "").split(",").map(x => x.trim()).filter(Boolean);
     if (request.headers.has("fly-client-ip") || hops.some(x => !["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(x))) return null;
