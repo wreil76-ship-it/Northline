@@ -33,6 +33,9 @@ import CoreTransferable
                 muteRevision = 0
                 youtubeEmbedsAvailable = false
                 activeYouTubeCard = nil
+                youtubeAutoplayConsent = member.flatMap { current in
+                    current.agePolicy?.restricted == true ? nil : UserDefaults.standard.object(forKey: "giver-youtube-autoplay-" + current.id) as? Bool
+                } ?? false
             }
             if let current = member, current.agePolicy?.restricted == true {
                 NativePushCoordinator.shared.beginSignOut(current.id)
@@ -44,6 +47,15 @@ import CoreTransferable
     @Published private(set) var muteRevision = 0
     @Published private(set) var youtubeEmbedsAvailable = false
     @Published var activeYouTubeCard: UUID?
+    @Published private(set) var youtubeAutoplayConsent = false
+
+    func setYouTubeAutoplayConsent(_ enabled: Bool) {
+        guard let id = member?.id, member?.agePolicy?.restricted != true else { return }
+        if enabled && !youtubeEmbedsAvailable { return }
+        youtubeAutoplayConsent = enabled
+        UserDefaults.standard.set(enabled, forKey: "giver-youtube-autoplay-" + id)
+        if !enabled { activeYouTubeCard = nil }
+    }
 
     func refreshYouTubeSupport() async {
         guard let id = member?.id, member?.agePolicy?.restricted != true else { youtubeEmbedsAvailable = false; activeYouTubeCard = nil; return }
@@ -230,7 +242,22 @@ struct SignInScreen: View {
                 Section("New to Giv’er?") {
                     NavigationLink("Create an account") { SignUpScreen(model: model) }
                 }.disabled(waiting)
-                Section("Privacy & community") {
+                if model.youtubeEmbedsAvailable {
+                if #available(iOS 18.0, *) {
+                    Section("YouTube video playback") {
+                        if model.youtubeAutoplayConsent {
+                            Button("Turn off automatic YouTube playback") { model.setYouTubeAutoplayConsent(false) }
+                        } else {
+                            Text("To play eligible videos automatically and silently, confirm once on a YouTube video in Home.")
+                                .font(.caption).foregroundStyle(GiverColors.muted)
+                        }
+                        Text("Autoplay sends playback activity, app identity and IP address to YouTube. Sound starts muted. Turning it off restores tap-to-load.")
+                            .font(.caption).foregroundStyle(GiverColors.muted)
+                        Link("Google privacy policy", destination: URL(string: "https://policies.google.com/privacy")!)
+                    }
+                }
+            }
+            Section("Privacy & community") {
                     Link("Privacy & Safety Charter", destination: URL(string: "https://joingiver.ca/charter")!)
                     Link("Contact Giv’er support", destination: URL(string: "mailto:wreil76@gmail.com")!)
                     Button("Send feedback or report an app bug") { showFeedback = true }
@@ -482,7 +509,7 @@ struct GiverHome: View {
             NavigationStack {
                 Group {
                     switch section {
-                    case .home: FeedScreen(model: model, member: member, tab: $selectedFeed, canadaOnly: $selectedCanadaOnly)
+                    case .home: FeedScreen(model: model, member: member, tab: $selectedFeed, canadaOnly: $selectedCanadaOnly, autoplayAllowed: !profile)
                     case .search: SearchScreen(model: model, member: member)
                     case .messages: MessagesScreen(model: model, didRead: { Task { await refreshBadges() } })
                     case .alerts: AlertsScreen(model: model, member: member, didRead: { Task { await refreshBadges() } })
@@ -794,6 +821,7 @@ struct FeedScreen: View {
     let member: Member
     @Binding var tab: FeedTab
     @Binding var canadaOnly: Bool
+    var autoplayAllowed = false
     @State private var posts: [Post] = []
     @State private var loading = true
     @State private var compose = false
@@ -845,7 +873,7 @@ struct FeedScreen: View {
                     Text(canadaOnly ? "No Canadian posts here yet. Switch to Anywhere to see more." : "The feed is quiet.").foregroundStyle(GiverColors.muted).padding(24)
                 }
                 ForEach(posts.filter { !model.deletedPostIDs.contains($0.id) }) { post in
-                    PostTile(model: model, member: member, post: post, didBlock: { author in
+                    PostTile(model: model, member: member, post: post, autoplayOnHome: autoplayAllowed && !compose, didBlock: { author in
                         hiddenAuthors.insert(author.id); posts.removeAll { $0.author.id == author.id }
                     })
                     .task(id: tab) {
@@ -904,12 +932,14 @@ struct PostTile: View {
     @ObservedObject var model: AppModel
     let member: Member
     let sourcePost: Post
+    let autoplayOnHome: Bool
     @State private var post: Post
     var didBlock: (Member) -> Void
     var didReply: () -> Void
-    init(model: AppModel, member: Member, post: Post,
+    init(model: AppModel, member: Member, post: Post, autoplayOnHome: Bool = false,
          didBlock: @escaping (Member) -> Void = { _ in }, didReply: @escaping () -> Void = {}) {
         self.model = model; self.member = member; sourcePost = post
+        self.autoplayOnHome = autoplayOnHome
         _post = State(initialValue: post)
         self.didBlock = didBlock; self.didReply = didReply
     }
@@ -977,7 +1007,7 @@ struct PostTile: View {
                     if !post.body.isEmpty { MentionPostText(model: model, value: post.body).font(.body).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }
                     if model.youtubeEmbedsAvailable, post.hidden != true, (post.piiFlags ?? []).isEmpty,
                        let video = YouTubeVideo.first(in: post.body) {
-                        YouTubeInlineCard(model: model, video: video).id(video.id)
+                        YouTubeInlineCard(model: model, video: video, autoplayOnHome: autoplayOnHome && !quote && report == nil && !block && !suggest && !replying && !confirmDelete).id(video.id)
                     }
                     if post.hidden == true { Text("Hidden by moderation").font(.caption).foregroundStyle(GiverColors.warning) }
                     if !(post.piiFlags ?? []).isEmpty { Text("Personal-info safeguard flagged this post").font(.caption).foregroundStyle(GiverColors.warning) }
@@ -1029,7 +1059,7 @@ struct PostTile: View {
                                     }
                                     if model.youtubeEmbedsAvailable, post.hidden != true, quoted.hidden == false,
                                        let video = YouTubeVideo.first(in: quoted.body) {
-                                        YouTubeInlineCard(model: model, video: video).id(video.id)
+                                        YouTubeInlineCard(model: model, video: video, autoplayOnHome: autoplayOnHome && !quote && report == nil && !block && !suggest && !replying && !confirmDelete).id(video.id)
                                     }
                                 }
                             }
