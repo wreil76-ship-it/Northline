@@ -15,6 +15,7 @@ export function Composer({
   onPosted,
   onCancel,
   focusOnMount = false,
+  onDraftStateChange,
 }: {
   replyToId?: string;
   quote?: Post | null;
@@ -22,6 +23,7 @@ export function Composer({
   onPosted: (post: Post) => void;
   onCancel?: () => void;
   focusOnMount?: boolean;
+  onDraftStateChange?: (state: { dirty: boolean; busy: boolean }) => void;
 }) {
   const [body, setBody] = useState("");
   const [replyControl, setReplyControl] = useState(defaultReplyControl || "everyone");
@@ -42,9 +44,12 @@ export function Composer({
     if (focusOnMount) input.current?.focus({ preventScroll: true });
   }, [focusOnMount]);
 
+  const dirty = Boolean(body.trim() || selected || gif);
+  useEffect(() => { onDraftStateChange?.({ dirty, busy }); }, [dirty, busy, onDraftStateChange]);
+
   function cancel() {
     if (locked.current || !onCancel) return;
-    if ((body.trim() || selected || gif) && !window.confirm("Discard this reply?")) return;
+    if (dirty && !window.confirm(quote ? "Discard this quote?" : "Discard this reply?")) return;
     onCancel();
   }
 
@@ -89,6 +94,7 @@ export function Composer({
   async function submit(confirmPii = false) {
     if (locked.current) return;
     locked.current = true;
+    onDraftStateChange?.({ dirty, busy: true });
     setBusy(true);
     setError("");
     try {
@@ -131,7 +137,7 @@ export function Composer({
       {quote ? <div className="quote small">Quoting @{quote.author.handle}: {quote.body.slice(0, 140)}</div> : null}
       <textarea
         ref={input}
-        aria-label={replyToId ? "Write a reply" : "Write a post"}
+        aria-label={replyToId ? "Write a reply" : quote ? "Write a quote" : "Write a post"}
         disabled={busy}
         value={body}
         maxLength={2000}
@@ -139,7 +145,7 @@ export function Composer({
           setBody(e.target.value);
           if (pii.length) { setPii([]); setError(""); }
         }}
-        placeholder={replyToId ? "Write a reply" : "What’s the word, eh?"}
+        placeholder={replyToId ? "Write a reply" : quote ? "Add your comment" : "What’s the word, eh?"}
       />
       {preview || gif ? (
         <div className="media">
@@ -198,7 +204,7 @@ export function Composer({
             </button>
           ) : (
             <button className="primary" type="button" disabled={busy} onClick={() => submit(false)}>
-              {busy ? "Posting…" : replyToId ? "Reply" : "Full Send"}
+              {busy ? "Posting…" : replyToId ? "Reply" : quote ? "Post quote" : "Full Send"}
             </button>
           )}
         </div>

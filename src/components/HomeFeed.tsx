@@ -7,6 +7,7 @@ import { PostCard, addReplyCount, updatePostList, type Post } from "@/components
 import { useMe, type Me } from "@/components/AppFrame";
 import { api } from "@/lib/client";
 import { orderCampfire, readCampfireSeen, writeCampfireSeen } from "@/lib/campfire";
+import { matchesCanadianLocation } from "@/lib/canadian-feed";
 
 type FollowStatus = "accepted" | "pending";
 type FeedTab = "campfire" | "latest" | "following";
@@ -41,7 +42,6 @@ function HomeInner({ me }: { me: Me }) {
   const [loading, setLoading] = useState(true);
   const [feedRevision, setFeedRevision] = useState(0);
   const [posts, setPosts] = useState<Post[]>([]);
-  const [quote, setQuote] = useState<Post | null>(null);
   const [error, setError] = useState("");
   const [followStatus, setFollowStatus] = useState<Record<string, FollowStatus>>({});
   const [following, setFollowing] = useState<Set<string>>(new Set());
@@ -165,10 +165,8 @@ function HomeInner({ me }: { me: Me }) {
         {canadaOnly ? <p className="small muted">Shows posts with a Canadian location shared by the author. No GPS used.</p> : null}
       </div>
       <Composer
-        quote={quote}
         defaultReplyControl={me.replyPolicy}
         onPosted={() => {
-          setQuote(null);
           setFeedRevision((value) => value + 1);
         }}
       />
@@ -187,7 +185,12 @@ function HomeInner({ me }: { me: Me }) {
           <PostCard
             key={`${post.id}-${post.boostedBy ?? "orig"}`}
             post={post}
-            onQuote={setQuote}
+            onQuotePosted={(created) => {
+              if (created.replyToId || created.removed || created.hidden) return;
+              if (location && created.province?.toLowerCase() !== location.toLowerCase()) return;
+              if (canadaOnly && !matchesCanadianLocation(created.province)) return;
+              setPosts((current) => current.some((item) => item.id === created.id) ? current : [created, ...current]);
+            }}
             authorAction={followAction(post, me.handle)}
             trackCampfire={tab === "campfire"}
             onReplyPosted={(reply) => {
@@ -195,7 +198,6 @@ function HomeInner({ me }: { me: Me }) {
             }}
             onChange={(next) => {
               setPosts((current) => updatePostList(current, next));
-              if (next.removed) setQuote((current) => current?.id === next.id ? null : current);
             }}
           />
         ))}

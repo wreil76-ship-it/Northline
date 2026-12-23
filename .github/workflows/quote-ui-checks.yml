@@ -1,0 +1,61 @@
+name: Giv’er quote flow reproduction and repair
+on:
+  pull_request:
+    paths:
+      - 'src/components/PostCard.tsx'
+      - 'src/components/Composer.tsx'
+      - 'src/components/HomeFeed.tsx'
+      - 'src/lib/social.ts'
+      - 'src/lib/canadian-feed.ts'
+      - 'scripts/verify-quote-ui.mjs'
+      - '.github/workflows/quote-ui-checks.yml'
+permissions:
+  contents: read
+jobs:
+  quote:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: live-release31-reproduction
+            source: 13c8f70a77ced469864239cd2591b827f25b3289
+            historical: '1'
+          - name: combined-pr67-reproduction
+            source: a6f2a4f9105d7b04c83c6e3098c7700d0023c8ee
+            historical: '1'
+          - name: repaired-candidate
+            source: fixed
+            historical: '0'
+    name: Quote mobile UI (${{ matrix.name }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    env:
+      EXPECT_QUOTE_BUG: ${{ matrix.historical }}
+      SOURCE: ${{ matrix.source }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Check out exact historical source separately
+        if: matrix.source != 'fixed'
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ matrix.source }}
+          path: source-under-test
+      - name: Compile exact candidate
+        run: |
+          if [ "$SOURCE" != fixed ]; then
+            cp scripts/verify-quote-ui.mjs source-under-test/scripts/
+            cd source-under-test
+          fi
+          npm ci
+          npm run typecheck
+          npm run build
+      - name: Install isolated browser test driver
+        run: |
+          mkdir -p "$RUNNER_TEMP/giver-quote-browser"
+          npm install --prefix "$RUNNER_TEMP/giver-quote-browser" --no-save --package-lock=false playwright@1.64.1
+          "$RUNNER_TEMP/giver-quote-browser/node_modules/.bin/playwright" install chromium --with-deps
+          command -v ffmpeg || sudo apt-get install -y ffmpeg
+      - name: Reproduce or verify actual mobile quote interaction
+        run: |
+          if [ "$SOURCE" != fixed ]; then cd source-under-test; fi
+          PLAYWRIGHT_DRIVER_PATH="$RUNNER_TEMP/giver-quote-browser" node scripts/verify-quote-ui.mjs
