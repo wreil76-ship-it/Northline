@@ -343,7 +343,7 @@ export default function SettingsPage() {
       <div className="panel stack">
         <h2>Your data</h2>
         <a className="ghost" href="/api/export" style={{ display: "inline-block", width: "fit-content" }}>Export my data (JSON)</a>
-        <p className="small muted">Deletion removes your account, posts, sessions, and related records.</p>
+        <p className="small muted">Deletion removes your account, posts, messages, sessions and related records from the active service. Other members’ reports may retain selected evidence for safety or legal reasons, and protected backups may persist. Read the <a href="/charter">Privacy &amp; Safety Charter</a> for details.</p>
         <input className="field" placeholder={`Type ${me.handle} to confirm`} value={confirm} onChange={(e) => setConfirm(e.target.value)} />
         <button className="danger" onClick={async () => {
           try {
@@ -352,7 +352,7 @@ export default function SettingsPage() {
           } catch (err) {
             setError((err as Error).message);
           }
-        }}>Delete my account and all data</button>
+        }}>Delete my account</button>
       </div>
     </>
   );
