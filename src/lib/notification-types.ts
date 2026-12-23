@@ -4,8 +4,9 @@ export const NOTIFICATIONS_READ_EVENT = "giver:notifications-read";
 
 export type Notification = {
   id: string;
-  kind: "reaction" | "reply" | "mention" | "boost";
-  postId: string;
+  kind: "reaction" | "reply" | "mention" | "boost" | "follower";
+  // Followers are account activity, not a post.
+  postId: string | null;
   reaction: Reaction | null;
   handle: string;
   displayName: string;

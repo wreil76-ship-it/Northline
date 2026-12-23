@@ -1,0 +1,34 @@
+name: Giv’er follower alerts
+on:
+  pull_request:
+    paths:
+      - 'src/lib/notifications.ts'
+      - 'src/lib/notification-types.ts'
+      - 'src/lib/native-push.ts'
+      - 'src/app/api/notifications/**'
+      - 'src/app/api/users/**'
+      - 'src/app/notifications/**'
+      - 'src/components/AppFrame.tsx'
+      - 'migrations/025_follower_alerts.sql'
+      - 'scripts/verify-follower-alerts.mjs'
+      - 'scripts/verify-native-push.mjs'
+      - '.github/workflows/follower-alerts.yml'
+permissions:
+  contents: read
+jobs:
+  follower-alerts:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Compile
+        run: npm ci && npm run typecheck && npm run build
+      - name: Install isolated mobile browser
+        run: |
+          mkdir -p "$RUNNER_TEMP/giver-follower-browser"
+          npm install --prefix "$RUNNER_TEMP/giver-follower-browser" --no-save --package-lock=false playwright@1.64.1
+          "$RUNNER_TEMP/giver-follower-browser/node_modules/.bin/playwright" install chromium --with-deps
+      - name: Verify follower activity, privacy and navigation
+        run: PLAYWRIGHT_DRIVER_PATH="$RUNNER_TEMP/giver-follower-browser" node scripts/verify-follower-alerts.mjs
+      - name: Verify existing opt-in mock push and follower spam prevention
+        run: node scripts/verify-native-push.mjs
