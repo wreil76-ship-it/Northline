@@ -1,0 +1,33 @@
+name: Giv’er Android checks
+on:
+  pull_request:
+    paths:
+      - 'android/**'
+      - '.github/workflows/giver-android.yml'
+permissions:
+  contents: read
+jobs:
+  android:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Install pinned Gradle and select Java 17
+        run: |
+          set -euo pipefail
+          echo "JAVA_HOME=$JAVA_HOME_17_X64" >> "$GITHUB_ENV"
+          curl -fLsS --retry 2 https://services.gradle.org/distributions/gradle-8.13-bin.zip -o "$RUNNER_TEMP/gradle.zip"
+          echo "20f1b1176237254a6fc204d8434196fa11a4cfb387567519c61556e8710aed78  $RUNNER_TEMP/gradle.zip" | sha256sum -c -
+          unzip -q "$RUNNER_TEMP/gradle.zip" -d "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/gradle-8.13/bin" >> "$GITHUB_PATH"
+          test -f "$ANDROID_HOME/platforms/android-36/android.jar"
+      - name: Verify contracts, lint and assemble unsigned release
+        working-directory: android
+        run: gradle --no-daemon --stacktrace testDebugUnitTest lintDebug assembleDebug bundleRelease
+      - name: Verify Android APK and unsigned App Bundle exist
+        run: |
+          test -s android/app/build/outputs/apk/debug/app-debug.apk
+          test -s android/app/build/outputs/bundle/release/app-release.aab
+          unzip -Z1 android/app/build/outputs/bundle/release/app-release.aab | grep 'base/manifest/AndroidManifest.xml'
