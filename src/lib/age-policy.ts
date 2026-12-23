@@ -20,19 +20,22 @@ export function parseAgeDeclaration(value: unknown, now = new Date()): AgeDeclar
   if (age >= 18) return { band: "adult", adultEligibleOn: null };
   return { band: "teen", adultEligibleOn: day(new Date(Date.UTC(year + 18, month, 1))) };
 }
-export function ownAgePolicy(user: Pick<SessionUser, "age_band" | "adult_eligible_on">, now = new Date()): AgePolicy {
-  if (!agePolicyEnabled()) return { enabled: false, access: "normal", canRedeclare: false };
-  if (user.age_band === "adult") return { enabled: true, access: "normal", canRedeclare: false };
+export function ownAgePolicy(user: Pick<SessionUser, "age_band" | "adult_eligible_on" | "age_gate_active">, now = new Date()): AgePolicy {
+  // Known minors stay restricted even when the rollout is paused.
   if (user.age_band === "ineligible") return { enabled: true, access: "ineligible", canRedeclare: false };
   if (user.age_band === "teen") return {
     enabled: true, access: "teen",
-    canRedeclare: Boolean(user.adult_eligible_on && user.adult_eligible_on <= day(now)),
+    canRedeclare: Boolean(agePolicyEnabled() && user.adult_eligible_on && user.adult_eligible_on <= day(now)),
   };
+  if (!agePolicyEnabled()) return user.age_gate_active && user.age_band !== "adult"
+    ? { enabled: true, access: "declare", canRedeclare: false }
+    : { enabled: false, access: "normal", canRedeclare: false };
+  if (user.age_band === "adult") return { enabled: true, access: "normal", canRedeclare: false };
   return { enabled: true, access: "declare", canRedeclare: true };
 }
-export const ageRestricted = (user: Pick<SessionUser, "age_band" | "adult_eligible_on">) => ownAgePolicy(user).access !== "normal";
-export const adultContactSql = (alias: string) => agePolicyEnabled() ? `${alias}.age_band = 'adult'` : "true";
-export const publicAgeSql = (alias: string) => agePolicyEnabled() ? `${alias}.age_band not in ('teen', 'ineligible')` : "true";
+export const ageRestricted = (user: Pick<SessionUser, "age_band" | "adult_eligible_on" | "age_gate_active">) => ownAgePolicy(user).access !== "normal";
+export const publicAgeSql = (alias: string) => `${alias}.age_band not in ('teen', 'ineligible')`;
+export const adultContactSql = (alias: string) => agePolicyEnabled() ? `${alias}.age_band = 'adult'` : `(${alias}.age_band = 'adult' or (${alias}.age_band = 'unknown' and not exists (select 1 from youth_policy_latch)))`;
 const ACCOUNT_API = new Set([
   "GET /api/me", "GET /api/age/policy", "POST /api/age/declaration",
   "POST /api/auth/login", "POST /api/auth/logout", "POST /api/auth/signup",

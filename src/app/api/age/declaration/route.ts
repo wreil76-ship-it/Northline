@@ -30,6 +30,7 @@ export async function POST(request: Request) {
       reply_policy = case when $4 then 'following' else reply_policy end
       where id = $1`,
       [session.user.id, declaration.band, declaration.adultEligibleOn, restricted]);
+    await query("insert into youth_policy_latch (id) values (1) on conflict do nothing");
     if (restricted) {
       await query("delete from native_push_devices where session_id in (select id from sessions where user_id = $1)", [session.user.id]);
       await query("delete from youth_safe_posts where approved_by = $1 or post_id in (select id from posts where author_id = $1)", [session.user.id]);

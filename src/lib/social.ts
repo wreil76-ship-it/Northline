@@ -1,6 +1,6 @@
 import { sql, sqlOne } from "./db";
 import { CANADIAN_LOCATION_PATTERN } from "./canadian-feed";
-import { agePolicyEnabled, publicAgeSql, adultContactSql } from "./age-policy";
+import { publicAgeSql, adultContactSql } from "./age-policy";
 import type { SessionUser } from "./auth";
 import { extractHashtags, extractMentions } from "./text";
 import { detectPii } from "./pii";
@@ -285,7 +285,7 @@ export async function isFollowing(followerId: string, followeeId: string): Promi
 }
 
 export async function canViewAuthor(viewer: SessionUser | null, authorId: string, visibility: string): Promise<boolean> {
-  if (agePolicyEnabled() && viewer?.id !== authorId) {
+  if (viewer?.id !== authorId) {
     if (!await sqlOne("select 1 from users u where id=$1 and " + publicAgeSql("u"), [authorId])) return false;
   }
   if (visibility === "public") return true;

@@ -2,7 +2,7 @@ import { avatarUrl } from "./avatar-url";
 import { sql, sqlOne } from "./db";
 import type { DmPerson } from "./dm-types";
 import { isValidHandle } from "./text";
-import { adultContactSql, agePolicyEnabled } from "./age-policy";
+import { adultContactSql } from "./age-policy";
 
 type Peer = { id: string; handle: string; display_name: string; avatar_color: string; avatar_id: string | null };
 export const dmHandle = (value: string) => value.trim().toLowerCase().replace(/^@/, "");
@@ -15,7 +15,7 @@ export function dmPerson(row: Peer): DmPerson {
 
 // Off applies to every new message, even in an existing conversation.
 export const allowedToReceive = (viewer: string, peer: string) => `
-  ${adultContactSql(peer)} and ${agePolicyEnabled() ? `exists (select 1 from users age_sender where age_sender.id = ${viewer} and ${adultContactSql("age_sender")}) and ` : ""}(
+  ${adultContactSql(peer)} and exists (select 1 from users age_sender where age_sender.id = ${viewer} and ${adultContactSql("age_sender")}) and (
   ${peer}.dm_policy = 'everyone' or (
     ${peer}.dm_policy = 'following' and exists (
       select 1 from follows f where f.follower_id = ${peer}.id and f.followee_id = ${viewer} and f.status = 'accepted'

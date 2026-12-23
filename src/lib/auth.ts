@@ -28,6 +28,7 @@ export type SessionUser = {
   created_at: string;
   age_band?: AgeBand;
   adult_eligible_on?: string | null;
+  age_gate_active?: boolean;
 };
 
 export type SessionRecord = {
@@ -38,7 +39,8 @@ export type SessionRecord = {
 const USER_COLUMNS = `
   u.id, u.handle, u.display_name, u.email, u.bio, u.province, u.role, u.avatar_color, u.avatar_id,
   u.visibility, u.hide_follow_lists, u.search_indexable, u.mention_policy, u.reply_policy,
-  u.dm_policy, u.suspended, u.warning_note, u.created_at, u.age_band, u.adult_eligible_on::text as adult_eligible_on
+  u.dm_policy, u.suspended, u.warning_note, u.created_at, u.age_band, u.adult_eligible_on::text as adult_eligible_on,
+  exists (select 1 from youth_policy_latch) as age_gate_active
 `;
 
 export async function pruneExpiredSessions(): Promise<void> {

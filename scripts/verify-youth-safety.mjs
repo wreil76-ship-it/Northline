@@ -28,7 +28,7 @@ async function login(handle) {
 const phase=process.argv[2];
 if(phase==="seed"){
   assert.equal((await req(jar(),"/api/age/policy")).data.enabled,false);
-  for(const handle of ["legacyadult","legacyunder","legacyteen"]) {
+  for(const handle of ["legacyadult","legacyunder","legacyteen","legacyunknown"]) {
     const created=await signup(handle);
     assert.equal(created.status,200,"flag off must preserve old signup");
     assert.equal(created.data.user.agePolicy.enabled,false);
@@ -37,8 +37,28 @@ if(phase==="seed"){
   // Former public account has content before declaration; must not leak after
   // declaring as a teenager. No deletion of its prior content.
   const legacy=await login("legacyteen");
-  assert.equal((await req(legacy,"/api/posts","POST",{body:"Earlier legacy post"})).status,201);
+  const prior=await req(legacy,"/api/posts","POST",{body:"Earlier legacy post"}); assert.equal(prior.status,201);
+  assert.equal((await req(legacy,"/api/me","PATCH",{dmPolicy:"everyone"})).status,200);
+  const oldAdult=await login("legacyadult");
+  assert.equal((await req(oldAdult,"/api/posts","POST",{body:"Synthetic old quote",quoteOfId:prior.data.post.id})).status,201);
+  assert.equal((await req(oldAdult,"/api/messages/legacyteen","POST",{body:"Synthetic earlier DM"})).status,201);
   console.log("flag-off legacy signups and browsing preserved"); process.exit(0);
+}
+if (phase === "rollback") {
+  assert.equal((await req(jar(),"/api/age/policy")).data.enabled,false);
+  const stillTeen=await login("legacyteen");
+  assert.equal((await req(stillTeen,"/api/me")).data.user.agePolicy.access,"teen");
+  for(const path of ["/api/feed","/api/messages","/api/discovery","/api/search?q=test","/api/avatars/youthowner","/api/media/00000000-0000-4000-8000-000000000000"]) assert.equal((await req(stillTeen,path)).status,403,path);
+  assert.equal((await req(stillTeen,"/api/export")).status,200);
+  const oldAdult=await login("legacyadult");
+  assert.equal((await req(oldAdult,"/api/feed")).status,200);
+  assert.equal((await req(oldAdult,"/api/messages/legacyteen")).status,404);
+  assert.equal((await req(oldAdult,"/api/users/legacyteen")).status,404);
+  const unknown=await login("legacyunknown");
+  assert.equal((await req(unknown,"/api/feed")).status,403);
+  assert.equal((await req(unknown,"/api/export")).status,200);
+  assert.equal((await signup("pausedsignup")).status,503);
+  console.log("Known minor and undeclared account restrictions persist during rollout pause; account controls preserved.");process.exit(0);
 }
 assert.equal((await req(jar(),"/api/age/policy")).data.enabled,true);
 const under=await signup("underage",dob(11));
@@ -72,6 +92,10 @@ assert.equal((await req(adult,"/api/users/youthteen/relate","POST",{action:"foll
 assert.equal((await req(adult,"/api/messages/youthteen","POST",{body:"Synthetic message"})).status,404);
 const adultFeed=await req(adult,"/api/feed");
 assert(!JSON.stringify(adultFeed.data).includes("Earlier legacy post"));
+const oldQuote=adultFeed.data.posts.find(post=>post.body==="Synthetic old quote");
+assert(oldQuote?.quote?.unavailable===true);
+assert.equal((await req(adult,"/api/messages/legacyteen")).status,404);
+assert(!JSON.stringify((await req(legacy,"/api/messages")).data).includes("legacyteen"));
 const searches=await req(adult,"/api/search?q=youthteen");
 assert(!JSON.stringify(searches.data).includes("youthteen"));
 const safe=await req(adult,"/api/posts","POST",{body:"Thanks to our community volunteers!"});
@@ -82,6 +106,14 @@ const reply=await req(adult,"/api/posts","POST",{body:"Reply not suitable for th
 assert.equal(reply.status,201);
 const quote=await req(adult,"/api/posts","POST",{body:"Quote not suitable for reviewed feed",quoteOfId:safe.data.post.id});
 assert.equal(quote.status,201);
+const imageForm = new FormData();
+imageForm.set("file",new Blob([Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==","base64")],{type:"image/png"}),"synthetic.png");
+const upload = await fetch(BASE+"/api/media",{method:"POST",headers:{origin:BASE,"sec-fetch-site":"same-origin","x-csrf-token":decodeURIComponent(adult.get("nl_csrf")??""),cookie:[...adult].map(([k,v])=>k+"="+v).join("; ")},body:imageForm});
+assert.equal(upload.status,201);
+const imageId=(await upload.json()).id;
+const attached=await req(adult,"/api/posts","POST",{body:"Synthetic harmless image",mediaId:imageId});assert.equal(attached.status,201);
+assert.equal((await req(teen,"/api/media/"+imageId)).status,403);
+assert.equal((await req(teen,"/api/media/"+imageId,"HEAD")).status,403);
 for(const path of ["/api/feed","/api/search?q=community","/api/discovery","/api/trending",
   "/api/posts/"+safe.data.post.id,"/api/users/youthowner","/api/users/youthowner/followers","/api/messages",
   "/api/messages/youthowner","/api/push","/api/giphy/config?platform=ios",
@@ -94,7 +126,7 @@ assert.equal((await req(teen,"/api/posts","POST",{body:"Could not publish"})).st
 assert.equal((await req(teen,"/api/youth/feed")).data.posts.length,0);
 const queue=await req(adult,"/api/youth/review");assert.equal(queue.status,200);
 const offered=queue.data.posts.find(p=>p.id===safe.data.post.id);assert(offered);
-for(const item of [unsafeLink,reply,quote]) assert(!queue.data.posts.some(p=>p.id===item.data.post.id));
+for(const item of [unsafeLink,reply,quote,attached]) assert(!queue.data.posts.some(p=>p.id===item.data.post.id));
 assert.equal((await req(adult,"/api/youth/review","POST",{id:unsafeLink.data.post.id,digest:createHash("sha256").update(unsafeLink.data.post.body).digest("hex"),action:"approve",confirmReviewed:true})).status,409);
 assert.equal((await req(adult,"/api/youth/review","POST",{id:offered.id,digest:offered.digest,action:"approve"})).status,400);
 assert.equal((await req(adult,"/api/youth/review","POST",{id:offered.id,digest:offered.digest,action:"approve",confirmReviewed:true})).status,200);

@@ -26,7 +26,7 @@ export function AgeSafetyPanel({ policy, handle, refresh, logout }: {
         api<{posts: SafePost[]}>("/api/youth/feed"), api<{reports: Report[]}>("/api/youth/report")
       ]);
       setPosts(feed.posts); setReports(status.reports); setLoaded(true);
-    } catch { setPosts([]); setLoaded(true); setError("Could not load the reviewed feed. Try again later."); }
+    } catch { setPosts([]); setLoaded(true); setError("The reviewed feed is unavailable right now. Account controls remain available."); }
   }
   useEffect(() => { if (policy.access === "teen") void loadFeed(); }, [policy.access]);
   async function declare() {
@@ -63,6 +63,7 @@ export function AgeSafetyPanel({ policy, handle, refresh, logout }: {
     <div className="spread"><h1>Giv’er</h1><button className="ghost" onClick={() => void logout()}>Sign out</button></div>
     {policy.access === "declare" ? <section className="panel">
       <h2>Confirm your age</h2>
+      {!policy.canRedeclare && <p>Eligibility checks are temporarily unavailable. Account controls remain available.</p>}
       <p>Enter your birth date to determine which account features are available. We keep only your age band and a coarse transition month, not your birth date. If a protected experience applies, your profile becomes private and existing access to your account is limited.</p>
     </section> : policy.access === "ineligible" ? <section className="panel">
       <h2>Account access is restricted</h2><p>You can use account controls below or contact support about an age declaration made in error.</p>

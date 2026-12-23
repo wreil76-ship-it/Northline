@@ -16,3 +16,6 @@ CREATE TABLE youth_safe_posts (
   approved_at timestamptz NOT NULL DEFAULT now()
 );
 CREATE INDEX youth_safe_posts_approved_idx ON youth_safe_posts (approved_at DESC);
+
+-- Permanent rollout latch prevents accidental age-unchecked enrollment on pause.
+CREATE TABLE youth_policy_latch (id integer PRIMARY KEY CHECK (id=1), activated_at timestamptz NOT NULL DEFAULT now());

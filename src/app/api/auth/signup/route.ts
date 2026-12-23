@@ -1,6 +1,6 @@
 import { createPasswordSession, publicUser, sessionResponse, type SessionUser } from "@/lib/auth";
 import { hashPassword, newToken } from "@/lib/crypto";
-import { withTransaction } from "@/lib/db";
+import { sqlOne, withTransaction } from "@/lib/db";
 import { error, readJson } from "@/lib/http";
 import { clientIp, hitRateLimit } from "@/lib/rate-limit";
 import { generateRecoveryCodes, hashRecoveryCodes, insertRecoveryCodes } from "@/lib/recovery";
@@ -15,6 +15,8 @@ const COLORS = ["#8c3a45", "#2f6f62", "#3a4f8c", "#8a5a2b", "#2c6a7a", "#6a3d6e"
 export async function POST(request: Request) {
   const originError = assertSameOrigin(request);
   if (originError) return error(originError, 403);
+  if (!agePolicyEnabled() && await sqlOne("select 1 from youth_policy_latch"))
+    return error("New registrations are paused while age eligibility is unavailable.", 503);
   if (await hitRateLimit(`signup:${clientIp(request)}`, 8, 60_000)) {
     return error("Too many sign-up attempts. Try again shortly.", 429);
   }
@@ -65,6 +67,7 @@ export async function POST(request: Request) {
       );
       const created = rows[0];
       if (!created) return null;
+      if (declaration) await query("insert into youth_policy_latch (id) values (1) on conflict do nothing");
       await insertRecoveryCodes(created.id, recoveryHashes, query);
       await linkSignupBrowser(query, created.id, browserToken);
       return created;
