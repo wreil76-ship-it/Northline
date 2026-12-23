@@ -97,6 +97,7 @@ struct Post: Decodable, Identifiable {
     let id, body: String
     let author: Member
     let giphyId, mediaId, boostedBy: String?
+    let photoIds: [String]?
     let mediaReviewStatus: String?
     let likeCount, replyCount: Int
     let createdAt, mediaKind, reaction, province, replyToId: String?
@@ -111,7 +112,8 @@ struct Post: Decodable, Identifiable {
     var mediaAccessFingerprint: [String?] {
         [mediaId, mediaKind, mediaReviewStatus, hidden.map { String($0) }, removed.map { String($0) },
          quote?.id, quote?.mediaId, quote?.mediaKind, quote?.mediaReviewStatus,
-         quote?.unavailable.map { String($0) }, quote?.hidden.map { String($0) }, quote?.removed.map { String($0) }]
+         quote?.unavailable.map { String($0) }, quote?.hidden.map { String($0) }, quote?.removed.map { String($0) },
+         photoIds?.joined(separator: ","), quote?.photoIds?.joined(separator: ",")]
     }
     func permittedMediaID(viewerID: String) -> String? {
         guard removed != true, hidden != true else { return nil }
@@ -128,6 +130,7 @@ struct QuotedPost: Decodable {
     let unavailable, removed, hidden: Bool?
     let authorFounderBadge: Bool?
     let mediaId, mediaKind, mediaReviewStatus: String?
+    let photoIds: [String]?
     var mediaReviewState: MediaReviewState { MediaReviewState(mediaReviewStatus) }
     func permittedPrivatePreviewID(viewerHandle: String) -> String? {
         guard originalNavigationID != nil, mediaReviewState.isHeld else { return nil }
@@ -236,6 +239,7 @@ struct ViewCount: Decodable { let viewCount: Int }
 struct ModReport: Decodable, Identifiable {
     let id, category, status, details, reporter_handle: String
     let target_handle, post_body, post_id, media_id, media_mime, message_evidence, outcome: String?
+    let extra_photo_ids: [String]?
     let post_removed: Bool?
     let target_type, created_at, resolved_at, moderator_note: String?
     let post_hidden: Bool?
@@ -546,15 +550,23 @@ private final class NoRedirects: NSObject, URLSessionTaskDelegate, Sendable {
         return result.posts
     }
     func publish(_ body: String, replyControl: String? = nil, mediaId: String? = nil,
-                 replyToId: String? = nil, quoteOfId: String? = nil, giphyId: String? = nil) async throws {
+                 replyToId: String? = nil, quoteOfId: String? = nil, giphyId: String? = nil, photoIds: [String]? = nil) async throws {
+        if let photoIds {
+            guard (1...4).contains(photoIds.count), Set(photoIds.map { $0.lowercased() }).count == photoIds.count, mediaId == nil, giphyId == nil else {
+                throw APIError(status: 400, message: "Choose up to four photos, or one video or GIF.")
+            }
+            for id in photoIds { try validateID(id) }
+            struct GalleryCapability: Decodable { let photoGallery: Bool? }
+            let capability: GalleryCapability = try await read("/api/me")
+            guard capability.photoGallery == true else { throw APIError(status: 503, message: "Multiple photos aren't available yet. Try one photo.") }
+        }
         guard giphyId == nil || (mediaId == nil && GiphyItem.validID(giphyId!)) else { throw APIError(status: 400, message: "Select one valid GIF or attachment.") }
-        var payload = ["body": body]
-        payload["replyControl"] = replyControl
-        payload["mediaId"] = mediaId
-        payload["replyToId"] = replyToId
-        payload["quoteOfId"] = quoteOfId
-        payload["giphyId"] = giphyId
-        let _: Reply = try await write("/api/posts", payload)
+        struct Input: Encodable {
+            let body: String
+            let replyControl, mediaId, replyToId, quoteOfId, giphyId: String?
+            let photoIds: [String]?
+        }
+        let _: Reply = try await write("/api/posts", Input(body: body, replyControl: replyControl, mediaId: mediaId, replyToId: replyToId, quoteOfId: quoteOfId, giphyId: giphyId, photoIds: photoIds))
     }
     func deleteOwnPost(_ id: String) async throws {
         try validateID(id)
