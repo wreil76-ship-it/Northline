@@ -41,29 +41,41 @@ jobs:
           python3 -c 'import subprocess,sys; subprocess.run(["xcrun","simctl","boot",sys.argv[1]],check=True,timeout=90)' "$device"
           python3 -c 'import subprocess,sys; subprocess.run(["xcrun","simctl","bootstatus",sys.argv[1],"-b"],check=True,timeout=720)' "$device"
           xcrun simctl status_bar "$device" override --time "9:41" --dataNetwork wifi --wifiMode active --wifiBars 3 --cellularMode active --cellularBars 4 --batteryState discharging --batteryLevel 100
+          # Allow SpringBoard startup notifications to settle before opening the app.
+          sleep 25
           xcrun simctl install "$device" "$RUNNER_TEMP/GiverStoreBuild/Build/Products/Debug-iphonesimulator/Giver.app"
           mkdir -p "$RUNNER_TEMP/GiverStore"
           capture() {
             name="$1"; shift
             xcrun simctl launch "$device" ca.joingiver.app --giver-preview "$@"
+            # Capture early and later candidates, rather than editing away transient OS overlays.
             sleep 8
-            xcrun simctl io "$device" screenshot "$RUNNER_TEMP/GiverStore/$name.png"
+            xcrun simctl io "$device" screenshot "$RUNNER_TEMP/GiverStore/$name-a.png"
+            sleep 15
+            xcrun simctl io "$device" screenshot "$RUNNER_TEMP/GiverStore/$name-b.png"
             xcrun simctl terminate "$device" ca.joingiver.app
-            output="$RUNNER_TEMP/GiverStore/$name.jpg"
+            for suffix in a b; do
+            output="$RUNNER_TEMP/GiverStore/$name-$suffix.jpg"
             # App Store Connect does not accept alpha channels. Export lossless-sized,
             # high quality JPEG from the actual PNG; do not scale or composite.
-            sips -s format jpeg -s formatOptions best "$RUNNER_TEMP/GiverStore/$name.png" --out "$output" >/dev/null
+            sips -s format jpeg -s formatOptions best "$RUNNER_TEMP/GiverStore/$name-$suffix.png" --out "$output" >/dev/null
             dims="$(sips -g pixelWidth -g pixelHeight "$output" | awk '/pixelWidth/ {w=$2} /pixelHeight/ {h=$2} END {print w "x" h}')"
             test "$dims" = "$PIXELS"
-            rm "$RUNNER_TEMP/GiverStore/$name.png"
+            rm "$RUNNER_TEMP/GiverStore/$name-$suffix.png"
+            done
           }
           capture 01-Home
-          capture 02-Profile --giver-preview-profile
-          capture 03-Messages --giver-preview-messages
+          capture 02-Discover --giver-preview-search
+          capture 03-Profile --giver-preview-profile
+          capture 04-Messages --giver-preview-messages
+          capture 05-Alerts --giver-preview-alerts
+          # Record exact capture source and app version; no signed build or deployment.
+          git rev-parse HEAD > "$RUNNER_TEMP/GiverStore/source.txt"
+          /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$RUNNER_TEMP/GiverStoreBuild/Build/Products/Debug-iphonesimulator/Giver.app/Info.plist" >> "$RUNNER_TEMP/GiverStore/source.txt"
       - name: Upload actual app screenshots for human visual verification
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: giver-store-${{ matrix.slug }}
-          path: ${{ runner.temp }}/GiverStore/*.jpg
+          path: ${{ runner.temp }}/GiverStore/
           retention-days: 7
           if-no-files-found: error
