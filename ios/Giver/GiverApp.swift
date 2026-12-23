@@ -974,7 +974,7 @@ struct PostTile: View {
                 }
                 if post.removed == true { Text("This post was removed.").foregroundStyle(GiverColors.muted) }
                 else {
-                    if !post.body.isEmpty { Text(linkified(post.body)).font(.body).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }
+                    if !post.body.isEmpty { MentionPostText(model: model, value: post.body).font(.body).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }
                     if model.youtubeEmbedsAvailable, post.hidden != true, (post.piiFlags ?? []).isEmpty,
                        let video = YouTubeVideo.first(in: post.body) {
                         YouTubeInlineCard(model: model, video: video).id(video.id)
@@ -1000,7 +1000,7 @@ struct PostTile: View {
                                 if quoted.removed == true { Text("Quoted post removed").font(.subheadline) }
                                 else if quoted.hidden == true { Text(quoted.body).font(.subheadline); Text("Hidden by moderation").font(.caption).foregroundStyle(GiverColors.warning) }
                                 else {
-                                    Text(linkified(quoted.body)).font(.subheadline)
+                                    MentionPostText(model: model, value: quoted.body).font(.subheadline)
                                     if post.hidden != true, quoted.originalNavigationID != nil {
                                         let previewID = quoted.permittedPrivatePreviewID(viewerHandle: member.handle)
                                         MediaReviewNotice(state: quoted.mediaReviewState, privatePreview: previewID != nil)
@@ -1139,7 +1139,7 @@ struct PostTile: View {
     }
 }
 
-func linkified(_ value: String) -> AttributedString {
+func linkified(_ value: String, mentions: Bool = false) -> AttributedString {
     var result = AttributedString(value)
     if let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue) {
         for match in detector.matches(in: value, range: NSRange(location: 0, length: (value as NSString).length)) {
@@ -1147,6 +1147,15 @@ func linkified(_ value: String) -> AttributedString {
                   let range = Range(match.range, in: value),
                   let start = AttributedString.Index(range.lowerBound, within: result),
                   let end = AttributedString.Index(range.upperBound, within: result) else { continue }
+            result[start..<end].link = url
+        }
+    }
+    if mentions {
+        for mention in nativeMentionRanges(value) {
+            guard let range = Range(mention.range, in: value),
+                  let start = AttributedString.Index(range.lowerBound, within: result),
+                  let end = AttributedString.Index(range.upperBound, within: result),
+                  let url = URL(string: "giver-mention://profile/" + mention.handle) else { continue }
             result[start..<end].link = url
         }
     }
@@ -1161,6 +1170,13 @@ struct ComposeScreen: View {
     let didPublish: () -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var bodyText = ""
+    @State private var mentionSelection = NSRange(location: 0, length: 0)
+    @State private var mentionPeople: [MentionSuggestion] = []
+    @State private var mentionResultQuery = ""
+    @State private var dismissedMention = ""
+    private var mentionDraft: MentionDraft? { waiting ? nil : MentionDraft.current(in: bodyText, selection: mentionSelection) }
+    private var mentionKey: String { bodyText + ":" + String(mentionSelection.location) }
+    private var mentionQuery: String { mentionKey == dismissedMention ? "" : (mentionDraft?.query ?? "") }
     @State private var waiting = false
     @State private var errorText: String?
     @State private var photoItem: PhotosPickerItem?
@@ -1193,6 +1209,18 @@ struct ComposeScreen: View {
             }
         }
         .task(id: photoItem) { await prepareAttachment() }
+        .task(id: mentionQuery) {
+            let query = mentionQuery
+            mentionPeople = []; mentionResultQuery = ""
+            guard !query.isEmpty else { return }
+            let viewerID = model.member?.id
+            do {
+                try await Task.sleep(for: .milliseconds(180))
+                let people = try await model.api.mentionSuggestions(query)
+                guard !Task.isCancelled, query == mentionQuery, viewerID != nil, model.member?.id == viewerID else { return }
+                mentionPeople = people; mentionResultQuery = query
+            } catch { /* Manual @handles remain available. */ }
+        }
     }
     private var fields: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -1203,9 +1231,30 @@ struct ComposeScreen: View {
                             Button("Cancel", action: inlineCancel).disabled(waiting).foregroundStyle(GiverColors.muted)
                         }
                     }
-                    TextEditor(text: $bodyText).frame(height: inlineCancel == nil ? 125 : 94).scrollContentBackground(.hidden)
+                    MentionTextEditor(text: $bodyText, selection: $mentionSelection,
+                                      label: replyToId == nil ? "Post text" : "Reply text", enabled: !waiting)
+                        .frame(height: inlineCancel == nil ? 125 : 94)
                         .padding(8).overlay(RoundedRectangle(cornerRadius: 12).stroke(GiverColors.line))
-                        .accessibilityLabel(replyToId == nil ? "Post text" : "Reply text")
+                    if !mentionQuery.isEmpty, mentionResultQuery == mentionQuery, !mentionPeople.isEmpty {
+                        VStack(alignment: .leading, spacing: 0) {
+                            Text("Tag a member").font(.caption).foregroundStyle(GiverColors.muted).padding(.bottom, 4)
+                            ForEach(mentionPeople) { person in
+                                Button {
+                                    guard let draft = mentionDraft, draft.query == mentionResultQuery,
+                                          let completed = draft.completing(bodyText, with: person.handle) else { return }
+                                    mentionPeople = []; mentionResultQuery = ""
+                                    dismissedMention = completed.body + ":" + String(completed.caret.location)
+                                    bodyText = completed.body; mentionSelection = completed.caret
+                                } label: {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(person.displayName).font(.subheadline.bold())
+                                        Text("@" + person.handle).font(.caption).foregroundStyle(GiverColors.muted)
+                                    }.frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                                }.buttonStyle(.plain).accessibilityLabel("Tag @" + person.handle)
+                                Divider()
+                            }
+                        }.padding(8).background(GiverColors.panel, in: RoundedRectangle(cornerRadius: 12))
+                    }
                     Text("\(bodyText.count) / 2000").font(.caption).foregroundStyle(GiverColors.muted)
                     if let photo {
                         Image(uiImage: photo).resizable().scaledToFit().frame(maxHeight: 220)
