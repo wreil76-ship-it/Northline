@@ -137,6 +137,28 @@ assert.equal((await request(members[2].jar,"/api/reports","POST",{
 })).status,201);
 const messageCases=(await request(owner.jar,endpoint+"?category=nonconsensual_intimate_imagery&page=1")).data.reports;
 assert.ok(messageCases.some(r=>r.target_type==="message" && r.message_evidence==="Synthetic reported message"));
+// The iPhone safety controls use the existing protected endpoints. Check real
+// database effects and ownership restrictions, not only the Swift wire format.
+const member=members[3];
+let feed=(await request(member.jar,"/api/feed?tab=latest")).data.posts;
+assert.ok(feed.some(p=>p.id===postIds[0]));
+assert.equal((await request(member.jar,"/api/posts/"+postIds[0],"DELETE",{})).status,404);
+assert.ok((await request(target.jar,"/api/feed?tab=latest")).data.posts.some(p=>p.id===postIds[0]));
+assert.equal((await request(target.jar,"/api/posts/"+postIds[0],"DELETE",{})).status,200);
+assert.equal((await request(target.jar,"/api/posts/"+postIds[0],"DELETE",{})).status,404);
+feed=(await request(member.jar,"/api/feed?tab=latest")).data.posts;
+assert.ok(!feed.some(p=>p.id===postIds[0]));
+assert.ok(feed.some(p=>p.id===postIds[1]));
+const relation="/api/users/"+target.handle+"/relate";
+assert.deepEqual((await request(member.jar,relation,"POST",{action:"mute"})).data,{muted:true});
+assert.equal((await request(member.jar,"/api/users/"+target.handle)).data.profile.muted,true);
+feed=(await request(member.jar,"/api/feed?tab=latest")).data.posts;
+assert.ok(!feed.some(p=>p.author.handle===target.handle));
+assert.deepEqual((await request(member.jar,relation,"POST",{action:"unmute"})).data,{muted:false});
+assert.equal((await request(member.jar,"/api/users/"+target.handle)).data.profile.muted,false);
+feed=(await request(member.jar,"/api/feed?tab=latest")).data.posts;
+assert.ok(feed.some(p=>p.id===postIds[1]));
+
 // Revoked staff access must immediately remove both reports and aggregate totals.
 assert.equal((await request(owner.jar,"/api/admin/moderator","POST",{handle:moderator.handle,role:"user"})).status,200);
 const revoked=await request(moderator.jar,endpoint);
