@@ -7,6 +7,7 @@ struct Member: Decodable, Identifiable {
     let id, handle, displayName: String
     let avatarColor, avatarUrl, followStatus, province, replyPolicy, dmPolicy, warningNote, role: String?
     let isAdmin: Bool?
+    let founderBadge: Bool?
     var canModerate: Bool { role == "moderator" || isAdmin == true }
 }
 struct Viewer: Decodable { let user: Member?; let csrf: String }
@@ -30,6 +31,7 @@ struct Profile: Decodable {
     let followers, following: Int?
     let avatarUrl, avatarColor, followStatus, province: String?
     let muted: Bool?
+    let founderBadge: Bool?
 }
 struct ProfileResponse: Decodable { let profile: Profile; let posts: [Post] }
 enum FollowListDirection: String, CaseIterable, Identifiable, Sendable {
@@ -57,6 +59,7 @@ struct Post: Decodable, Identifiable {
 struct QuotedPost: Decodable {
     let id, body, authorHandle, authorName: String
     let unavailable, removed: Bool?
+    let authorFounderBadge: Bool?
 }
 struct ContextNote: Decodable { let body, sourceUrl: String? }
 struct PostResponse: Decodable { let post: Post }
@@ -76,6 +79,7 @@ struct AlertEntry: Decodable, Identifiable {
     let id, kind, postId, handle, displayName, createdAt: String
     let avatarUrl, avatarColor, reaction: String?
     let unread: Bool
+    let founderBadge: Bool?
     var action: String {
         switch kind {
         case "reply": return "replied to your post"
@@ -103,11 +107,13 @@ struct DMEntry: Decodable, Identifiable {
     let handle, displayName, updatedAt: String
     let avatarUrl, avatarColor: String?
     let unread: Bool
+    let founderBadge: Bool?
     var id: String { handle }
 }
 struct DMInbox: Decodable { let conversations: [DMEntry] }
 struct DMMessage: Decodable, Identifiable { let id, body, createdAt: String; let outgoing: Bool; let unread: Bool? }
-struct DMThread: Decodable { let canSend, older: Bool; let messages: [DMMessage] }
+struct DMPeer: Decodable { let handle, displayName: String; let founderBadge: Bool? }
+struct DMThread: Decodable { let canSend, older: Bool; let messages: [DMMessage]; let person: DMPeer? }
 struct MediaResponse: Decodable { let id: String }
 struct ViewCount: Decodable { let viewCount: Int }
 struct ModReport: Decodable, Identifiable {

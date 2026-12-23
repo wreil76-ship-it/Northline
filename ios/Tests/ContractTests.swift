@@ -450,3 +450,28 @@ extension ContractTests {
         } catch let error as APIError { XCTAssertEqual(error.status, 403) }
     }
 }
+
+
+extension ContractTests {
+    func testFounderBadgeUsesServerBooleanAcrossMemberSurfacesAndLegacyMissingField() throws {
+        let decode = JSONDecoder()
+        let member = #"{"id":"one","handle":"founder","displayName":"Founding Member","founderBadge":true}"#
+        XCTAssertEqual(try decode.decode(Member.self, from: Data(member.utf8)).founderBadge, true)
+        XCTAssertEqual(try decode.decode(Member.self, from: Data(member.replacingOccurrences(of: "true", with: "false").utf8)).founderBadge, false)
+        XCTAssertNil(try decode.decode(Member.self, from: Data(member.replacingOccurrences(of: #","founderBadge":true"#, with: "").utf8)).founderBadge)
+        let profile = #"{"displayName":"Founder","handle":"founder","bio":"","canView":true,"founderBadge":true}"#
+        XCTAssertEqual(try decode.decode(Profile.self, from: Data(profile.utf8)).founderBadge, true)
+        let list = #"{"members":["# + member + #"],"page":1,"hasNext":false}"#
+        XCTAssertEqual(try decode.decode(FollowListResponse.self, from: Data(list.utf8)).members.first?.founderBadge, true)
+        let quote = #"{"id":"quote","body":"Hi","authorHandle":"founder","authorName":"Founder","authorFounderBadge":true}"#
+        XCTAssertEqual(try decode.decode(QuotedPost.self, from: Data(quote.utf8)).authorFounderBadge, true)
+        let entry = #"{"id":"alert","kind":"reply","postId":"p","handle":"founder","displayName":"Founder","createdAt":"now","unread":true,"founderBadge":true}"#
+        XCTAssertEqual(try decode.decode(AlertEntry.self, from: Data(entry.utf8)).founderBadge, true)
+        let dm = #"{"handle":"founder","displayName":"Founder","updatedAt":"now","unread":true,"founderBadge":false}"#
+        XCTAssertEqual(try decode.decode(DMEntry.self, from: Data(dm.utf8)).founderBadge, false)
+        let thread = #"{"person":{"handle":"founder","displayName":"Founder","founderBadge":true},"messages":[],"canSend":true,"older":false}"#
+        XCTAssertEqual(try decode.decode(DMThread.self, from: Data(thread.utf8)).person?.founderBadge, true)
+        let legacy = #"{"messages":[],"canSend":true,"older":false}"#
+        XCTAssertNil(try decode.decode(DMThread.self, from: Data(legacy.utf8)).person?.founderBadge)
+    }
+}
