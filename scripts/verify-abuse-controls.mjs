@@ -87,8 +87,17 @@ assert.equal((await call(alice.s, `/api/users/${carol.handle}/relate`, "POST", {
 // Explicit reaction API avoids toggling races while measuring the same-target
 // abuse guard. Removal and private bookmarking remain available.
 const react = `/api/posts/${post}/react`;
-for (let i = 0; i < 8; i++) assert.equal((await call(alice.s, react, "POST", { action: "reaction", reaction: "like" })).status, 200);
+assert.equal((await call(alice.s, react, "POST", { action: "boost" })).status, 200);
+for (let i = 0; i < 7; i++) assert.equal((await call(alice.s, react, "POST", { action: "reaction", reaction: "like" })).status, 200);
 assertLimited(await call(alice.s, react, "POST", { action: "reaction", reaction: "like" }), 60);
+const unboost = await call(alice.s, react, "POST", { action: "boost" });
+assert.equal(unboost.status, 200);
+assert.equal(unboost.body.active, false);
+assertLimited(await call(alice.s, react, "POST", { action: "boost" }), 60);
+const unlike = await call(alice.s, react, "POST", { action: "like" });
+assert.equal(unlike.status, 200);
+assert.equal(unlike.body.active, false);
+assertLimited(await call(alice.s, react, "POST", { action: "like" }), 60);
 assert.equal((await call(alice.s, react, "POST", { action: "reaction", reaction: null })).status, 200);
 assert.equal((await call(alice.s, react, "POST", { action: "bookmark" })).status, 200);
 assert.equal((await call(alice.s, relation, "POST", { action: "block" })).status, 200);

@@ -164,7 +164,7 @@ reactions/boosts on one post to eight/minute, to reduce repeated notification
 abuse. HTTP 429 includes `Retry-After` in seconds and the JSON field
 `retryAfter`. Denied attempts do not consume other budgets in a compound
 check. Private bookmarks, unfollowing, blocking, muting, deleting one's own
-posts, and explicitly removing reactions remain available during these
+posts, and removing an existing reaction, like or boost remain available during these
 cooldowns. Existing report and login limits still apply.
 
 Admission uses transactional per-bucket locks to prevent races, retains the
