@@ -1702,7 +1702,7 @@ struct AlertsScreen: View {
                                 NavigationLink {
                                     AlertActorProfileScreen(model: model, actor: actor)
                                 } label: {
-                                    actorLabel(entry)
+                                    actorLabel(entry, canOpen: true)
                                 }.buttonStyle(.plain)
                                     .accessibilityLabel("Open profile for @" + actor.handle)
                             } else { actorLabel(entry) }
@@ -1729,13 +1729,14 @@ struct AlertsScreen: View {
         }.background(GiverColors.bg).navigationTitle("Alerts").navigationBarTitleDisplayMode(.inline)
             .task { await load() }.refreshable { await load() }
     }
-    private func actorLabel(_ entry: AlertEntry) -> some View {
+    private func actorLabel(_ entry: AlertEntry, canOpen: Bool = false) -> some View {
         HStack(spacing: 6) {
             MemberAvatar(api: model.api, name: entry.displayName, path: entry.avatarUrl, color: entry.avatarColor, size: 42)
             VStack(alignment: .leading, spacing: 3) {
                 Text(entry.displayName).bold().lineLimit(2)
                 FounderBadge(earned: entry.founderBadge)
                 if !entry.handle.isEmpty { Text("@" + entry.handle).font(.caption).foregroundStyle(GiverColors.muted).lineLimit(1) }
+                if canOpen { Text("View profile").font(.caption.weight(.semibold)).foregroundStyle(GiverColors.accent) }
             }
         }.frame(minHeight: 44, alignment: .leading).contentShape(Rectangle())
     }
