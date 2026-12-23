@@ -15,7 +15,7 @@ export async function GET(request: Request) {
   const user = session
     ? { ...publicUser(session.user), isAdmin: await isAdminUser(session.user) }
     : null;
-  const response = json({ user, csrf });
+  const response = json({ user, csrf, photoGallery: true });
   applyCsrfCookie(response, csrf, request);
   if (session && !signupBrowserToken(request) && request.headers.get("sec-fetch-site") !== "cross-site") {
     await rememberSignupBrowser(response, request, session.user.id);

@@ -1,4 +1,5 @@
-import { sql, sqlOne } from "./db";
+import { sql, sqlOne, withTransaction } from "./db";
+import { getCabin, isCabinId } from "./cabins";
 import { mediaHeld, type MediaReviewStatus } from "./media-review";
 import { CANADIAN_LOCATION_PATTERN } from "./canadian-feed";
 import { publicAgeSql, adultContactSql } from "./age-policy";
@@ -16,6 +17,8 @@ export type FeedPost = {
   body: string;
   createdAt: string;
   replyControl: string;
+  cabinId: string | null;
+  cabinName: string | null;
   province: string | null;
   hidden: boolean;
   removed: boolean;
@@ -25,6 +28,7 @@ export type FeedPost = {
   replyToId: string | null;
   quoteOfId: string | null;
   mediaId: string | null;
+  photoIds?: string[];
   mediaKind: "video" | "image" | null;
   mediaReviewStatus?: "pending" | "rejected";
   giphyId: string | null;
@@ -63,17 +67,22 @@ export type FeedPost = {
     removed: boolean;
     unavailable: boolean;
     mediaId: string | null;
+  photoIds?: string[];
     mediaKind: "video" | "image" | null;
     mediaReviewStatus?: "pending" | "rejected";
     giphyId: string | null;
   };
 };
 
+type ExtraPhoto = { id: string; review_status: MediaReviewStatus };
+
 type PostRow = {
   id: string;
   body: string;
   created_at: string;
   reply_control: string;
+  cabin_id: string | null;
+  cabin_name: string | null;
   province: string | null;
   hidden: boolean;
   removed: boolean;
@@ -117,6 +126,8 @@ type PostRow = {
   quote_visibility: string | null;
   quote_suspended: boolean | null;
   quote_media_id: string | null;
+  extra_photos?: ExtraPhoto[];
+  quote_extra_photos?: ExtraPhoto[];
   quote_media_mime: string | null;
   quote_media_review_status: MediaReviewStatus | null;
   quote_giphy_id: string | null;
@@ -125,10 +136,11 @@ type PostRow = {
 };
 
 const POST_SELECT = `
-  p.id, p.body, p.created_at, p.reply_control, p.province, p.hidden, p.removed, p.pii_flags,
+  p.id, p.body, p.created_at, p.reply_control, p.cabin_id, (select name from cabins where id=p.cabin_id) as cabin_name, p.province, p.hidden, p.removed, p.pii_flags,
   context_note.id as context_note_id, context_note.body as context_note_body, context_note.source_url as context_note_source,
   (p.author_id <> $1 and ${NOTE_ELIGIBLE}) as can_suggest_note,
   p.reply_to_id, p.quote_of_id, p.media_id, m.mime as media_mime, m.review_status as media_review_status, p.giphy_id, m.metadata_stripped,
+  (select coalesce(jsonb_agg(jsonb_build_object('id', pm.id, 'review_status', pm.review_status) order by pp.position), '[]'::jsonb) from post_photos pp join media pm on pm.id=pp.media_id where pp.post_id=p.id and pm.owner_id=p.author_id and pm.mime='image/webp') as extra_photos,
   u.id as author_id, u.handle, u.display_name, u.founder_badge, u.avatar_color, u.avatar_id, u.province as author_province, u.role,
   (select f.status from follows f where f.follower_id = $1 and f.followee_id = p.author_id) as author_follow_status,
   reaction_summary.total::text as like_count,
@@ -142,6 +154,7 @@ const POST_SELECT = `
   qp.body as quote_body, qu.handle as quote_handle, qu.display_name as quote_name, qu.founder_badge as quote_founder_badge,
   qu.avatar_color as quote_avatar_color, qu.avatar_id as quote_avatar_id,
   qp.hidden as quote_hidden, qp.removed as quote_removed, qp.media_id as quote_media_id, qm.mime as quote_media_mime, qm.review_status as quote_media_review_status, qp.giphy_id as quote_giphy_id,
+  (select coalesce(jsonb_agg(jsonb_build_object('id', pm.id, 'review_status', pm.review_status) order by pp.position), '[]'::jsonb) from post_photos pp join media pm on pm.id=pp.media_id where pp.post_id=qp.id and pm.owner_id=qp.author_id and pm.mime='image/webp') as quote_extra_photos,
   qp.author_id as quote_author_id, qu.visibility as quote_visibility, qu.suspended as quote_suspended
 `;
 
@@ -176,6 +189,8 @@ export function mapPost(row: PostRow, boostedBy: string | null = null): FeedPost
     body: row.removed ? "" : row.body,
     createdAt: row.created_at,
     replyControl: row.reply_control,
+    cabinId: row.removed ? null : row.cabin_id,
+    cabinName: row.removed ? null : row.cabin_name,
     province: row.province,
     hidden: row.hidden,
     removed: row.removed,
@@ -270,8 +285,20 @@ export async function presentPost(
     post.quote.mediaReviewStatus = row.quote_media_review_status === "rejected" ? "rejected" : "pending";
     if (viewer.id !== row.quote_author_id) { post.quote.mediaId = null; post.quote.mediaKind = null; }
   }
+  // Additional photos are individually filtered, using the same review gate as the legacy first attachment.
+  if (row.extra_photos?.length && !post.hidden && !post.removed) {
+    post.photoIds = [
+      ...(post.mediaId && post.mediaKind === "image" ? [post.mediaId] : []),
+      ...row.extra_photos.filter(photo => viewer.id === row.author_id || !mediaHeld(photo.review_status)).map(photo => photo.id),
+    ];
+  }
   if (post.quote && !(await canViewQuote(viewer, row))) {
     post.quote = { id: post.quote.id, ...UNAVAILABLE_QUOTE, mediaId: null };
+  } else if (post.quote && row.quote_extra_photos?.length) {
+    post.quote.photoIds = [
+      ...(post.quote.mediaId && post.quote.mediaKind === "image" ? [post.quote.mediaId] : []),
+      ...row.quote_extra_photos.filter(photo => viewer.id === row.quote_author_id || !mediaHeld(photo.review_status)).map(photo => photo.id),
+    ];
   }
   return post;
 }
@@ -447,6 +474,22 @@ export async function getFeed(opts: {
   return presentPosts(opts.viewer, rows);
 }
 
+// Cabins are public to signed-in members, but do not override any existing
+// account visibility, age eligibility, blocking, muting or moderation rules.
+export async function getCabinFeed(viewer: SessionUser, cabinId: string): Promise<FeedPost[]> {
+  const rows = await sql<PostRow>(
+    `select ${POST_SELECT}
+     ${POST_JOINS}
+     where p.cabin_id=$2 and p.reply_to_id is null
+       and not p.removed and not p.hidden and not u.suspended
+       and ${visibilitySql("$1")}
+       ${safetySql("$1")}
+     order by p.created_at desc, p.id desc limit 50`,
+    [viewer.id,cabinId],
+  );
+  return presentPosts(viewer, rows);
+}
+
 export async function getPost(viewer: SessionUser, postId: string): Promise<FeedPost | null> {
   const row = await sqlOne<PostRow & { visibility: string; author_suspended: boolean }>(
     `select ${POST_SELECT}, u.visibility, u.suspended as author_suspended
@@ -503,17 +546,36 @@ export async function createPost(opts: {
   quoteOfId?: string | null;
   replyControl: "everyone" | "following" | "mentioned";
   mediaId?: string | null;
+  photoIds?: unknown;
+  cabinId?: unknown;
   giphyId?: unknown;
   confirmPii?: boolean;
 }): Promise<{ post?: FeedPost; error?: string; piiFlags?: string[]; status: number }> {
   const body = opts.body;
+  let cabinId: string | null = null;
+  if (opts.cabinId != null) {
+    if (!isCabinId(opts.cabinId) || opts.replyToId) return {error:"Choose a valid Cabin for a new post.",status:400};
+    const cabin = await getCabin(opts.author.id, opts.cabinId);
+    if (!cabin) return {error:"Cabin not found.",status:404};
+    if (!cabin.joined) return {error:"Join this Cabin before posting.",status:403};
+    cabinId = cabin.id;
+  }
+  const ids = opts.photoIds;
+  const idPattern = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i;
+  if (ids != null && (!Array.isArray(ids) || ids.length < 1 || ids.length > 4 ||
+      ids.some(id => typeof id !== "string" || !idPattern.test(id)) ||
+      new Set(ids.map(id => id.toLowerCase())).size !== ids.length || opts.mediaId != null || opts.giphyId != null)) {
+    return { error: "Choose up to four photos, or one video or GIF.", status: 400 };
+  }
+  const photos = (ids ?? []) as string[];
+  const primaryId = photos[0] ?? opts.mediaId ?? null;
   if (opts.giphyId != null && (!isGiphyId(opts.giphyId) || opts.mediaId)) {
     return { error: "Choose one GIF or upload one photo or video.", status: 400 };
   }
   if (opts.giphyId && !process.env.GIPHY_WEB_KEY?.trim()) {
     return { error: "GIF search is unavailable right now.", status: 503 };
   }
-  if (!body && !opts.mediaId && !opts.giphyId && !opts.quoteOfId) {
+  if (!body && !primaryId && !opts.giphyId && !opts.quoteOfId) {
     return { error: "Write something before posting.", status: 400 };
   }
   if (body.length > 2000) return { error: "Posts can be up to 2,000 characters.", status: 400 };
@@ -527,16 +589,11 @@ export async function createPost(opts: {
     };
   }
 
-  if (opts.mediaId) {
-    const media = await sqlOne<{ owner_id: string }>("select owner_id from media where id = $1", [opts.mediaId]);
-    if (!media || media.owner_id !== opts.author.id) return { error: "Attachment not found.", status: 400 };
-    const avatarUse = await sqlOne("select 1 from users where avatar_id = $1", [opts.mediaId]);
-    if (avatarUse) return { error: "Attachment not found.", status: 400 };
-  }
 
   if (opts.replyToId) {
     const parentPost = await getPost(opts.author, opts.replyToId);
     if (!parentPost || parentPost.removed) return { error: "That post is no longer available.", status: 404 };
+    cabinId = parentPost.cabinId;
     if (await blockedEitherWay(opts.author.id, parentPost.author.id)) {
       return { error: "You cannot reply to this post.", status: 403 };
     }
@@ -581,9 +638,21 @@ export async function createPost(opts: {
     return { error: "The square is at its post storage limit. Try again later.", status: 507 };
   }
 
-  const inserted = await sqlOne<{ id: string }>(
-    `insert into posts (author_id, body, reply_to_id, quote_of_id, reply_control, province, media_id, pii_flags, giphy_id)
-     values ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+  const inserted = await withTransaction(async query => {
+    if (cabinId && !opts.replyToId) {
+      const [membership] = await query("select 1 from cabin_members where cabin_id=$1 and user_id=$2 for key share",[cabinId,opts.author.id]);
+      if (!membership) return {id:null};
+    }
+    const allIds = photos.length ? photos : primaryId ? [primaryId] : [];
+    for (const id of [...allIds].sort()) {
+      if (!idPattern.test(id)) return null;
+      const [media] = await query<{owner_id: string; mime: string}>("select owner_id, mime from media where id=$1 for update", [id]);
+      if (!media || media.owner_id !== opts.author.id || (photos.length && media.mime !== "image/webp")) return null;
+      if ((await query("select 1 from users where avatar_id=$1", [id])).length) return null;
+    }
+    const [post] = await query<{ id: string }>(
+    `insert into posts (author_id, body, reply_to_id, quote_of_id, reply_control, province, media_id, pii_flags, giphy_id, cabin_id)
+     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
      returning id`,
     [
       opts.author.id,
@@ -592,12 +661,20 @@ export async function createPost(opts: {
       opts.quoteOfId ?? null,
       opts.replyControl,
       opts.author.province,
-      opts.mediaId ?? null,
+      primaryId,
       piiFlags,
       opts.giphyId ?? null,
+      cabinId,
     ],
-  );
-  if (!inserted) return { error: "Could not save the post.", status: 500 };
+    );
+    if (!post) throw new Error("Could not save post");
+    for (let i=1; i<photos.length; i++) {
+      await query("insert into post_photos(post_id, media_id, position) values($1,$2,$3)", [post.id, photos[i], i+1]);
+    }
+    return post;
+  });
+  if (!inserted) return { error: "Attachment not found.", status: 400 };
+  if (!inserted.id) return { error: "Join this Cabin before posting.", status: 403 };
 
   for (const tag of extractHashtags(body)) {
     await sql("insert into hashtags (tag) values ($1) on conflict do nothing", [tag]);

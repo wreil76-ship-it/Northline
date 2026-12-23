@@ -13,7 +13,7 @@ export const REVIEWABLE_MEDIA = `
   exists(select 1 from users owner
     where owner.id = m.owner_id and owner.suspended = false and ${publicAgeSql("owner")} and
       (owner.avatar_id = m.id or exists(
-        select 1 from posts p where p.media_id = m.id and p.author_id = owner.id
+        select 1 from posts p where (p.media_id = m.id or exists(select 1 from post_photos pp where pp.post_id=p.id and pp.media_id=m.id)) and p.author_id = owner.id
           and not p.hidden and not p.removed
       )))
 `;

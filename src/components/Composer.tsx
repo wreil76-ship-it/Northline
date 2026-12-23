@@ -11,6 +11,7 @@ import { MAX_VIDEO_BYTES, VIDEO_ACCEPT } from "@/lib/video-limits";
 
 export function Composer({
   replyToId,
+  cabinId,
   quote,
   defaultReplyControl,
   onPosted,
@@ -19,6 +20,7 @@ export function Composer({
   onDraftStateChange,
 }: {
   replyToId?: string;
+  cabinId?: string;
   quote?: Post | null;
   defaultReplyControl?: string;
   onPosted: (post: Post) => void;
@@ -28,12 +30,11 @@ export function Composer({
 }) {
   const [body, setBody] = useState("");
   const [replyControl, setReplyControl] = useState(defaultReplyControl || "everyone");
-  const [mediaId, setMediaId] = useState<string | null>(null);
-  const [preview, setPreview] = useState<string | null>(null);
-  const [selected, setSelected] = useState<{ file: File; video: boolean } | null>(null);
+  const [selected, setSelected] = useState<{ file: File; video: boolean; preview: string; uploadedId?: string }[]>([]);
+  const previewURLs = useRef(new Set<string>());
   const [uploading, setUploading] = useState(false);
   const locked = useRef(false);
-  useEffect(() => () => { if (preview) URL.revokeObjectURL(preview); }, [preview]);
+  useEffect(() => () => { for (const url of previewURLs.current) URL.revokeObjectURL(url); previewURLs.current.clear(); }, []);
   const [gif, setGif] = useState<GiphyGif | null>(null);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [error, setError] = useState("");
@@ -45,7 +46,7 @@ export function Composer({
     if (focusOnMount) input.current?.focus({ preventScroll: true });
   }, [focusOnMount]);
 
-  const dirty = Boolean(body.trim() || selected || gif);
+  const dirty = Boolean(body.trim() || selected.length || gif);
   useEffect(() => { onDraftStateChange?.({ dirty, busy }); }, [dirty, busy, onDraftStateChange]);
 
   function cancel() {
@@ -55,23 +56,39 @@ export function Composer({
   }
 
   function clearMedia() {
-    setSelected(null);
-    setMediaId(null);
-    setPreview(null);
+    for (const url of previewURLs.current) URL.revokeObjectURL(url);
+    previewURLs.current.clear();
+    setSelected([]);
     setGif(null);
   }
 
-  function choose(file: File) {
-    const video = file.type.startsWith("video/") || /\.(mp4|mov|webm)$/i.test(file.name);
-    const limit = video ? MAX_VIDEO_BYTES : 4 * 1024 * 1024;
-    if (file.size > limit) {
-      setError(video ? "Videos must be 20 MB or smaller." : "Photos must be 4 MB or smaller.");
+  function removePhoto(preview: string) {
+    URL.revokeObjectURL(preview);
+    previewURLs.current.delete(preview);
+    setSelected(items => items.filter(item => item.preview !== preview));
+  }
+
+  function choose(files: File[]) {
+    if (!files.length) return;
+    const next = files.map(file => ({file, video: file.type.startsWith("video/") || /\.(mp4|mov|webm)$/i.test(file.name)}));
+    if (gif || (next.some(item => item.video) && (selected.length > 0 || next.length !== 1)) || selected.some(item => item.video)) {
+      setError("Choose up to four photos, or one video or GIF. Remove the existing attachment first.");
       return;
     }
-    clearMedia();
+    if (selected.length + next.length > 4) { setError("You can attach up to four photos."); return; }
+    for (const {file,video} of next) {
+      if (file.size > (video ? MAX_VIDEO_BYTES : 4 * 1024 * 1024)) {
+        setError(video ? "Videos must be 20 MB or smaller." : "Each photo must be 4 MB or smaller.");
+        return;
+      }
+    }
     setError("");
-    setSelected({ file, video });
-    setPreview(URL.createObjectURL(file));
+    const previews = next.map(item => {
+      const preview = URL.createObjectURL(item.file);
+      previewURLs.current.add(preview);
+      return {...item,preview};
+    });
+    setSelected(items => [...items,...previews]);
   }
 
   async function upload(file: File, video: boolean) {
@@ -99,21 +116,26 @@ export function Composer({
     setBusy(true);
     setError("");
     try {
-      let attachment = mediaId;
-      if (selected && !attachment) {
+      const ids: string[] = [];
+      if (selected.length) {
         setUploading(true);
-        attachment = (await upload(selected.file, selected.video)).id;
-        setMediaId(attachment);
+        for (const item of selected) {
+          const id = item.uploadedId ?? (await upload(item.file,item.video)).id;
+          ids.push(id);
+          setSelected(items => items.map(entry => entry.preview === item.preview ? {...entry,uploadedId:id} : entry));
+        }
         setUploading(false);
       }
-      const result = await api<{ post: Post }>("/api/posts", {
+      const result = await api<{ post: Post }>(cabinId ? `/api/cabins/${encodeURIComponent(cabinId)}/posts` : "/api/posts", {
         method: "POST",
         body: JSON.stringify({
           body,
           replyToId,
+          cabinId,
           quoteOfId: quote?.id,
           replyControl,
-          mediaId: attachment,
+          mediaId: selected[0]?.video ? ids[0] : null,
+          ...(ids.length && !selected[0]?.video ? { photoIds: ids } : {}),
           giphyId: gif?.id ?? null,
           confirmPii,
         }),
@@ -147,44 +169,45 @@ export function Composer({
         }}
         placeholder={replyToId ? "Write a reply" : quote ? "Add your comment" : "What’s the word, eh?"}
       />
-      {preview || gif ? (
-        <div className="media">
-          {gif ? <GiphyMedia key={String(gif.id)} id={String(gif.id)} selected={gif} /> : selected?.video
-            ? <video className="post-video" src={preview ?? undefined} controls playsInline preload="metadata" aria-label="Video preview" />
-            : <img src={preview ?? undefined} alt="Photo preview" />}
-          <div className="spread" style={{ padding: "6px 10px" }}>
-            <div className="small muted">{gif ? "GIF attachment" : selected?.video ? "Video • File metadata is removed on upload" : "Photo • File metadata is removed on upload"}</div>
-            <button className="ghost" type="button" disabled={busy} onClick={clearMedia}>
-              Remove
-            </button>
-          </div>
+      {gif ? <div className="media">
+        <GiphyMedia key={String(gif.id)} id={String(gif.id)} selected={gif} />
+        <div className="small muted">GIF attachment</div>
+        <button className="ghost" type="button" disabled={busy} onClick={clearMedia}>Remove</button>
+      </div> : null}
+      {selected.length ? <>
+        <div className={selected.length > 1 ? "photo-grid" : "media"}>
+          {selected.map((item,index) => <div className="photo-preview" key={item.preview}>
+            {item.video ? <video className="post-video" src={item.preview} controls playsInline preload="metadata" aria-label="Video preview" /> : <img src={item.preview} alt={selected.length === 1 ? "Photo preview" : `Photo ${index+1} preview`} />}
+            <button className="ghost" type="button" disabled={busy} onClick={() => removePhoto(item.preview)} aria-label={selected.length === 1 ? "Remove" : `Remove photo ${index+1}`}>Remove</button>
+          </div>)}
         </div>
-      ) : null}
+        <p className="small muted">{selected[0]?.video ? "Video" : `${selected.length}/4 photos`} • File metadata is removed on upload</p>
+      </> : null}
       {pii.length > 0 ? (
         <p className="small error">
           This may include personal information ({pii.join(", ")}). Publishing it can put someone at risk.
         </p>
       ) : null}
       {error ? <p className="small error" role="alert">{error}</p> : null}
-      {uploading ? <p className="small muted" role="status">{selected?.video ? "Uploading and processing video… Keep this page open." : "Uploading photo…"}</p> : null}
+      {uploading ? <p className="small muted" role="status">{selected[0]?.video ? "Uploading and processing video… Keep this page open." : "Uploading photos…"}</p> : null}
       <label className="composer-file small">
-        Add a photo or video
-        <input type="file" disabled={busy} accept={`image/jpeg,image/png,image/webp,image/gif,${VIDEO_ACCEPT}`}
+        Add photos or a video
+        <input type="file" multiple disabled={busy || selected.length >= 4 || Boolean(gif) || Boolean(selected[0]?.video)} accept={`image/jpeg,image/png,image/webp,image/gif,${VIDEO_ACCEPT}`}
           aria-describedby={mediaHintId}
           onChange={(event) => {
-            const file = event.currentTarget.files?.[0];
+            const files = Array.from(event.currentTarget.files ?? []);
             event.currentTarget.value = "";
-            if (file) choose(file);
+            choose(files);
           }} />
       </label>
-      <p className="small muted" id={mediaHintId}>One attachment. Photos up to 4 MB. Videos up to 30 seconds, 20 MB and 1080p.</p>
+      <p className="small muted" id={mediaHintId}>Up to four photos, 4 MB each, or one video or GIF. Videos up to 30 seconds, 20 MB and 1080p.</p>
       <div className="spread composer-actions" style={{ marginTop: 10 }}>
         <div className="row">
           <button
             className="ghost"
             type="button"
             style={{ padding: "7px 12px", borderRadius: 999, border: "1px solid var(--line)" }}
-            disabled={busy}
+            disabled={busy || selected.length > 0}
             onClick={() => setPickerOpen(true)}
           >
             GIF
