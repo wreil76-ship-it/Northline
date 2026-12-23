@@ -33,8 +33,9 @@ export async function GET(request: Request, context: { params: Promise<{ handle:
     hide_follow_lists: boolean;
     created_at: string;
     suspended: boolean;
+    pinned_post_id: string | null;
   }>(
-    `select id, handle, display_name, founder_badge, bio, province, role, avatar_color, avatar_id, visibility, hide_follow_lists, created_at, suspended
+    `select id, handle, display_name, founder_badge, bio, province, role, avatar_color, avatar_id, visibility, hide_follow_lists, created_at, suspended, pinned_post_id
      from users u where handle = $1 and (${publicAgeSql("u")} or id=$2)`,
     [handle, viewer.id],
   );
@@ -63,8 +64,8 @@ export async function GET(request: Request, context: { params: Promise<{ handle:
     const rows = await sql<{ id: string }>(
       `select p.id from posts p
        where p.author_id = $1 and p.removed = false and p.hidden = false and ${filter[tab]}
-       order by p.created_at desc, p.id desc limit 40`,
-      [user.id],
+       order by case when p.id = $2::uuid then 0 else 1 end, p.created_at desc, p.id desc limit 40`,
+      [user.id, tab === "posts" ? user.pinned_post_id : null],
     );
     const postCache = new Map<string, FeedPost | null>();
     async function visiblePost(id: string) {
@@ -113,6 +114,8 @@ export async function GET(request: Request, context: { params: Promise<{ handle:
       blocked: Boolean(blocked),
       isSelf: user.id === session.user.id,
       canView,
+      pinning: true,
+      pinnedPostId: tab === "posts" && posts.some(post => post.id === user.pinned_post_id) ? user.pinned_post_id : null,
     },
     tab,
     posts,

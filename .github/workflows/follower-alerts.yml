@@ -11,6 +11,10 @@ on:
       - 'src/components/AppFrame.tsx'
       - 'migrations/025_follower_alerts.sql'
       - 'migrations/100_radar_alerts.sql'
+      - 'migrations/101_profile_pinned_post.sql'
+      - 'src/app/api/posts/**'
+      - 'src/app/u/**'
+      - 'scripts/verify-profile-pin.mjs'
       - 'scripts/verify-radar-alerts.mjs'
       - 'scripts/verify-follower-alerts.mjs'
       - 'scripts/verify-native-push.mjs'
@@ -34,5 +38,7 @@ jobs:
         run: PLAYWRIGHT_DRIVER_PATH="$RUNNER_TEMP/giver-follower-browser" node scripts/verify-follower-alerts.mjs
       - name: Verify individual Radar alerts and mobile toggle
         run: PLAYWRIGHT_DRIVER_PATH="$RUNNER_TEMP/giver-follower-browser" node scripts/verify-radar-alerts.mjs
+      - name: Verify pinned profile posts and mobile controls
+        run: PLAYWRIGHT_DRIVER_PATH="$RUNNER_TEMP/giver-follower-browser" node scripts/verify-profile-pin.mjs
       - name: Verify existing opt-in mock push and follower spam prevention
         run: node scripts/verify-native-push.mjs
