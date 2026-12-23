@@ -50,6 +50,8 @@ struct Profile: Decodable {
     let muted: Bool?
     let founderBadge: Bool?
     let radar: Bool?
+    let pinning: Bool?
+    let pinnedPostId: String?
     func authorizesAlertActor(_ actor: Member) -> Bool {
         canView && id == actor.id && handle == actor.handle
     }
@@ -570,6 +572,13 @@ private final class NoRedirects: NSObject, URLSessionTaskDelegate, Sendable {
         guard generation == sessionGeneration else { throw CancellationError() }
         guard result.muted == muted else { throw URLError(.cannotDecodeContentData) }
         return result.muted
+    }
+    func setPinnedPost(_ id: String, pinned: Bool) async throws {
+        try validateID(id)
+        let generation = sessionGeneration
+        let result: Reply = try await write("/api/posts/\(id)/pin", [String: String](), method: pinned ? "POST" : "DELETE")
+        guard generation == sessionGeneration else { throw CancellationError() }
+        guard result.ok == true else { throw URLError(.cannotDecodeContentData) }
     }
     func setRadar(_ handle: String, enabled: Bool) async throws {
         try validateHandle(handle)
