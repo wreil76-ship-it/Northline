@@ -339,3 +339,56 @@ extension ContractTests {
         XCTAssertEqual(payload, ["email": "synthetic@example.invalid"])
     }
 }
+
+
+private final class FollowListContractProtocol: URLProtocol {
+    override class func canInit(with request: URLRequest) -> Bool { request.url?.host == "follow-list.example.invalid" }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        guard let url = request.url else { return }
+        var status = 200
+        let payload: String
+        if request.httpMethod != "GET" || request.value(forHTTPHeaderField: "Accept") != "application/json" {
+            status = 400; payload = #"{"error":"Expected JSON GET"}"#
+        } else if url.path == "/api/users/tester/following" && url.query == "page=2" {
+            payload = #"{"members":[{"id":"demo-one","handle":"memberone","displayName":"Member One","avatarColor":"#123456","avatarUrl":"/api/avatars/memberone"}],"page":2,"hasNext":true}"#
+        } else if url.path == "/api/users/tester/followers" && url.query == "page=1" {
+            payload = #"{"members":[],"page":1,"hasNext":false}"#
+        } else {
+            status = 404; payload = #"{"error":"List not found."}"#
+        }
+        let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: ["Content-Type":"application/json", "Cache-Control":"private, no-store"])!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data(payload.utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+    override func stopLoading() {}
+}
+
+extension ContractTests {
+    @MainActor func testNativeCrewAndCrowdJSONAndPrivateDenial() async throws {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [FollowListContractProtocol.self]
+        let api = GiverAPI(base: URL(string: "https://follow-list.example.invalid")!, configuration: configuration)
+        XCTAssertEqual(FollowListDirection.following.title, "Crew")
+        XCTAssertEqual(FollowListDirection.followers.title, "Crowd")
+        let crew = try await api.followList("tester", direction: .following, page: 2)
+        XCTAssertTrue(crew.hasNext)
+        XCTAssertEqual(crew.page, 2)
+        XCTAssertEqual(crew.members.first?.id, "demo-one")
+        XCTAssertEqual(crew.members.first?.handle, "memberone")
+        XCTAssertEqual(crew.members.first?.displayName, "Member One")
+        XCTAssertEqual(crew.members.first?.avatarUrl, "/api/avatars/memberone")
+        let crowd = try await api.followList("tester", direction: .followers)
+        XCTAssertTrue(crowd.members.isEmpty)
+        XCTAssertFalse(crowd.hasNext)
+        do {
+            _ = try await api.followList("private", direction: .followers)
+            XCTFail("Hidden list must not return members")
+        } catch let error as APIError { XCTAssertEqual(error.status, 404) }
+        do {
+            _ = try await api.followList("tester", direction: .followers, page: 1001)
+            XCTFail("Out of range page must be rejected")
+        } catch let error as APIError { XCTAssertEqual(error.status, 400) }
+    }
+}

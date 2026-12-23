@@ -32,6 +32,13 @@ struct Profile: Decodable {
 
 }
 struct ProfileResponse: Decodable { let profile: Profile; let posts: [Post] }
+enum FollowListDirection: String, CaseIterable, Identifiable, Sendable {
+    case following, followers
+    var id: String { rawValue }
+    var title: String { self == .following ? "Crew" : "Crowd" }
+    var emptyMessage: String { self == .following ? "No visible accounts followed yet." : "No visible followers yet." }
+}
+struct FollowListResponse: Decodable { let members: [Member]; let page: Int; let hasNext: Bool }
 struct Feed: Decodable { let posts: [Post] }
 struct Post: Decodable, Identifiable {
     let id, body: String
@@ -301,6 +308,15 @@ private final class NoRedirects: NSObject, URLSessionTaskDelegate, Sendable {
     func profile(_ handle: String, tab: String = "posts") async throws -> ProfileResponse {
         try validateHandle(handle)
         return try await read("/api/users/\(handle)", query: [.init(name: "tab", value: tab)])
+    }
+    func followList(_ handle: String, direction: FollowListDirection, page: Int = 1) async throws -> FollowListResponse {
+        try validateHandle(handle)
+        guard (1...1000).contains(page) else { throw APIError(status: 400, message: "Invalid list page.") }
+        let generation = sessionGeneration
+        let result: FollowListResponse = try await read("/api/users/\(handle)/\(direction.rawValue)", query: [.init(name: "page", value: String(page))])
+        guard generation == sessionGeneration else { throw CancellationError() }
+        guard result.page == page else { throw URLError(.cannotDecodeContentData) }
+        return result
     }
     func nativeGiphyConfig() async throws -> GiphyNativeConfig {
         let generation = sessionGeneration

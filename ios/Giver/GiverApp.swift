@@ -75,7 +75,17 @@ struct GiverRoot: View {
                         previewDismissed = true
                     }
                 } else {
+                    #if DEBUG
+                    if ProcessInfo.processInfo.arguments.contains("--giver-preview-crew") {
+                        NavigationStack { FollowListScreen(model: model, owner: member, direction: .following) }
+                    } else if ProcessInfo.processInfo.arguments.contains("--giver-preview-profile") {
+                        NavigationStack { ProfileScreen(model: model, member: member) }
+                    } else {
+                        GiverHome(model: model, member: member, startingDiscovery: discovery).id(member.id)
+                    }
+                    #else
                     GiverHome(model: model, member: member, startingDiscovery: discovery).id(member.id)
+                    #endif
                 }
             } else {
                 SignInScreen(model: model)
@@ -1850,8 +1860,17 @@ struct ProfileScreen: View {
                         if let province = profile.province { Text(province).font(.caption).foregroundStyle(GiverColors.muted) }
                         if let crew = profile.following, let crowd = profile.followers {
                             HStack(spacing: 12) {
-                                Text("\(crew) Crew").bold(); Text("\(crowd) Crowd").bold()
-                            }.font(.subheadline).foregroundStyle(GiverColors.muted)
+                                NavigationLink {
+                                    AnyView(FollowListScreen(model: model, owner: member, direction: .following))
+                                } label: {
+                                    Label("\(crew) Crew", systemImage: "chevron.right").labelStyle(.titleAndIcon).bold()
+                                }.accessibilityHint("Show people this member follows")
+                                NavigationLink {
+                                    AnyView(FollowListScreen(model: model, owner: member, direction: .followers))
+                                } label: {
+                                    Label("\(crowd) Crowd", systemImage: "chevron.right").labelStyle(.titleAndIcon).bold()
+                                }.accessibilityHint("Show people who follow this member")
+                            }.font(.subheadline).foregroundStyle(GiverColors.accent)
                         }
                         if model.member?.id != member.id {
                             HStack {
@@ -1899,6 +1918,88 @@ struct ProfileScreen: View {
             let response = try await model.api.profile(member.handle, tab: requested)
             guard !Task.isCancelled, requested == mode else { return }; data = response
         } catch { if !Task.isCancelled { data = nil; failed = true; model.present(error) } }
+    }
+}
+
+struct FollowListScreen: View {
+    @ObservedObject var model: AppModel
+    let owner: Member
+    @State var direction: FollowListDirection
+    @State private var page = 1
+    @State private var response: FollowListResponse?
+    @State private var unavailable = false
+    @State private var failed = false
+    @State private var requestID = UUID()
+
+    private var pageKey: String { direction.rawValue + ":" + String(page) }
+    var body: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 12) {
+                Text("@"+owner.handle).font(.headline).foregroundStyle(GiverColors.muted)
+                Picker("Crew and Crowd", selection: Binding(get: { direction }, set: { value in
+                    guard direction != value else { return }
+                    response = nil; unavailable = false; failed = false; direction = value; page = 1
+                })) {
+                    ForEach(FollowListDirection.allCases) { value in Text(value.title).tag(value) }
+                }.pickerStyle(.segmented)
+                Text(direction == .following ? "People this member follows." : "People who follow this member.").font(.subheadline).foregroundStyle(GiverColors.muted)
+                if unavailable {
+                    Label("This list is unavailable.", systemImage: "lock").foregroundStyle(GiverColors.muted)
+                } else if failed {
+                    Text("Couldn’t load this list.").foregroundStyle(GiverColors.muted)
+                    Button("Try again") { Task { await load() } }
+                } else if let response {
+                    if response.members.isEmpty {
+                        Text(page > 1 ? "No more people to show." : direction.emptyMessage).foregroundStyle(GiverColors.muted)
+                    }
+                    ForEach(response.members) { person in
+                        NavigationLink { AnyView(ProfileScreen(model: model, member: person)) } label: {
+                            HStack(spacing: 12) {
+                                MemberAvatar(api: model.api, name: person.displayName, path: person.avatarUrl, color: person.avatarColor, size: 44)
+                                VStack(alignment: .leading) {
+                                    Text(person.displayName).bold().foregroundStyle(.primary)
+                                    Text("@"+person.handle).font(.subheadline).foregroundStyle(GiverColors.muted)
+                                }
+                                Spacer()
+                                Image(systemName: "chevron.right").foregroundStyle(GiverColors.muted)
+                            }.padding(.vertical, 8).contentShape(Rectangle())
+                        }.buttonStyle(.plain)
+                        Divider()
+                    }
+                    if page > 1 || response.hasNext {
+                        HStack {
+                            Button("Previous") { self.response = nil; page -= 1 }.disabled(page <= 1)
+                            Spacer()
+                            Text("Page \(page)").foregroundStyle(GiverColors.muted)
+                            Spacer()
+                            Button("Next") { self.response = nil; page += 1 }.disabled(!response.hasNext || page >= 1000)
+                        }
+                    }
+                } else {
+                    ProgressView("Loading \(direction.title)…")
+                }
+            }.padding(16)
+        }.background(GiverColors.bg)
+            .navigationTitle(direction.title).navigationBarTitleDisplayMode(.inline)
+            .task(id: pageKey) { await load() }
+            .refreshable { await load() }
+    }
+    @MainActor private func load() async {
+        let id = UUID(); requestID = id
+        let requestedDirection = direction, requestedPage = page
+        response = nil; unavailable = false; failed = false
+        do {
+            let result = try await model.api.followList(owner.handle, direction: requestedDirection, page: requestedPage)
+            guard !Task.isCancelled, requestID == id, direction == requestedDirection, page == requestedPage else { return }
+            response = result
+        } catch {
+            guard !Task.isCancelled, requestID == id, direction == requestedDirection, page == requestedPage else { return }
+            if let apiError = error as? APIError {
+                if apiError.status == 401 { model.present(error) }
+                else if apiError.status == 404 || apiError.status == 403 { unavailable = true }
+                else { failed = true }
+            } else { failed = true }
+        }
     }
 }
 
@@ -1991,6 +2092,14 @@ final class GiverPreviewProtocol: URLProtocol, @unchecked Sendable {
             data = ["members":[["handle":"demo","displayName":"Demo Member","joinedAt":now,"postCount":3,"status":"active","self":true],["handle":"mayar","displayName":"Maya R.","joinedAt":now,"postCount":8,"status":"active","self":false]],"total":2,"page":1,"pageSize":20]
         case "/api/admin/moderator" where adminPreview && request.httpMethod == "GET":
             data = ["moderators":[["handle":"mayar","suspended":false]]]
+        case "/api/users/demo":
+            data = ["profile": ["displayName":"Demo Member","handle":"demo","bio":"A Canadian place to connect.","canView":true,"followers":1,"following":2], "posts":[]]
+        case "/api/users/demo/following", "/api/users/demo/followers":
+            data = ["members": url.path.hasSuffix("/following") ? [maya, marc] : [maya], "page":1, "hasNext":false]
+        case "/api/users/mayar":
+            data = ["profile": ["displayName":"Maya R.","handle":"mayar","bio":"","canView":true,"followers":1,"following":0], "posts":[first]]
+        case "/api/users/marcqc":
+            data = ["profile": ["displayName":"Marc T.","handle":"marcqc","bio":"","canView":true,"followers":1,"following":0], "posts":[second]]
         case "/api/feed": data = ["posts":[first,second]]
         case "/api/dm-unread": data = ["unreadConversations":2]
         case "/api/notifications":
