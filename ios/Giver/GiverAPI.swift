@@ -361,6 +361,19 @@ private final class NoRedirects: NSObject, URLSessionTaskDelegate, Sendable {
         try validateHandle(handle)
         return try await read("/api/users/\(handle)", query: [.init(name: "tab", value: tab)])
     }
+    // Revalidate profile authorization and avatar identity before enlarging.
+    func profilePhotoData(handle: String, expectedPath: String) async throws -> Data {
+        let generation = sessionGeneration
+        let current = try await profile(handle)
+        guard generation == sessionGeneration, !Task.isCancelled,
+              current.profile.canView, current.profile.avatarUrl == expectedPath,
+              expectedPath.hasPrefix("/api/avatars/") else {
+            throw APIError(status: 404, message: "Profile photo unavailable.")
+        }
+        let bytes = try await imageData(path: expectedPath)
+        guard generation == sessionGeneration, !Task.isCancelled else { throw CancellationError() }
+        return bytes
+    }
     func followList(_ handle: String, direction: FollowListDirection, page: Int = 1) async throws -> FollowListResponse {
         try validateHandle(handle)
         guard (1...1000).contains(page) else { throw APIError(status: 400, message: "Invalid list page.") }

@@ -537,25 +537,88 @@ struct MemberAvatar: View {
     let path: String?
     let color: String?
     let size: CGFloat
+    var enlargeProfile: String? = nil
+    @State private var enlarged = false
     @Environment(\.displayScale) private var displayScale
     @State private var photo: UIImage?
     private var background: Color {
         guard let color, let code = UInt32(color.trimmingCharacters(in: CharacterSet(charactersIn: "#")), radix: 16) else { return GiverColors.soft }
         return Color(red: Double((code >> 16) & 255) / 255, green: Double((code >> 8) & 255) / 255, blue: Double(code & 255) / 255)
     }
-    var body: some View {
+    private var thumbnail: some View {
         ZStack {
             Circle().fill(background)
             if let photo { Image(uiImage: photo).resizable().scaledToFill() }
             else { Text(String(name.prefix(1)).uppercased()).font(.headline).foregroundStyle(.white) }
         }.frame(width: size, height: size).clipShape(Circle())
-            .accessibilityHidden(true)
-            .task(id: path) {
-                photo = nil
-                guard let path, let data = try? await api.imageData(path: path), !Task.isCancelled,
-                      let decoded = await downsampleImage(data, maxPixels: max(1, Int(size * displayScale))),
-                      !Task.isCancelled else { return }
-                photo = decoded
+    }
+    var body: some View {
+        Group {
+            if let enlargeProfile, let path, photo != nil {
+                Button { enlarged = true } label: { thumbnail }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Enlarge \(name) profile picture")
+                    .fullScreenCover(isPresented: $enlarged) {
+                        ProfilePhotoViewer(api: api, name: name, handle: enlargeProfile, path: path,
+                                           close: { enlarged = false })
+                    }
+            } else {
+                thumbnail.accessibilityHidden(true)
+            }
+        }
+        .task(id: path) {
+            photo = nil
+            guard let path, let data = try? await api.imageData(path: path), !Task.isCancelled,
+                  let decoded = await downsampleImage(data, maxPixels: max(1, Int(size * displayScale))),
+                  !Task.isCancelled else { return }
+            photo = decoded
+        }
+    }
+}
+
+struct FullScreenPhoto: View {
+    let photo: UIImage?
+    let label: String
+    var failed = false
+    let close: () -> Void
+    var body: some View {
+        ZStack(alignment: .topTrailing) {
+            Color.black.ignoresSafeArea()
+            if let photo {
+                Image(uiImage: photo).resizable().scaledToFit()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .accessibilityLabel(label)
+            } else if failed {
+                Text("This photo couldn’t be loaded.").foregroundStyle(.white)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ProgressView("Loading photo…").tint(.white).foregroundStyle(.white)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+            Button(action: close) {
+                Image(systemName: "xmark.circle.fill").font(.largeTitle).foregroundStyle(.white)
+                    .frame(width: 44, height: 44).padding()
+            }.accessibilityLabel("Close photo")
+        }
+        .accessibilityAction(.escape) { close() }
+    }
+}
+
+struct ProfilePhotoViewer: View {
+    let api: GiverAPI
+    let name, handle, path: String
+    let close: () -> Void
+    @State private var photo: UIImage?
+    @State private var failed = false
+    var body: some View {
+        FullScreenPhoto(photo: photo, label: "\(name) profile picture", failed: failed, close: close)
+            .task {
+                do {
+                    let bytes = try await api.profilePhotoData(handle: handle, expectedPath: path)
+                    guard !Task.isCancelled, let decoded = await downsampleImage(bytes, maxPixels: 1024),
+                          !Task.isCancelled else { if !Task.isCancelled { failed = true }; return }
+                    photo = decoded
+                } catch { if !Task.isCancelled { failed = true } }
             }
     }
 }
@@ -579,12 +642,7 @@ struct PhotoAttachment: View {
                         }
                 }.buttonStyle(.plain).accessibilityLabel("Enlarge posted photo")
                 .fullScreenCover(isPresented: $enlarged) {
-                    ZStack(alignment: .topTrailing) {
-                        Color.black.ignoresSafeArea()
-                        Image(uiImage: photo).resizable().scaledToFit().frame(maxWidth: .infinity, maxHeight: .infinity)
-                        Button { enlarged = false } label: { Image(systemName: "xmark.circle.fill").font(.largeTitle).foregroundStyle(.white).padding() }
-                            .accessibilityLabel("Close photo")
-                    }
+                    FullScreenPhoto(photo: photo, label: "Post photo", close: { enlarged = false })
                 }
             } else if failed { Label("Photo unavailable", systemImage: "photo").font(.caption).foregroundStyle(GiverColors.muted) }
             else { ProgressView().frame(maxWidth: .infinity, minHeight: 90) }
@@ -2200,11 +2258,19 @@ struct ProfileScreen: View {
     var body: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 0) {
-                Rectangle().fill(GiverColors.soft).frame(height: 100)
-                    .overlay(alignment: .bottomLeading) {
-                        MemberAvatar(api: model.api, name: member.displayName, path: data?.profile.avatarUrl ?? member.avatarUrl, color: data?.profile.avatarColor ?? member.avatarColor, size: 72)
-                            .overlay(Circle().stroke(GiverColors.bg, lineWidth: 4)).offset(x: 16, y: 32)
+                ZStack(alignment: .bottomLeading) {
+                    VStack(spacing: 0) {
+                        Rectangle().fill(GiverColors.soft).frame(height: 100)
+                        Color.clear.frame(height: 36)
                     }
+                    MemberAvatar(api: model.api, name: member.displayName,
+                                 path: data == nil ? member.avatarUrl : data?.profile.avatarUrl,
+                                 color: data?.profile.avatarColor ?? member.avatarColor, size: 72,
+                                 enlargeProfile: data?.profile.canView == true ? member.handle : nil)
+                        .id(data?.profile.avatarUrl ?? (data == nil ? member.avatarUrl : nil))
+                        .overlay(Circle().stroke(GiverColors.bg, lineWidth: 4).allowsHitTesting(false))
+                        .padding(.leading, 16)
+                }
                 VStack(alignment: .leading, spacing: 8) {
                     HStack(spacing: 6) {
                         Text(member.displayName).font(.system(.title2, design: .serif).bold())
@@ -2262,7 +2328,7 @@ struct ProfileScreen: View {
                         if !profile.canView { Label("Posts are private", systemImage: "lock").foregroundStyle(GiverColors.muted) }
                     } else if failed { Button("Try again") { Task { await load() } } }
                     else { ProgressView("Loading profile…") }
-                }.padding(.horizontal, 16).padding(.top, 42).padding(.bottom, 16)
+                }.padding(.horizontal, 16).padding(.top, 6).padding(.bottom, 16)
                 if let data, data.profile.canView {
                     HStack {
                         ForEach(["posts", "replies", "media"], id: \.self) { value in
