@@ -2093,7 +2093,12 @@ final class GiverPreviewProtocol: URLProtocol, @unchecked Sendable {
         case "/api/admin/moderator" where adminPreview && request.httpMethod == "GET":
             data = ["moderators":[["handle":"mayar","suspended":false]]]
         case "/api/users/demo":
-            data = ["profile": ["displayName":"Demo Member","handle":"demo","bio":"A Canadian place to connect.","canView":true,"followers":1,"following":2], "posts":[]]
+            let ownPost: [String: Any] = [
+                "id":"00000000-0000-4000-8000-000000000004",
+                "body":"Hello from Ontario! Looking forward to finding new conversations around the Campfire.",
+                "author":owner,"likeCount":4,"replyCount":2,"viewCount":13,"boostCount":1,"createdAt":now,"province":"Ontario"
+            ]
+            data = ["profile": ["displayName":"Demo Member","handle":"demo","bio":"A Canadian place to connect.","canView":true,"followers":1,"following":2,"province":"Ontario"], "posts":[ownPost]]
         case "/api/users/demo/following", "/api/users/demo/followers":
             data = ["members": url.path.hasSuffix("/following") ? [maya, marc] : [maya], "page":1, "hasNext":false]
         case "/api/users/mayar":
