@@ -254,3 +254,141 @@ extension ContractTests {
         XCTAssertNil(missing.attribution)
     }
 }
+
+
+extension ContractTests {
+    func testWelcomeChoicesOnlySelectFeedAndSharedLocationFilter() {
+        XCTAssertEqual(WelcomeDiscoveryChoice.canadianCampfire.feedTab, .campfire)
+        XCTAssertTrue(WelcomeDiscoveryChoice.canadianCampfire.canadaOnly)
+        XCTAssertEqual(WelcomeDiscoveryChoice.anywhere.feedTab, .latest)
+        XCTAssertFalse(WelcomeDiscoveryChoice.anywhere.canadaOnly)
+    }
+    func testFeedbackDraftOnlyIncludesTypedTextAndOptionalVersion() {
+        let draft = GiverFeedbackDraft(category: .bug, details: "  Tap is slow.  ", appVersion: nil)
+        XCTAssertTrue(draft.isValid)
+        XCTAssertEqual(draft.body, "Tap is slow.")
+        XCTAssertEqual(draft.subject, "Giv’er iPhone feedback: Report a bug")
+        XCTAssertTrue(draft.copyText.hasPrefix("To: " + GiverFeedbackDraft.recipient))
+        let detailed = GiverFeedbackDraft(category: .idea, details: "Feature", appVersion: "0.1.0 (test)")
+        XCTAssertEqual(detailed.body, "Feature\n\nApp version: 0.1.0 (test)")
+        XCTAssertFalse(GiverFeedbackDraft(category: .other, details: " ", appVersion: nil).isValid)
+        XCTAssertFalse(GiverFeedbackDraft(category: .other, details: String(repeating: "x", count: 2001), appVersion: nil).isValid)
+    }
+    func testEmailRecoveryOnlyEncodesAddressAndAcceptsGenericResponse() throws {
+        let input = EmailRecoveryInput(email: "test@example.invalid")
+        let body = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(input)) as? [String: String])
+        XCTAssertEqual(body, ["email": "test@example.invalid"])
+        let result = try JSONDecoder().decode(EmailRecoveryResult.self, from: Data(#"{"ok":true,"message":"If an eligible account uses that address, a link will arrive shortly."}"#.utf8))
+        XCTAssertTrue(result.ok)
+        XCTAssertTrue(result.message.hasPrefix("If"))
+        XCTAssertFalse(try JSONDecoder().decode(EmailRecoveryAvailability.self, from: Data(#"{"available":false}"#.utf8)).available)
+    }
+}
+
+
+private final class EmailRecoveryContractProtocol: URLProtocol {
+    private static let lock = NSLock()
+    private static var requests: [(String, String, String?, Data?)] = []
+    static func reset() { lock.lock(); defer { lock.unlock() }; requests = [] }
+    static func captured() -> [(String, String, String?, Data?)] { lock.lock(); defer { lock.unlock() }; return requests }
+    override class func canInit(with request: URLRequest) -> Bool { request.url?.host == "recovery.example.invalid" }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        guard let url = request.url else { return }
+        var body = request.httpBody
+        if body == nil, let stream = request.httpBodyStream {
+            stream.open(); defer { stream.close() }
+            var bytes = [UInt8](repeating: 0, count: 1024)
+            var read = Data()
+            while stream.hasBytesAvailable {
+                let n = stream.read(&bytes, maxLength: bytes.count)
+                if n <= 0 { break }
+                read.append(contentsOf: bytes.prefix(n))
+            }
+            body = read
+        }
+        Self.lock.lock()
+        Self.requests.append((request.httpMethod ?? "", url.path, request.value(forHTTPHeaderField: "Origin"), body))
+        Self.lock.unlock()
+        let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!
+        let payload = request.httpMethod == "POST" ? #"{"ok":true,"message":"If an eligible account uses that address, a link will arrive shortly."}"# : #"{"available":true}"#
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data(payload.utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+    override func stopLoading() {}
+}
+
+extension ContractTests {
+    @MainActor func testEmailRecoveryEntryMakesOnlyExpectedAnonymousRequests() async throws {
+        EmailRecoveryContractProtocol.reset()
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [EmailRecoveryContractProtocol.self]
+        let api = GiverAPI(base: URL(string: "https://recovery.example.invalid")!, configuration: configuration)
+        let available = try await api.emailRecoveryAvailable()
+        XCTAssertTrue(available)
+        let notice = try await api.requestEmailReset(email: "  synthetic@example.invalid ")
+        XCTAssertEqual(notice, "If an eligible account uses that address, a link will arrive shortly.")
+        let requests = EmailRecoveryContractProtocol.captured()
+        XCTAssertEqual(requests.count, 2)
+        XCTAssertEqual(requests.map { $0.0 }, ["GET", "POST"])
+        XCTAssertEqual(requests.map { $0.1 }, ["/api/auth/forgot", "/api/auth/forgot"])
+        XCTAssertEqual(requests[1].2, "https://recovery.example.invalid")
+        let body = try XCTUnwrap(requests[1].3)
+        let payload = try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [String: String])
+        XCTAssertEqual(payload, ["email": "synthetic@example.invalid"])
+    }
+}
+
+
+private final class FollowListContractProtocol: URLProtocol {
+    override class func canInit(with request: URLRequest) -> Bool { request.url?.host == "follow-list.example.invalid" }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        guard let url = request.url else { return }
+        var status = 200
+        let payload: String
+        if request.httpMethod != "GET" || request.value(forHTTPHeaderField: "Accept") != "application/json" {
+            status = 400; payload = #"{"error":"Expected JSON GET"}"#
+        } else if url.path == "/api/users/tester/following" && url.query == "page=2" {
+            payload = ##"{"members":[{"id":"demo-one","handle":"memberone","displayName":"Member One","avatarColor":"#123456","avatarUrl":"/api/avatars/memberone"}],"page":2,"hasNext":true}"##
+        } else if url.path == "/api/users/tester/followers" && url.query == "page=1" {
+            payload = #"{"members":[],"page":1,"hasNext":false}"#
+        } else {
+            status = 404; payload = #"{"error":"List not found."}"#
+        }
+        let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: ["Content-Type":"application/json", "Cache-Control":"private, no-store"])!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data(payload.utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+    override func stopLoading() {}
+}
+
+extension ContractTests {
+    @MainActor func testNativeCrewAndCrowdJSONAndPrivateDenial() async throws {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [FollowListContractProtocol.self]
+        let api = GiverAPI(base: URL(string: "https://follow-list.example.invalid")!, configuration: configuration)
+        XCTAssertEqual(FollowListDirection.following.title, "Crew")
+        XCTAssertEqual(FollowListDirection.followers.title, "Crowd")
+        let crew = try await api.followList("tester", direction: .following, page: 2)
+        XCTAssertTrue(crew.hasNext)
+        XCTAssertEqual(crew.page, 2)
+        XCTAssertEqual(crew.members.first?.id, "demo-one")
+        XCTAssertEqual(crew.members.first?.handle, "memberone")
+        XCTAssertEqual(crew.members.first?.displayName, "Member One")
+        XCTAssertEqual(crew.members.first?.avatarUrl, "/api/avatars/memberone")
+        let crowd = try await api.followList("tester", direction: .followers)
+        XCTAssertTrue(crowd.members.isEmpty)
+        XCTAssertFalse(crowd.hasNext)
+        do {
+            _ = try await api.followList("private", direction: .followers)
+            XCTFail("Hidden list must not return members")
+        } catch let error as APIError { XCTAssertEqual(error.status, 404) }
+        do {
+            _ = try await api.followList("tester", direction: .followers, page: 1001)
+            XCTFail("Out of range page must be rejected")
+        } catch let error as APIError { XCTAssertEqual(error.status, 400) }
+    }
+}

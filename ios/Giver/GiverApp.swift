@@ -7,6 +7,7 @@ import UniformTypeIdentifiers
 import CoreTransferable
 
 @main struct GiverApp: App {
+    @UIApplicationDelegateAdaptor(GiverPushDelegate.self) private var pushDelegate
     var body: some Scene {
         WindowGroup { GiverRoot().tint(GiverColors.accent) }
     }
@@ -28,6 +29,7 @@ import CoreTransferable
     @Published var member: Member?
     @Published var starting = true
     @Published var notice: String?
+    @Published var welcomeNewMember = false
 
     func restore() async {
         defer { starting = false }
@@ -48,17 +50,51 @@ import CoreTransferable
 
 struct GiverRoot: View {
     @StateObject private var model = AppModel()
+    // A local onboarding flag, not a per-member or tracking identifier.
+    @AppStorage("giver-native-welcome-v1") private var welcomed = false
+    @State private var discovery: WelcomeDiscoveryChoice = .anywhere
+    @State private var previewDismissed = false
+    private var shouldWelcome: Bool {
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("--giver-preview") {
+            return ProcessInfo.processInfo.arguments.contains("--giver-preview-welcome") && !previewDismissed
+        }
+        #endif
+        return !welcomed || model.welcomeNewMember
+    }
     var body: some View {
         Group {
             if model.starting {
                 ProgressView("Connecting to Giv’er…")
             } else if let member = model.member {
-                GiverHome(model: model, member: member).id(member.id)
+                if shouldWelcome {
+                    WelcomeScreen { choice in
+                        discovery = choice
+                        welcomed = true
+                        model.welcomeNewMember = false
+                        previewDismissed = true
+                    }
+                } else {
+                    #if DEBUG
+                    if ProcessInfo.processInfo.arguments.contains("--giver-preview-crew") {
+                        NavigationStack { FollowListScreen(model: model, owner: member, direction: .following) }
+                    } else if ProcessInfo.processInfo.arguments.contains("--giver-preview-profile") {
+                        NavigationStack { ProfileScreen(model: model, member: member) }
+                    } else {
+                        GiverHome(model: model, member: member, startingDiscovery: discovery).id(member.id)
+                    }
+                    #else
+                    GiverHome(model: model, member: member, startingDiscovery: discovery).id(member.id)
+                    #endif
+                }
             } else {
                 SignInScreen(model: model)
             }
         }
         .task { await model.restore() }
+        .onChange(of: model.member?.id) { _, accountID in
+            if accountID == nil { discovery = .anywhere; model.welcomeNewMember = false }
+        }
         .alert("Giv’er", isPresented: Binding(
             get: { model.notice != nil },
             set: { if !$0 { model.notice = nil } }
@@ -71,6 +107,8 @@ struct SignInScreen: View {
     @State private var login = ""
     @State private var password = ""
     @State private var waiting = false
+    @State private var showRecovery = false
+    @State private var showFeedback = false
 
     var body: some View {
         NavigationStack {
@@ -97,16 +135,25 @@ struct SignInScreen: View {
                             } catch { model.present(error) }
                         }
                     }.disabled(waiting || login.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || password.isEmpty)
+                    Button("Forgot password?") { showRecovery = true }
                 }.disabled(waiting)
                 Section("New to Giv’er?") {
                     NavigationLink("Create an account") { SignUpScreen(model: model) }
-                    NavigationLink("Reset your password") { ResetPasswordScreen(model: model) }
                 }.disabled(waiting)
                 Section("Privacy & community") {
                     Link("Privacy & Safety Charter", destination: URL(string: "https://joingiver.ca/charter")!)
                     Link("Contact Giv’er support", destination: URL(string: "mailto:wreil76@gmail.com")!)
+                    Button("Send feedback or report an app bug") { showFeedback = true }
                 }
             }.navigationTitle("Giv’er")
+                .navigationDestination(isPresented: $showRecovery) { EmailRecoveryScreen(model: model) }
+                .navigationDestination(isPresented: $showFeedback) { FeedbackScreen() }
+                .task {
+                    #if DEBUG
+                    if ProcessInfo.processInfo.arguments.contains("--giver-preview-recovery") { showRecovery = true }
+                    if ProcessInfo.processInfo.arguments.contains("--giver-preview-feedback") { showFeedback = true }
+                    #endif
+                }
         }.preferredColorScheme(.dark)
     }
 }
@@ -127,12 +174,13 @@ struct SignUpScreen: View {
         Form {
             if let result {
                 Section("Save your recovery codes") {
-                    Text("Your account was created. Keep these one-time codes somewhere safe. They are the way to reset your password if you forget it. Do not share them.")
+                    Text("Your account was created. Keep these one-time codes somewhere safe. They let you reset your password even if you lose access to your email inbox. Do not share them.")
                     ForEach(result.recoveryCodes.indices, id: \.self) { index in
                         Text(result.recoveryCodes[index]).font(.system(.body, design: .monospaced)).textSelection(.enabled)
                     }
                     Toggle("I have saved my recovery codes", isOn: $savedCodes)
                     Button("Continue to Giv’er") {
+                        model.welcomeNewMember = true
                         model.member = result.user
                         self.result = nil
                     }.disabled(!savedCodes)
@@ -273,6 +321,16 @@ struct GiverHome: View {
     @State private var messages = 0
     @State private var profile = false
     @State private var signingOut = false
+    @ObservedObject private var push = NativePushCoordinator.shared
+    @State private var selectedFeed: FeedTab
+    @State private var selectedCanadaOnly: Bool
+
+    init(model: AppModel, member: Member, startingDiscovery: WelcomeDiscoveryChoice = .anywhere) {
+        self.model = model
+        self.member = member
+        _selectedFeed = State(initialValue: startingDiscovery.feedTab)
+        _selectedCanadaOnly = State(initialValue: startingDiscovery.canadaOnly)
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -292,7 +350,7 @@ struct GiverHome: View {
                     signingOut = true
                     Task {
                         defer { signingOut = false }
-                        do { try await model.api.signOut(); model.member = nil }
+                        do { NativePushCoordinator.shared.beginSignOut(member.id); try await model.api.signOut(); model.member = nil }
                         catch { model.present(error) }
                     }
                 } label: { GiverPill(title: "Sign out", selected: false) }.disabled(signingOut)
@@ -302,7 +360,7 @@ struct GiverHome: View {
             NavigationStack {
                 Group {
                     switch section {
-                    case .home: FeedScreen(model: model, member: member)
+                    case .home: FeedScreen(model: model, member: member, tab: $selectedFeed, canadaOnly: $selectedCanadaOnly)
                     case .search: SearchScreen(model: model, member: member)
                     case .messages: MessagesScreen(model: model, didRead: { Task { await refreshBadges() } })
                     case .alerts: AlertsScreen(model: model, member: member, didRead: { Task { await refreshBadges() } })
@@ -358,6 +416,18 @@ struct GiverHome: View {
                 ToolbarItem(placement: .cancellationAction) { Button("Done") { profile = false } }
             } }
         }
+        .task(id: phase) {
+            guard phase == .active else { return }
+            await push.refresh(api: model.api, memberId: member.id)
+        }
+        .onChange(of: push.destination, initial: true) { _, destination in
+            guard let destination else { return }
+            push.destination = nil
+            if destination == "dm" { section = .messages }
+            else if destination == "reply" { section = .alerts }
+            else if destination == "follower" { profile = true }
+        }
+        .onDisappear { push.detach(member.id) }
         .task(id: phase) {
             guard phase == .active else { return }
             // Give the visible screen's initial request the head start.
@@ -526,8 +596,8 @@ struct SelectedVideo: Transferable {
 struct FeedScreen: View {
     @ObservedObject var model: AppModel
     let member: Member
-    @State private var tab: FeedTab = .latest
-    @State private var canadaOnly = false
+    @Binding var tab: FeedTab
+    @Binding var canadaOnly: Bool
     @State private var posts: [Post] = []
     @State private var loading = true
     @State private var compose = false
@@ -1726,10 +1796,15 @@ struct AccountScreen: View {
                     waiting = true
                     Task {
                         defer { waiting = false }
-                        do { try await model.api.signOut(); model.member = nil }
+                        do { NativePushCoordinator.shared.beginSignOut(member.id); try await model.api.signOut(); model.member = nil }
                         catch { model.present(error) }
                     }
                 }.disabled(waiting)
+            }
+            Section("Push notifications") {
+                NavigationLink { PushSettingsScreen(model: model, member: member) } label: {
+                    Label("Notification preferences", systemImage: "bell.badge")
+                }
             }
             Section("Direct messages") {
                 Picker("Who can message you", selection: $dmPolicy) {
@@ -1751,6 +1826,7 @@ struct AccountScreen: View {
             Section("Privacy & community") {
                 Link("Privacy & Safety Charter", destination: URL(string: "https://joingiver.ca/charter")!)
                 Link("Contact Giv’er support", destination: URL(string: "mailto:wreil76@gmail.com")!)
+                NavigationLink("Send feedback or report an app bug") { FeedbackScreen() }
             }
             Section("Account data") {
                 Button("Delete account", role: .destructive) { showDelete = true }.disabled(waiting)
@@ -1784,8 +1860,17 @@ struct ProfileScreen: View {
                         if let province = profile.province { Text(province).font(.caption).foregroundStyle(GiverColors.muted) }
                         if let crew = profile.following, let crowd = profile.followers {
                             HStack(spacing: 12) {
-                                Text("\(crew) Crew").bold(); Text("\(crowd) Crowd").bold()
-                            }.font(.subheadline).foregroundStyle(GiverColors.muted)
+                                NavigationLink {
+                                    AnyView(FollowListScreen(model: model, owner: member, direction: .following))
+                                } label: {
+                                    Label("\(crew) Crew", systemImage: "chevron.right").labelStyle(.titleAndIcon).bold()
+                                }.accessibilityHint("Show people this member follows")
+                                NavigationLink {
+                                    AnyView(FollowListScreen(model: model, owner: member, direction: .followers))
+                                } label: {
+                                    Label("\(crowd) Crowd", systemImage: "chevron.right").labelStyle(.titleAndIcon).bold()
+                                }.accessibilityHint("Show people who follow this member")
+                            }.font(.subheadline).foregroundStyle(GiverColors.accent)
                         }
                         if model.member?.id != member.id {
                             HStack {
@@ -1836,6 +1921,88 @@ struct ProfileScreen: View {
     }
 }
 
+struct FollowListScreen: View {
+    @ObservedObject var model: AppModel
+    let owner: Member
+    @State var direction: FollowListDirection
+    @State private var page = 1
+    @State private var response: FollowListResponse?
+    @State private var unavailable = false
+    @State private var failed = false
+    @State private var requestID = UUID()
+
+    private var pageKey: String { direction.rawValue + ":" + String(page) }
+    var body: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 12) {
+                Text("@"+owner.handle).font(.headline).foregroundStyle(GiverColors.muted)
+                Picker("Crew and Crowd", selection: Binding(get: { direction }, set: { value in
+                    guard direction != value else { return }
+                    response = nil; unavailable = false; failed = false; direction = value; page = 1
+                })) {
+                    ForEach(FollowListDirection.allCases) { value in Text(value.title).tag(value) }
+                }.pickerStyle(.segmented)
+                Text(direction == .following ? "People this member follows." : "People who follow this member.").font(.subheadline).foregroundStyle(GiverColors.muted)
+                if unavailable {
+                    Label("This list is unavailable.", systemImage: "lock").foregroundStyle(GiverColors.muted)
+                } else if failed {
+                    Text("Couldn’t load this list.").foregroundStyle(GiverColors.muted)
+                    Button("Try again") { Task { await load() } }
+                } else if let response {
+                    if response.members.isEmpty {
+                        Text(page > 1 ? "No more people to show." : direction.emptyMessage).foregroundStyle(GiverColors.muted)
+                    }
+                    ForEach(response.members) { person in
+                        NavigationLink { AnyView(ProfileScreen(model: model, member: person)) } label: {
+                            HStack(spacing: 12) {
+                                MemberAvatar(api: model.api, name: person.displayName, path: person.avatarUrl, color: person.avatarColor, size: 44)
+                                VStack(alignment: .leading) {
+                                    Text(person.displayName).bold().foregroundStyle(.primary)
+                                    Text("@"+person.handle).font(.subheadline).foregroundStyle(GiverColors.muted)
+                                }
+                                Spacer()
+                                Image(systemName: "chevron.right").foregroundStyle(GiverColors.muted)
+                            }.padding(.vertical, 8).contentShape(Rectangle())
+                        }.buttonStyle(.plain)
+                        Divider()
+                    }
+                    if page > 1 || response.hasNext {
+                        HStack {
+                            Button("Previous") { self.response = nil; page -= 1 }.disabled(page <= 1)
+                            Spacer()
+                            Text("Page \(page)").foregroundStyle(GiverColors.muted)
+                            Spacer()
+                            Button("Next") { self.response = nil; page += 1 }.disabled(!response.hasNext || page >= 1000)
+                        }
+                    }
+                } else {
+                    ProgressView("Loading \(direction.title)…")
+                }
+            }.padding(16)
+        }.background(GiverColors.bg)
+            .navigationTitle(direction.title).navigationBarTitleDisplayMode(.inline)
+            .task(id: pageKey) { await load() }
+            .refreshable { await load() }
+    }
+    @MainActor private func load() async {
+        let id = UUID(); requestID = id
+        let requestedDirection = direction, requestedPage = page
+        response = nil; unavailable = false; failed = false
+        do {
+            let result = try await model.api.followList(owner.handle, direction: requestedDirection, page: requestedPage)
+            guard !Task.isCancelled, requestID == id, direction == requestedDirection, page == requestedPage else { return }
+            response = result
+        } catch {
+            guard !Task.isCancelled, requestID == id, direction == requestedDirection, page == requestedPage else { return }
+            if let apiError = error as? APIError {
+                if apiError.status == 401 { model.present(error) }
+                else if apiError.status == 404 || apiError.status == 403 { unavailable = true }
+                else { failed = true }
+            } else { failed = true }
+        }
+    }
+}
+
 struct DeleteAccountScreen: View {
     @ObservedObject var model: AppModel
     let member: Member
@@ -1859,6 +2026,7 @@ struct DeleteAccountScreen: View {
                         Task {
                             defer { waiting = false }
                             do {
+                                NativePushCoordinator.shared.beginSignOut(member.id)
                                 try await model.api.deleteAccount(confirmation: confirmation)
                                 dismiss()
                                 model.member = nil
@@ -1905,7 +2073,15 @@ final class GiverPreviewProtocol: URLProtocol, @unchecked Sendable {
         var status = 200
         let data: [String: Any]
         switch url.path {
-        case "/api/me": data = ["user":owner, "csrf":"fixture-only"]
+        case "/api/me":
+            let signedOut = ProcessInfo.processInfo.arguments.contains("--giver-preview-recovery") || ProcessInfo.processInfo.arguments.contains("--giver-preview-feedback")
+            data = ["user": signedOut ? NSNull() as Any : owner as Any, "csrf":"fixture-only"]
+        case "/api/push":
+            data = ["available": false, "environment": "sandbox", "preferences": ["dm": false, "reply": false, "follower": false]]
+        case "/api/auth/forgot":
+            data = request.httpMethod == "POST"
+                ? ["ok":true, "message":"If an eligible account uses that address and delivery succeeds, a reset link will arrive shortly."]
+                : ["available":true]
         case "/api/admin/overview" where adminPreview:
             let days = (0..<14).reversed().map { i -> [String:Any] in
                 let day = String(ISO8601DateFormatter().string(from: Date().addingTimeInterval(-86400 * Double(i))).prefix(10))
@@ -1916,6 +2092,14 @@ final class GiverPreviewProtocol: URLProtocol, @unchecked Sendable {
             data = ["members":[["handle":"demo","displayName":"Demo Member","joinedAt":now,"postCount":3,"status":"active","self":true],["handle":"mayar","displayName":"Maya R.","joinedAt":now,"postCount":8,"status":"active","self":false]],"total":2,"page":1,"pageSize":20]
         case "/api/admin/moderator" where adminPreview && request.httpMethod == "GET":
             data = ["moderators":[["handle":"mayar","suspended":false]]]
+        case "/api/users/demo":
+            data = ["profile": ["displayName":"Demo Member","handle":"demo","bio":"A Canadian place to connect.","canView":true,"followers":1,"following":2], "posts":[]]
+        case "/api/users/demo/following", "/api/users/demo/followers":
+            data = ["members": url.path.hasSuffix("/following") ? [maya, marc] : [maya], "page":1, "hasNext":false]
+        case "/api/users/mayar":
+            data = ["profile": ["displayName":"Maya R.","handle":"mayar","bio":"","canView":true,"followers":1,"following":0], "posts":[first]]
+        case "/api/users/marcqc":
+            data = ["profile": ["displayName":"Marc T.","handle":"marcqc","bio":"","canView":true,"followers":1,"following":0], "posts":[second]]
         case "/api/feed": data = ["posts":[first,second]]
         case "/api/dm-unread": data = ["unreadConversations":2]
         case "/api/notifications":

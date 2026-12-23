@@ -32,6 +32,13 @@ struct Profile: Decodable {
 
 }
 struct ProfileResponse: Decodable { let profile: Profile; let posts: [Post] }
+enum FollowListDirection: String, CaseIterable, Identifiable, Sendable {
+    case following, followers
+    var id: String { rawValue }
+    var title: String { self == .following ? "Crew" : "Crowd" }
+    var emptyMessage: String { self == .following ? "No visible accounts followed yet." : "No visible followers yet." }
+}
+struct FollowListResponse: Decodable { let members: [Member]; let page: Int; let hasNext: Bool }
 struct Feed: Decodable { let posts: [Post] }
 struct Post: Decodable, Identifiable {
     let id, body: String
@@ -71,6 +78,17 @@ struct AlertEntry: Decodable, Identifiable {
 }
 struct AlertInbox: Decodable { let items: [AlertEntry]; let through: String }
 struct AlertCount: Decodable { let unread: Int }
+struct PushPreferences: Codable, Equatable, Sendable {
+    var dm, reply, follower: Bool
+    static let off = PushPreferences(dm: false, reply: false, follower: false)
+    var enabled: Bool { dm || reply || follower }
+}
+struct PushStatus: Decodable, Sendable { let available: Bool; let environment: String?; let preferences: PushPreferences }
+struct PushRegistration: Encodable {
+    let memberId, environment: String
+    let token: String?
+    let dm, reply, follower: Bool
+}
 struct DMCount: Decodable { let unreadConversations: Int }
 struct DMEntry: Decodable, Identifiable {
     let handle, displayName, updatedAt: String
@@ -253,6 +271,18 @@ private final class NoRedirects: NSObject, URLSessionTaskDelegate, Sendable {
         csrf = nil
         return result
     }
+    func emailRecoveryAvailable() async throws -> Bool {
+        let state: EmailRecoveryAvailability = try await read("/api/auth/forgot")
+        return state.available
+    }
+    func requestEmailReset(email: String) async throws -> String {
+        let result: EmailRecoveryResult = try await write("/api/auth/forgot",
+            EmailRecoveryInput(email: email.trimmingCharacters(in: .whitespacesAndNewlines)), protected: false)
+        guard result.ok else { throw APIError(status: 400, message: "Could not request a reset link. Try again later.") }
+        // The backend intentionally does not confirm whether an account exists
+        // or whether its email was deliverable. Preserve its generic response.
+        return result.message
+    }
     func resetPassword(login: String, recoveryCode: String, password: String) async throws -> String {
         let result: RecoveryResult = try await write("/api/auth/reset", ResetPasswordInput(
             login: login, recoveryCode: recoveryCode, password: password
@@ -278,6 +308,15 @@ private final class NoRedirects: NSObject, URLSessionTaskDelegate, Sendable {
     func profile(_ handle: String, tab: String = "posts") async throws -> ProfileResponse {
         try validateHandle(handle)
         return try await read("/api/users/\(handle)", query: [.init(name: "tab", value: tab)])
+    }
+    func followList(_ handle: String, direction: FollowListDirection, page: Int = 1) async throws -> FollowListResponse {
+        try validateHandle(handle)
+        guard (1...1000).contains(page) else { throw APIError(status: 400, message: "Invalid list page.") }
+        let generation = sessionGeneration
+        let result: FollowListResponse = try await read("/api/users/\(handle)/\(direction.rawValue)", query: [.init(name: "page", value: String(page))])
+        guard generation == sessionGeneration else { throw CancellationError() }
+        guard result.page == page else { throw URLError(.cannotDecodeContentData) }
+        return result
     }
     func nativeGiphyConfig() async throws -> GiphyNativeConfig {
         let generation = sessionGeneration
@@ -364,6 +403,11 @@ private final class NoRedirects: NSObject, URLSessionTaskDelegate, Sendable {
     func saved() async throws -> [Post] {
         let result: Feed = try await read("/api/bookmarks")
         return result.posts
+    }
+    func pushStatus() async throws -> PushStatus { try await read("/api/push") }
+    func setPushPreferences(_ preferences: PushPreferences, memberId: String, token: String?, environment: String) async throws {
+        let _: Reply = try await write("/api/push", PushRegistration(memberId: memberId, environment: environment, token: token,
+            dm: preferences.dm, reply: preferences.reply, follower: preferences.follower))
     }
     func alerts() async throws -> AlertInbox { try await read("/api/notifications") }
     func alertCount() async throws -> Int {
