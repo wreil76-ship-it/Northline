@@ -78,6 +78,35 @@ final class YouTubeLinkTests: XCTestCase {
         XCTAssertFalse(YouTubeVideo.safeExternalHTTPS(URL(string:"http://youtube.com/watch?v=\(id)")!))
         XCTAssertFalse(YouTubeVideo.safeExternalHTTPS(URL(string:"https://name:secret@youtube.com/watch?v=\(id)")!))
     }
+    func testAutoplayUsesOfficialMuteBeforePlayAndPrivateWrapper() throws {
+        let video = try XCTUnwrap(YouTubeVideo(id: id))
+        XCTAssertNil(video.autoplayHTML(bundleID: nil))
+        XCTAssertNil(video.autoplayHTML(bundleID: "com.other.app"))
+        let html = try XCTUnwrap(video.autoplayHTML(bundleID: YouTubeVideo.appID))
+        XCTAssertTrue(html.contains("https://www.youtube-nocookie.com/embed/" + id))
+        XCTAssertTrue(html.contains("enablejsapi=1"))
+        XCTAssertTrue(html.contains("autoplay=0"))
+        XCTAssertTrue(html.contains("event.target.mute(); event.target.playVideo();"))
+        XCTAssertTrue(html.contains("https://www.youtube.com/iframe_api"))
+        XCTAssertFalse(html.contains("autoplay=1"))
+        XCTAssertFalse(html.contains("si=tracking"))
+        XCTAssertTrue(YouTubeVideo.allowsAutoplayWrapperDocument(URL(string: "https://ca.joingiver.app/")!))
+        XCTAssertFalse(YouTubeVideo.allowsAutoplayWrapperDocument(video.embedURL))
+        XCTAssertFalse(YouTubeVideo.allowsAutoplayWrapperDocument(URL(string: "https://ca.joingiver.app.evil.example/")!))
+    }
+    func testAutoplayRequiresConsentVisibilityActiveHomeAndExclusiveSlot() {
+        func decision(_ bits: [Bool]) -> Bool {
+            YouTubeAutoplayPolicy.canStart(consented: bits[0], permitted: bits[1], onHome: bits[2],
+                visible: bits[3], active: bits[4], slotFree: bits[5], attempted: bits[6], reduceMotion: bits[7])
+        }
+        let allowed = [true,true,true,true,true,true,false,false]
+        XCTAssertTrue(decision(allowed))
+        for i in allowed.indices {
+            var variant = allowed; variant[i].toggle()
+            XCTAssertFalse(decision(variant), "gate \(i)")
+        }
+    }
+
     func testMissingKidStatusUnknownAgeOrNonEmbeddableFailsClosed() throws {
         let video=YouTubeVideo(id:id)!
         for (body,expected) in [

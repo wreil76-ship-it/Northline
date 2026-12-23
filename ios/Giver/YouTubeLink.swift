@@ -74,6 +74,41 @@ struct YouTubeVideo: Equatable, Hashable, Sendable {
         return c.url!
     }
 
+    /// A separate, fixed-origin wrapper uses the documented IFrame API's
+    /// mute() then playVideo(). Never use an undocumented URL mute parameter.
+    /// The caller must first verify eligibility and one-time autoplay consent.
+    func autoplayHTML(bundleID: String?) -> String? {
+        guard bundleID?.lowercased() == Self.appID else { return nil }
+        var c = URLComponents(url: embedURL, resolvingAgainstBaseURL: false)!
+        c.queryItems = (c.queryItems ?? []) + [
+            .init(name: "enablejsapi", value: "1"),
+            .init(name: "origin", value: "https://" + Self.appID)
+        ]
+        let src = c.url!.absoluteString.replacingOccurrences(of: "&", with: "&amp;")
+        return """
+        <!doctype html><html><head>
+        <meta name="viewport" content="width=device-width,initial-scale=1">
+        <meta name="referrer" content="strict-origin-when-cross-origin">
+        <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'nonce-giver-player' https://www.youtube.com https://s.ytimg.com https://www.youtube-nocookie.com; style-src 'unsafe-inline'; frame-src https://www.youtube-nocookie.com https://www.youtube.com; connect-src https://www.youtube.com https://www.youtube-nocookie.com">
+        <style>html,body,#player{width:100%;height:100%;margin:0;border:0;background:#000}body{overflow:hidden}</style>
+        </head><body>
+        <iframe id="player" title="YouTube video player" src="\(src)" allow="autoplay; encrypted-media; fullscreen" allowfullscreen referrerpolicy="strict-origin-when-cross-origin"></iframe>
+        <script nonce="giver-player">
+        function onYouTubeIframeAPIReady() {
+          new YT.Player('player', {events: {
+            onReady: function(event) {event.target.mute(); event.target.playVideo();}
+          }});
+        }
+        </script><script src="https://www.youtube.com/iframe_api"></script>
+        </body></html>
+        """
+    }
+
+    static func allowsAutoplayWrapperDocument(_ url: URL) -> Bool {
+        url.absoluteString == "about:blank" || url.absoluteString == "https://" + appID + "/"
+            || url.absoluteString == "https://" + appID
+    }
+
     /// YouTube's official mobile client identity mandate uses the exact
     /// registered reverse-DNS app identifier as the HTTPS Referer. No member ID.
     func playerRequest(bundleID: String?) -> URLRequest? {
@@ -118,5 +153,13 @@ struct YouTubeEmbedEligibility: Decodable, Sendable {
     func permits(_ video: YouTubeVideo) -> Bool {
         id == video.id && permitted && madeForKids == false &&
         embeddable == true && ageRestricted == false
+    }
+}
+
+
+enum YouTubeAutoplayPolicy {
+    static func canStart(consented: Bool, permitted: Bool, onHome: Bool, visible: Bool,
+                         active: Bool, slotFree: Bool, attempted: Bool, reduceMotion: Bool) -> Bool {
+        consented && permitted && onHome && visible && active && slotFree && !attempted && !reduceMotion
     }
 }

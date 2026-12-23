@@ -26,4 +26,18 @@ final class FollowerAlertContractTests: XCTestCase {
         XCTAssertEqual(old.conversationID, "00000000-0000-4000-8000-000000000007")
         XCTAssertNil(old.followerDestination)
     }
+
+    func testReactionAlertExposesSeparateAuthorizedProfileAndPostDestinations() throws {
+        let raw = #"{"id":"reaction:opaque","kind":"reaction","reaction":"like","postId":"00000000-0000-4000-8000-000000000007","handle":"visibleactor","displayName":"Actor","createdAt":"now","unread":true,"actorProfile":{"id":"00000000-0000-4000-8000-000000000005","handle":"visibleactor","displayName":"Actor"}}"#
+        let decoder = JSONDecoder()
+        let alert = try decoder.decode(AlertEntry.self, from: Data(raw.utf8))
+        XCTAssertEqual(alert.authorizedActor?.handle, "visibleactor")
+        XCTAssertEqual(alert.conversationID, "00000000-0000-4000-8000-000000000007")
+        XCTAssertNil(alert.followerDestination)
+        XCTAssertEqual(alert.action, "liked your post")
+        let unavailable = raw.replacingOccurrences(of: #""actorProfile":{"id":"00000000-0000-4000-8000-000000000005","handle":"visibleactor","displayName":"Actor"}"#, with: #""actorProfile":null"#)
+        let hidden = try decoder.decode(AlertEntry.self, from: Data(unavailable.utf8))
+        XCTAssertNil(hidden.authorizedActor)
+        XCTAssertEqual(hidden.conversationID, alert.conversationID)
+    }
 }
