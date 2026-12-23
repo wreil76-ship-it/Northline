@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { FounderBadge } from "@/components/FounderBadge";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useState } from "react";
 import { PostCard, updatePostList, type Post } from "@/components/PostCard";
@@ -9,7 +10,7 @@ import { CanadianDiscovery } from "@/components/CanadianDiscovery";
 import { useMe } from "@/components/AppFrame";
 import { api } from "@/lib/client";
 
-type Person = { handle: string; displayName: string; bio: string; avatarColor: string; avatarUrl: string | null };
+type Person = { handle: string; displayName: string; founderBadge?: boolean; bio: string; avatarColor: string; avatarUrl: string | null };
 
 function SearchInner() {
   const { me } = useMe();
@@ -63,7 +64,7 @@ function SearchInner() {
         <Link key={person.handle} href={`/u/${person.handle}`} className="panel row">
           <Avatar name={person.displayName} color={person.avatarColor} src={person.avatarUrl} />
           <div>
-            <b>{person.displayName}</b>
+            <b>{person.displayName}</b> <FounderBadge earned={person.founderBadge} />
             <div className="small muted">@{person.handle}</div>
             <div className="small">{person.bio}</div>
           </div>

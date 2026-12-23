@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { FounderBadge } from "@/components/FounderBadge";
 import { useRef, useState, type ReactNode } from "react";
 import { api } from "@/lib/client";
 import { REPORT_CATEGORIES } from "@/lib/report-categories";
@@ -35,6 +36,7 @@ export type Post = {
     id: string;
     handle: string;
     displayName: string;
+    founderBadge?: boolean;
     followStatus?: "accepted" | "pending" | null;
     avatarColor: string;
     avatarUrl?: string | null;
@@ -55,6 +57,7 @@ export type Post = {
     body: string;
     authorHandle: string;
     authorName: string;
+    authorFounderBadge?: boolean;
     authorAvatarColor?: string;
     authorAvatarUrl?: string | null;
     removed: boolean;
@@ -69,7 +72,7 @@ export type Post = {
 export function applyPostUpdate(post: Post, next: Post): Post {
   if (post.id === next.id) return { ...next, boostedBy: post.boostedBy };
   if (next.removed && post.quote?.id === next.id) {
-    return { ...post, quote: { ...post.quote, body: "", removed: true, unavailable: true,
+    return { ...post, quote: { ...post.quote, body: "", removed: true, unavailable: true, authorFounderBadge: false,
       mediaId: null, mediaKind: null, giphyId: null } };
   }
   return post;
@@ -154,7 +157,7 @@ export function PostCard({
           <div data-campfire-post={trackCampfire ? post.id : undefined}>
             <div className="post-author-line">
               <Link href={`/u/${post.author.handle}`}>
-                <h2>{post.author.displayName}</h2>
+                <h2>{post.author.displayName} <FounderBadge earned={post.author.founderBadge} /></h2>
               </Link>
               {authorAction}
             </div>
@@ -192,7 +195,7 @@ export function PostCard({
                   size={28}
                 />
                 <div className="small muted">
-                  {post.quote.authorName} @{post.quote.authorHandle}
+                  {post.quote.authorName} <FounderBadge earned={post.quote.authorFounderBadge} /> @{post.quote.authorHandle}
                 </div>
               </Link>
               <div className="quote-body">{post.quote.removed ? "Quoted post removed" : <RichText text={post.quote.body} />}</div>

@@ -778,3 +778,11 @@ html:has(.post-photo-viewer[open]) { overflow: hidden; }
 @media (max-width: 480px) {
   .mobile-nav .dm-badge { display: table; margin: 2px auto 0; }
 }
+
+/* A server-issued founding member marker, distinct from editable name text. */
+.founder-badge {
+  display: inline-block; vertical-align: .08em; white-space: nowrap;
+  font-family: "IBM Plex Sans", system-ui, sans-serif; font-size: .70rem; line-height: 1.35;
+  font-weight: 700; letter-spacing: .015em; padding: .10em .42em;
+  color: #392500; background: #f5d588; border: 1px solid #aa781f; border-radius: 5px;
+}

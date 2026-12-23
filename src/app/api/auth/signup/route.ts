@@ -1,6 +1,7 @@
 import { createPasswordSession, publicUser, sessionResponse, type SessionUser } from "@/lib/auth";
 import { hashPassword, newToken } from "@/lib/crypto";
 import { withTransaction } from "@/lib/db";
+import { lockFounderState, claimFounderSlot } from "@/lib/founder-badges";
 import { error, readJson } from "@/lib/http";
 import { clientIp, hitRateLimit } from "@/lib/rate-limit";
 import { generateRecoveryCodes, hashRecoveryCodes, insertRecoveryCodes } from "@/lib/recovery";
@@ -44,15 +45,17 @@ export async function POST(request: Request) {
       const taken = await query("select 1 from users where handle = $1 or email = $2", [handle, email]);
       if (taken.length > 0) return "taken" as const;
       if (await browserLinkedToSuspension(query, existingBrowserToken)) return "restricted" as const;
+      const founderState = await lockFounderState(query);
+      const founderBadge = await claimFounderSlot(query, founderState);
       const rows = await query<SessionUser>(
-        `insert into users (handle, display_name, email, password_hash, province, avatar_color)
-         values ($1, $2, $3, $4, $5, $6)
+        `insert into users (handle, display_name, email, password_hash, province, avatar_color, founder_badge, created_at)
+         values ($1, $2, $3, $4, $5, $6, $7, clock_timestamp())
          returning id, handle, display_name, email, bio, province, role, avatar_color, avatar_id, visibility,
-           hide_follow_lists, search_indexable, mention_policy, reply_policy, suspended, warning_note, created_at`,
-        [handle, displayName, email, passwordHash, province || null, COLORS[Math.floor(Math.random() * COLORS.length)]],
+           hide_follow_lists, search_indexable, mention_policy, reply_policy, dm_policy, suspended, warning_note, created_at, founder_badge`,
+        [handle, displayName, email, passwordHash, province || null, COLORS[Math.floor(Math.random() * COLORS.length)], founderBadge],
       );
       const created = rows[0];
-      if (!created) return null;
+      if (!created) throw new Error("Account insert did not return a member.");
       await insertRecoveryCodes(created.id, recoveryHashes, query);
       await linkSignupBrowser(query, created.id, browserToken);
       return created;

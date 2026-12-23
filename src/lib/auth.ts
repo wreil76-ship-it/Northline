@@ -25,6 +25,7 @@ export type SessionUser = {
   suspended: boolean;
   warning_note: string | null;
   created_at: string;
+  founder_badge?: boolean;
 };
 
 export type SessionRecord = {
@@ -35,7 +36,7 @@ export type SessionRecord = {
 const USER_COLUMNS = `
   u.id, u.handle, u.display_name, u.email, u.bio, u.province, u.role, u.avatar_color, u.avatar_id,
   u.visibility, u.hide_follow_lists, u.search_indexable, u.mention_policy, u.reply_policy,
-  u.dm_policy, u.suspended, u.warning_note, u.created_at
+  u.dm_policy, u.suspended, u.warning_note, u.created_at, u.founder_badge
 `;
 
 export async function pruneExpiredSessions(): Promise<void> {
@@ -106,6 +107,7 @@ export function publicUser(user: SessionUser) {
     id: user.id,
     handle: user.handle,
     displayName: user.display_name,
+    founderBadge: Boolean(user.founder_badge),
     email: user.email,
     bio: user.bio,
     province: user.province,
