@@ -43,7 +43,13 @@ jobs:
           sdk="$(find "$ANDROID_HOME/cmdline-tools" -type f -path "*/bin/sdkmanager" | sort -V | tail -n 1)"
           test -x "$sdk"
           "$sdk" "emulator" "platform-tools" "system-images;android-36;google_apis;x86_64"
-          echo no | "$(dirname "$sdk")/avdmanager" create avd --force -n giver_ci -k "system-images;android-36;google_apis;x86_64"
+          export ANDROID_USER_HOME="$RUNNER_TEMP/giver-android-user"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          printf 'no\n' | "$(dirname "$sdk")/avdmanager" create avd --force -n giver_ci -d pixel_6 -k "system-images;android-36;google_apis;x86_64" -p "$ANDROID_AVD_HOME/giver_ci.avd"
+          "$(dirname "$sdk")/avdmanager" list avd
+          "$ANDROID_HOME/emulator/emulator" -list-avds | grep -Fx giver_ci
+          test -s "$ANDROID_AVD_HOME/giver_ci.avd/config.ini"
           "$ANDROID_HOME/emulator/emulator" -avd giver_ci -no-window -noaudio -no-boot-anim -gpu swiftshader_indirect -no-snapshot -wipe-data > "$RUNNER_TEMP/giver-emulator.log" 2>&1 &
           export PATH="$ANDROID_HOME/platform-tools:$PATH"
           timeout 240 adb wait-for-device
