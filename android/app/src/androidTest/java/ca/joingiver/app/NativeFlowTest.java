@@ -19,7 +19,7 @@ public class NativeFlowTest {
     private static final String VIEWER="00000000-0000-4000-8000-000000000001", ACTOR="00000000-0000-4000-8000-000000000005", POST="00000000-0000-4000-8000-000000000007", ORIGINAL="00000000-0000-4000-8000-000000000008";
     private static final class Fixture implements GiverApi.Transport {
         volatile JSONObject submitted;
-        volatile boolean profileOpened;
+        volatile boolean profileOpened, radar;
         JSONObject viewer() throws Exception {return GiverApi.json("id",VIEWER,"handle","testviewer","displayName","Test viewer","agePolicy",GiverApi.json("access","normal"));}
         JSONObject actor() throws Exception {return GiverApi.json("id",ACTOR,"handle","testactor","displayName","Test actor");}
         JSONObject post() throws Exception {return GiverApi.json("id",POST,"body","Synthetic Canadian post","hidden",false,"removed",false,"author",actor(),"reaction",JSONObject.NULL,"likeCount",2,"replyCount",0,"quote",GiverApi.json("id",ORIGINAL,"body","Synthetic original","authorName","Test actor","unavailable",false,"removed",false,"hidden",false));}
@@ -30,8 +30,11 @@ public class NativeFlowTest {
             if(path.equals("/api/posts")&&method.equals("POST")){
                 assertEquals("fixture-token",token);submitted=payload;return GiverApi.json("ok",true);
             }
-            if(path.equals("/api/notifications?followers=1"))return GiverApi.json("items",new JSONArray().put(GiverApi.json("kind","reaction","handle","testactor","actorProfile",actor(),"postId",POST,"unread",true)));
-            if(path.equals("/api/users/testactor?tab=posts")){profileOpened=true;return GiverApi.json("profile",GiverApi.json("id",ACTOR,"handle","testactor","displayName","Test actor","canView",true),"posts",new JSONArray());}
+            if(path.equals("/api/notifications?followers=1&radar=1"))return GiverApi.json("items",new JSONArray().put(GiverApi.json("kind",radar?"radar":"reaction","handle","testactor","actorProfile",actor(),"postId",POST,"unread",true)));
+            if(path.equals("/api/users/testactor/relate")&&method.equals("POST")){
+                assertEquals("fixture-token",token);String action=payload.getString("action");assertTrue(action.equals("radar-on")||action.equals("radar-off"));radar=action.equals("radar-on");return GiverApi.json("radar",radar);
+            }
+            if(path.equals("/api/users/testactor?tab=posts")){profileOpened=true;return GiverApi.json("profile",GiverApi.json("id",ACTOR,"handle","testactor","displayName","Test actor","canView",true,"followStatus","accepted","radar",radar),"posts",new JSONArray());}
             if(path.equals("/api/posts/"+ORIGINAL))return GiverApi.json("post",GiverApi.json("id",ORIGINAL,"body","Original opened","hidden",false,"removed",false,"author",actor()),"replies",new JSONArray());
             throw new AssertionError("Unexpected synthetic API route: "+path);
         }
@@ -68,6 +71,8 @@ public class NativeFlowTest {
             awaitText(scenario,"Synthetic Canadian post");click(scenario,"Open original");awaitText(scenario,"Original opened");
             click(scenario,"Alerts");awaitText(scenario,"Test actor @testactor • View profile");
             click(scenario,"Test actor @testactor • View profile");awaitText(scenario,"@testactor");assertTrue(fixture.profileOpened);
+            awaitText(scenario,"◎ Radar");click(scenario,"◎ Radar");awaitText(scenario,"◎ On my radar");assertTrue(fixture.radar);
+            click(scenario,"Alerts");awaitText(scenario,"● posted · On my radar");click(scenario,"Test actor @testactor • View profile");awaitText(scenario,"◎ On my radar");click(scenario,"◎ On my radar");awaitText(scenario,"◎ Radar");assertFalse(fixture.radar);
         }
     }
 }
