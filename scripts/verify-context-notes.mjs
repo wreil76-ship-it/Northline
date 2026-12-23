@@ -30,7 +30,8 @@ async function signup(handle) {
   status(res, 200, "signup");
   return { jar, handle };
 }
-const owner = await signup(ownerHandle);
+const owner = {jar:new Map(),handle:ownerHandle};
+status(await request(owner.jar,"/api/auth/login","POST",{login:ownerHandle,password:"Local-isolated-owner-1A!"}),200,"seeded owner login");
 const author = await signup("author" + stamp);
 const writer = await signup("writer" + stamp);
 const outsider = await signup("outsider" + stamp);

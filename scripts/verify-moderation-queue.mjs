@@ -29,7 +29,8 @@ async function signup(handle) {
   return {jar,handle};
 }
 
-const owner = await signup("queueowner");
+const owner = {jar:new Map(),handle:"queueowner"};
+assert.equal((await request(owner.jar,"/api/auth/login","POST",{login:owner.handle,password:"Local-isolated-owner-1A!"})).status,200);
 const target = await signup("queuetarget");
 const members = [];
 for(let i=0; i<5; i++) members.push(await signup("queuemember"+i));
