@@ -33,6 +33,7 @@ struct YouthFeedResponse: Decodable, Sendable { let posts: [YouthSafePost] }
 struct YouthSafetyReport: Decodable, Identifiable, Sendable { let id, category, status: String; let outcome: String? }
 struct YouthReportsResponse: Decodable, Sendable { let reports: [YouthSafetyReport] }
 struct YouthActionInput: Encodable { let id, action: String; let category: String? }
+struct NewRecoveryCodes: Decodable, Sendable { let recoveryCodes: [String] }
 struct ResetPasswordInput: Encodable {
     let login, recoveryCode, password: String
 }
@@ -353,6 +354,10 @@ private final class NoRedirects: NSObject, URLSessionTaskDelegate, Sendable {
         guard action == "report" || action == "hide" else { throw APIError(status: 400, message: "Choose an action.") }
         let result: Reply = try await write("/api/youth/report", YouthActionInput(id: id, action: action, category: category))
         guard result.ok == true else { throw APIError(status: 400, message: "Could not save action.") }
+    }
+    func regenerateOwnRecoveryCodes(password: String) async throws -> [String] {
+        let result: NewRecoveryCodes = try await write("/api/recovery-codes", ["password": password])
+        return result.recoveryCodes
     }
     func emailRecoveryAvailable() async throws -> Bool {
         let state: EmailRecoveryAvailability = try await read("/api/auth/forgot")

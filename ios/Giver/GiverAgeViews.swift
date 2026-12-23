@@ -4,6 +4,8 @@ struct GiverAgeScreen: View {
     let member: Member
     let policy: AgePolicyState
     @State private var birthDate = ""
+    @State private var recoveryPassword = ""
+    @State private var recoveryCodes: [String] = []
     @State private var busy = false
     @State private var errorText: String?
     @State private var notice: String?
@@ -65,6 +67,17 @@ struct GiverAgeScreen: View {
             }
             Section("Account controls") {
                 Button("Account recovery") { showRecovery = true }
+                Text("Regenerate your recovery codes if you reset your password or lost the old ones. This invalidates the previous set.")
+                    .font(.caption).foregroundStyle(.secondary)
+                if !recoveryCodes.isEmpty {
+                    ForEach(recoveryCodes.indices, id: \.self) { index in
+                        Text(recoveryCodes[index]).font(.system(.body, design: .monospaced)).textSelection(.enabled)
+                    }
+                    Button("I saved my new recovery codes") { recoveryCodes = [] }
+                } else {
+                    SecureField("Current password", text: $recoveryPassword).textContentType(.password)
+                    Button("Regenerate recovery codes") { Task { await regenerateCodes() } }.disabled(busy || recoveryPassword.isEmpty)
+                }
                 Link("Download your data on the website", destination: URL(string:"https://joingiver.ca")!)
                 Link("Contact Giv’er Support", destination: URL(string:"https://joingiver.ca/support")!)
                 Link("Privacy & Safety Charter", destination: URL(string:"https://joingiver.ca/charter")!)
@@ -100,6 +113,12 @@ struct GiverAgeScreen: View {
             posts = []; reports = []
             if !Task.isCancelled { errorText = "Could not load the reviewed feed. Try again later." }
         }
+    }
+    @MainActor private func regenerateCodes() async {
+        busy = true; errorText = nil
+        defer { recoveryPassword = ""; busy = false }
+        do { recoveryCodes = try await model.api.regenerateOwnRecoveryCodes(password:recoveryPassword) }
+        catch { errorText = error.localizedDescription }
     }
     @MainActor private func declare() async {
         busy = true; errorText = nil
