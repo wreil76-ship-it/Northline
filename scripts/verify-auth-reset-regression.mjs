@@ -44,11 +44,12 @@ next.stderr.on("data", (chunk) => { logs += chunk; });
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 function jar() { return new Map(); }
 async function request(path, { body, method = body ? "POST" : "GET", cookies = jar(), origin = base, native = false } = {}) {
-  const headers = new Headers({ origin });
+  const headers = new Headers();
+  if (!native || method !== "GET") headers.set("origin", origin);
   if (!native) headers.set("sec-fetch-site", origin === base ? "same-origin" : "cross-site");
   if (cookies.size) headers.set("cookie", [...cookies].map(([k, v]) => `${k}=${v}`).join("; "));
   if (body) headers.set("content-type", "application/json");
-  if (method !== "GET") headers.set("x-csrf-token", decodeURIComponent(cookies.get("nl_csrf") ?? ""));
+  if (method !== "GET" && !native) headers.set("x-csrf-token", decodeURIComponent(cookies.get("nl_csrf") ?? ""));
   const response = await fetch(base + path, { headers, method, body: body && JSON.stringify(body) });
   for (const line of response.headers.getSetCookie()) {
     const [pair] = line.split(";");
@@ -187,18 +188,28 @@ try {
   assert.equal(prefixedRecovery.status,historical?401:200);
   if(historical)assert.equal((await request("/api/auth/reset",{body:{login:"recoverysecond",recoveryCode:secondCodes[0],password:"CodeReplacement789"}})).status,200);
   assert.equal((await login("second@giver.test","CodeReplacement789",jar(),true)).status,200);
-  assert.equal((await allNativeLogin()).status,200);
-  async function allNativeLogin(){
-    return login("resetowner",expectedPassword,jar(),true);
-  }
-  console.log("API code recovery verified; starting native probe");
+  // Released Beta6 sends the same JSON POST with Origin and no CSRF or
+  // browser Fetch Metadata, then GET /api/me with the returned session cookie.
+  // Test this wire contract directly, independent of Linux Foundation's
+  // platform-specific URLSession cookie handling.
+  const nativeCookies=jar();
+  assert.equal((await login("RESET@GIVER.TEST",expectedPassword,nativeCookies,true)).status,200);
+  assert.equal(json(await request("/api/me",{cookies:nativeCookies,native:true})).user.handle,"resetowner");
+  assert.equal((await login("@resetowner",expectedPassword,nativeCookies,true)).status,historical?401:200);
+  assert.equal((await login("resetowner",expectedPassword,nativeCookies,true)).status,200);
+  assert.equal(json(await request("/api/me",{cookies:nativeCookies,native:true})).user.handle,"resetowner");
+  console.log("Native Beta6 wire-compatible login and viewer API verified");
+  // Optional diagnostic, using the exact released Swift transport compiled
+  // on Linux; this is not a physical iPhone/Foundation validation.
   const executable=process.env.NATIVE_RESET_PROBE;
-  if(!executable)throw Error("Native API probe executable required");
-  await new Promise((resolve,reject)=>{
-    const native=spawn(executable,[],{env:{...process.env,GIVER_TEST_ORIGIN:base,GIVER_TEST_PASSWORD:expectedPassword,EXPECT_AUTH_BUG:historical?"1":"0"},stdio:["ignore","inherit","inherit"]});
-    native.on("error",reject);native.on("exit",code=>code===0?resolve():reject(new Error("Exact Beta6 API probe failed")));
-  });
-  console.log(historical?"Release 34 reproduction passed: @handle rejected; DOM-only autofill update hashes earlier value; email and bare handle work with actual stored replacement.":"Candidate verification passed: exact submitted password, email/case/handle aliases, old sessions/codes invalidated, browser login and native Beta6 API transport.");
+  if(executable){
+    await new Promise((resolve,reject)=>{
+      const native=spawn(executable,[],{env:{...process.env,GIVER_TEST_ORIGIN:base,GIVER_TEST_PASSWORD:expectedPassword,EXPECT_AUTH_BUG:historical?"1":"0"},stdio:["ignore","inherit","inherit"]});
+      native.on("error",reject);native.on("exit",code=>code===0?resolve():reject(new Error("Exact Beta6 Linux transport diagnostic failed")));
+    });
+    console.log("Exact Beta6 Linux Swift diagnostic passed");
+  }
+  console.log(historical?"Release 34 reproduction passed: @handle rejected; DOM-only autofill update hashes earlier value; email and bare handle work with actual stored replacement.":"Candidate verification passed: exact submitted password, email/case/handle aliases, old sessions/codes invalidated, browser login and native Beta6 wire API contract.");
 } catch(error) {
   console.error(error.message.replace(/#token=[^\s]+/g,"#token=[redacted]"));
   console.error(logs.split("\n").filter(line=>/error|failed|ready/i.test(line)&& !/token=|synthetic|@giver\.test/i.test(line)).slice(-20).join("\n"));
