@@ -2,7 +2,7 @@ name: Giv’er external TestFlight candidate upload
 on:
   push:
     tags:
-      - 'giver-external-v0.1.0-beta2'
+      - 'giver-external-v0.1.0-beta6'
 permissions:
   contents: read
 concurrency:
@@ -11,7 +11,7 @@ concurrency:
 
 jobs:
   external-testflight:
-    if: github.repository == 'wreil76-ship-it/Northline' && github.ref == 'refs/tags/giver-external-v0.1.0-beta2'
+    if: github.repository == 'wreil76-ship-it/Northline' && github.ref == 'refs/tags/giver-external-v0.1.0-beta6'
     environment: giver-testflight
     runs-on: macos-26-intel
     timeout-minutes: 25
@@ -26,7 +26,7 @@ jobs:
           xcodebuild -version
           sdk="$(xcrun --sdk iphoneos --show-sdk-version)"
           test "${sdk%%.*}" -ge 26
-          brew install xcodegen
+          HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
           xcodegen generate --spec ios/project.yml --project ios
       - name: Sign and upload external-eligible candidate
         env:
