@@ -258,7 +258,21 @@ public final class MainActivity extends ComponentActivity {
                 action(buttons,"Report",()->report("profile",handle));
                 action(buttons,"Block",()->confirm("Block @"+handle+"?","Restrict interactions with this account.",()->mutate(()->{api.relate(handle,"block");return new JSONObject();},this::home)));
             }
-            if(p.optBoolean("canView",false))renderPosts(content,r.optJSONArray("posts"),refresh);
+            if(p.optBoolean("canView",false)){
+                JSONArray posts=r.optJSONArray("posts");
+                if(posts==null||posts.length()==0)add(content,label("No posts here yet.",16,MUTED));
+                else for(int i=0;i<posts.length();i++){
+                    JSONObject item=posts.optJSONObject(i);if(!Contract.visiblePost(item))continue;
+                    String id=item.optString("id");JSONObject author=item.optJSONObject("author");
+                    boolean pinned=id.equals(p.optString("pinnedPostId"))&&Contract.validId(id);
+                    if(pinned)add(content,label("📌 Pinned post",14,MUTED));
+                    if(own&&p.optBoolean("pinning")&&Contract.validId(id)&&author!=null&&viewer.optString("id").equals(author.optString("id"))&&item.isNull("replyToId")){
+                        add(content,button(pinned?"Unpin from profile":"Pin to profile",
+                            ()->mutate(()->api.request(pinned?"DELETE":"POST","/api/posts/"+id+"/pin",new JSONObject(),true),refresh),false));
+                    }
+                    post(content,item,refresh);
+                }
+            }
         });
     }
     private void followList(String handle,String direction,int page){
