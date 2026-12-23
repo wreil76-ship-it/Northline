@@ -57,12 +57,13 @@ if(phase==="rollback"){
  console.log("Rollback retains existing restrictions and pauses enrollment.");process.exit(0);
 }
 assert.equal((await req(jar(),"/api/age/policy")).data.enabled,true);
-for(const [name,eligibility,status] of [["underage","ineligible",403],["missingchoice",undefined,422],["invalidchoice",true,422]]){
+for(const [name,eligibility,status] of [["underage","ineligible",403],["missingchoice",undefined,422]]){
  const result=await signup(name,eligibility);assert.equal(result.status,status);
  assert.equal((await req(result.session,"/api/me")).data.user,null);
 }
 const adult=await login("youthowner","Local-isolated-owner-1A!");
 assert.equal((await req(adult,"/api/feed")).status,403);
+assert.equal((await req(adult,"/api/age/declaration","POST",{eligibility:true})).status,422);
 assert.equal((await req(adult,"/api/age/declaration","POST",{eligibility:"adult"})).data.agePolicy.access,"normal");
 assert.equal((await req(adult,"/api/me")).data.user.isAdmin,true);
 const reserved=await signup("unusedowner","adult");assert.equal(reserved.status,409);
