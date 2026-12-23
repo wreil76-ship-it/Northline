@@ -39,14 +39,14 @@ jobs:
           unset DATABASE_URL
           npm start > /tmp/giver-abuse-server.log 2>&1 &
           server=$!
-          trap 'kill "$server" 2>/dev/null || true; rm -rf "$DATA_DIR"' EXIT
+          trap 'status=$?; if [ "$status" -ne 0 ]; then tail -n 45 /tmp/giver-abuse-server.log; fi; kill "$server" 2>/dev/null || true; rm -rf "$DATA_DIR"; exit "$status"' EXIT
           for attempt in $(seq 1 60); do
-            if curl --fail --silent http://127.0.0.1:3000/api/health > /dev/null; then
+            if curl --connect-timeout 2 --max-time 5 --fail --silent http://127.0.0.1:3000/api/health > /dev/null; then
               break
             fi
             sleep 1
           done
-          curl --fail --silent http://127.0.0.1:3000/api/health > /dev/null
+          curl --connect-timeout 2 --max-time 5 --fail --silent http://127.0.0.1:3000/api/health > /dev/null
           node scripts/verify-abuse-controls.mjs
           node scripts/verify-security.mjs
           node scripts/verify-recovery.mjs
