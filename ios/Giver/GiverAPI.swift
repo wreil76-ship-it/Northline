@@ -607,6 +607,13 @@ private final class NoRedirects: NSObject, URLSessionTaskDelegate, Sendable {
     func search(_ q: String) async throws -> SearchResponse {
         try await read("/api/search", query: [.init(name: "q", value: q)])
     }
+    func mentionSuggestions(_ query: String) async throws -> [MentionSuggestion] {
+        guard query.range(of: "^[a-z0-9._]{1,20}$", options: [.regularExpression, .caseInsensitive]) != nil else { return [] }
+        let generation = sessionGeneration
+        let response: MentionResponse = try await read("/api/mentions", query: [.init(name: "q", value: query.lowercased())])
+        guard generation == sessionGeneration, !Task.isCancelled else { throw CancellationError() }
+        return Array(response.people.filter(\.valid).prefix(8))
+    }
     func canadianDiscovery() async throws -> CanadianDiscoveryResponse {
         let generation = sessionGeneration
         let response: CanadianDiscoveryResponse = try await read("/api/discovery")
