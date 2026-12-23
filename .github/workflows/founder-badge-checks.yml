@@ -26,13 +26,13 @@ jobs:
         shell: bash
         run: |
           export ADMIN_HANDLES=founderowner
-          export PORT=3121
-          export BASE_URL=http://127.0.0.1:3121
           unset DATABASE_URL
           for scenario in full partial; do
+            export PORT=$([ "$scenario" = full ] && echo 3121 || echo 3122)
+            export BASE_URL="http://127.0.0.1:$PORT"
             export DATA_DIR="$(mktemp -d)"
             node scripts/verify-founder-badges.mjs prepare "$scenario"
-            npm start > /tmp/giver-founder-server.log 2>&1 &
+            node node_modules/next/dist/bin/next start --port "$PORT" --hostname 127.0.0.1 > /tmp/giver-founder-server.log 2>&1 &
             server=$!
             trap 'status=$?; if [ "$status" -ne 0 ]; then tail -n 60 /tmp/giver-founder-server.log; fi; kill "$server" 2>/dev/null || true; rm -rf "$DATA_DIR"; exit "$status"' EXIT
             for attempt in $(seq 1 60); do
