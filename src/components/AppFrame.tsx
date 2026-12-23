@@ -56,7 +56,7 @@ export function AppFrame({ children }: { children: React.ReactNode }) {
   const unreadCount = dmUnread && dmUnread.accountId === accountId ? dmUnread.count : 0;
   const [notificationUnread, setNotificationUnread] = useState<{ accountId: string; count: number } | null>(null);
   const alertCount = notificationUnread && notificationUnread.accountId === accountId ? notificationUnread.count : 0;
-  const publicPage = pathname === "/charter";
+  const publicPage = pathname === "/charter" || pathname === "/support";
   const passwordResetPage = pathname === "/reset-password";
   const adminPage = pathname === "/admin";
 
@@ -530,7 +530,7 @@ function LandingHero() {
         <div><b>Built in Canada.</b> Warm, plain-spoken, and strict about privacy, with no outrage feed.</div>
       </div>
       <p style={{ marginTop: 24 }}>
-        <Link href="/charter">Read the Privacy & Safety Charter</Link>
+        <Link href="/charter">Read the Privacy & Safety Charter</Link>{" · "}<Link href="/support">Support</Link>
       </p>
     </section>
   );
