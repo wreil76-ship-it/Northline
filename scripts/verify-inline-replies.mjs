@@ -204,6 +204,22 @@ try {
   await child.getByRole("link",{name:"Open",exact:true}).click();
   await page.waitForURL("**/p/"+childPost);
   await page.getByText("Nested fixture reply",{exact:true}).waitFor();
+  box=region("childmember");
+  const images=Array.from({length:4},(_,i)=>({name:`gallery-${i}.png`,mimeType:"image/png",buffer:image}));
+  await box.locator('input[type="file"]').setInputFiles(images);
+  await box.getByAltText("Photo 4 preview").waitFor();
+  await box.getByRole("button",{name:"Remove photo 2"}).click();
+  await box.locator('input[type="file"]').setInputFiles(images[1]);
+  await box.getByAltText("Photo 4 preview").waitFor();
+  await box.getByRole("textbox",{name:"Write a reply"}).fill("Four photos fixture");
+  const gallery=await submit(box,201,childPost);
+  assert.equal(gallery.post.photoIds.length,4);
+  assert.equal(new Set(gallery.post.photoIds).size,4);
+  const galleryCard=card("Four photos fixture");
+  await galleryCard.getByRole("button",{name:"Enlarge photo",exact:true}).nth(3).waitFor();
+  await galleryCard.getByRole("button",{name:"Enlarge photo",exact:true}).nth(3).click();
+  await page.getByRole("dialog",{name:"Post photo"}).waitFor();
+  await page.getByRole("button",{name:"Close photo",exact:true}).click();
   await context.close();
   console.log("Inline reply mobile UI passed: no navigation or scroll jump, cancel, success/counts, GIF/photo/video, PII and reply-policy errors, direct/nested thread placement.");
 } catch(error){console.error(log.slice(-6000));throw error;}

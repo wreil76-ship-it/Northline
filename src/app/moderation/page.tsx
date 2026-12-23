@@ -23,6 +23,7 @@ type QueueItem = {
   post_id: string | null;
   post_removed: boolean | null;
   media_id: string | null;
+  extra_photo_ids?: string[];
   media_mime: string | null;
   message_evidence: string | null;
   post_hidden: boolean | null;
@@ -146,6 +147,7 @@ export default function ModerationPage() {
           <details className="small muted"><summary>Reporter (staff only)</summary>@{report.reporter_handle}</details>
           <p>{report.message_evidence ? "Reported direct message" : report.post_body || (report.post_id ? "Reported post" : "Profile report")}</p>
           {report.media_id && !report.post_removed ? <div className="media"><PostAttachment id={report.media_id} reportId={report.id} kind={report.media_mime === "video/mp4" ? "video" : "image"} /></div> : null}
+          {!report.post_removed ? report.extra_photo_ids?.map(id => <div className="media" key={id}><PostAttachment id={id} reportId={report.id} kind="image" /></div>) : null}
           {report.message_evidence ? <p className="dm-body">{report.message_evidence}</p> : null}
           {report.pii_flags && report.pii_flags.length > 0 ? <span className="badge warn">PII flags: {report.pii_flags.join(", ")}</span> : null}
           {report.details ? <p className="small">{report.details}</p> : null}
