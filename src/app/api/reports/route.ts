@@ -6,6 +6,7 @@ import { blockedEitherWay, canViewAuthor, canViewPost } from "@/lib/social";
 import { validDmId } from "@/lib/direct-messages";
 import { cleanText } from "@/lib/text";
 
+import { publicAgeSql } from "@/lib/age-policy";
 import { REPORT_CATEGORY_VALUES } from "@/lib/report-categories";
 
 export async function GET(request: Request) {
@@ -26,7 +27,7 @@ export async function GET(request: Request) {
     target_post_id: string | null;
   }>(
     `select r.id, r.target_type, r.category, r.details, r.status, r.outcome, r.moderator_note, r.created_at, r.resolved_at,
-            p.body as post_body, u.handle as target_handle, r.target_post_id
+            p.body as post_body, case when ${publicAgeSql("u")} then u.handle else null end as target_handle, r.target_post_id
      from reports r
      left join posts p on p.id = r.target_post_id
      left join users u on u.id = r.target_user_id

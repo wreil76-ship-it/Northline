@@ -1,5 +1,6 @@
 import { sql, sqlOne } from "./db";
 import { CANADIAN_LOCATION_PATTERN } from "./canadian-feed";
+import { publicAgeSql, adultContactSql } from "./age-policy";
 import type { SessionUser } from "./auth";
 import { extractHashtags, extractMentions } from "./text";
 import { detectPii } from "./pii";
@@ -150,7 +151,7 @@ const POST_JOINS = `
   ) reaction_summary on true
   left join lateral (
     select n.id, n.body, n.source_url from context_notes n join users nc on nc.id = n.author_id
-    where n.post_id = p.id and n.status = 'published' and ${NOTE_ELIGIBLE} and not nc.suspended
+    where n.post_id = p.id and n.status = 'published' and ${NOTE_ELIGIBLE} and not nc.suspended and ${publicAgeSql("nc")}
       and not exists (select 1 from blocks b
          where (b.blocker_id = $1 and b.blocked_id = n.author_id) or (b.blocker_id = n.author_id and b.blocked_id = $1))
       and not exists (select 1 from mutes m where m.muter_id = $1 and m.muted_id = n.author_id)
@@ -291,6 +292,9 @@ export async function isFollowing(followerId: string, followeeId: string): Promi
 }
 
 export async function canViewAuthor(viewer: SessionUser | null, authorId: string, visibility: string): Promise<boolean> {
+  if (viewer?.id !== authorId) {
+    if (!await sqlOne("select 1 from users u where id=$1 and " + publicAgeSql("u"), [authorId])) return false;
+  }
   if (visibility === "public") return true;
   if (!viewer) return false;
   if (viewer.id === authorId || viewer.role === "moderator") return true;
@@ -298,7 +302,7 @@ export async function canViewAuthor(viewer: SessionUser | null, authorId: string
 }
 
 function visibilitySql(viewerParam: string): string {
-  return `(
+  return `(${publicAgeSql("u")} or p.author_id = ${viewerParam}) and (
     u.visibility = 'public'
     or p.author_id = ${viewerParam}
     or exists (
@@ -395,6 +399,7 @@ export async function getFeed(opts: {
                 or (bx.blocker_id = b.user_id and bx.blocked_id = $1)
            )
            ${opts.viewer.role === "moderator" ? "" : "and bu.suspended = false"}
+           and ${publicAgeSql("bu")}
        ) feed
        order by sort_at desc
        limit $3`,
@@ -541,7 +546,7 @@ export async function createPost(opts: {
   const mentionHandles = extractMentions(body);
   for (const handle of mentionHandles) {
     const mentioned = await sqlOne<{ id: string; mention_policy: string }>(
-      "select id, mention_policy from users where handle = $1 and suspended = false",
+      `select id, mention_policy from users u where handle = $1 and suspended = false and ${publicAgeSql("u")}`,
       [handle],
     );
     if (!mentioned) continue;
@@ -586,7 +591,7 @@ export async function createPost(opts: {
     await sql("insert into post_hashtags (post_id, tag) values ($1, $2) on conflict do nothing", [inserted.id, tag]);
   }
   for (const handle of mentionHandles) {
-    const mentioned = await sqlOne<{ id: string }>("select id from users where handle = $1", [handle]);
+    const mentioned = await sqlOne<{ id: string }>(`select id from users u where handle = $1 and ${publicAgeSql("u")}`, [handle]);
     if (mentioned) {
       await sql("insert into mentions (post_id, mentioned_user_id) values ($1, $2) on conflict do nothing", [
         inserted.id,
@@ -651,7 +656,7 @@ export async function searchAll(viewer: SessionUser, query: string) {
   }>(
     `select u.id, u.handle, u.display_name, u.founder_badge, u.bio, u.province, u.avatar_color, u.avatar_id
      from users u
-     where u.suspended = false
+     where u.suspended = false and ${publicAgeSql("u")}
        and u.search_indexable = true
        and (lower(u.handle) like $2 or lower(u.display_name) like $2 or lower(u.bio) like $2)
        and not exists (
@@ -701,7 +706,7 @@ function canadianDiscoverySql() {
     and coalesce(cardinality(p.pii_flags), 0) = 0
     and p.created_at > now() - interval '7 days'
     and u.created_at <= now() - interval '24 hours'
-    and u.visibility = 'public' and u.search_indexable = true
+    and u.visibility = 'public' and u.search_indexable = true and ${adultContactSql("u")}
     and p.province ~* $2 and u.province ~* $2
     ${safetySql("$1")}
     and not exists (

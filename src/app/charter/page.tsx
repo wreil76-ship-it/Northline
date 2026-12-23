@@ -1,5 +1,8 @@
 import type { Metadata } from "next";
 import Link from "next/link";
+import { agePolicyEnabled } from "@/lib/age-policy";
+import { sqlOne } from "@/lib/db";
+export const dynamic = "force-dynamic";
 
 export const metadata: Metadata = {
   title: "Privacy & Safety Charter | Giv’er",
@@ -8,15 +11,20 @@ export const metadata: Metadata = {
   alternates: { canonical: "/charter" },
 };
 
-export default function CharterPage() {
+export default async function CharterPage() {
+  const ageSafetyApplies = agePolicyEnabled() || Boolean(await sqlOne("select 1 from youth_policy_latch"));
   return (
     <article>
       <h1>Privacy & Safety Charter</h1>
       <p>
-        Giv'er is a chronological town square built in Canada and open to anyone, anywhere. The product is
+        Giv'er is a chronological town square built in Canada. The product is
         built around privacy, safety, and a refusal to sell attention. This charter describes the commitments
         the platform makes to the people who use it.
       </p>
+      {ageSafetyApplies ? <section>
+        <h2>Age eligibility and younger members</h2>
+        <p>Giv’er is for ages 13 and older. Age eligibility is self-declared, not independently verified. We ask for your birth date to calculate an age band. The exact date is not saved; for teenagers we retain only the month when adult access can be reconsidered. Younger members’ account profiles are kept private. The protected 13–17 pilot shows only individually reviewed, age-appropriate text approved by a different authorized adult staff reviewer in the reviewed Campfire; it excludes replies, quotes, external links, visual media, general discovery, messaging, following and live broadcasting. Users can report reviewed posts, hide an author, and access their own account controls, recovery and deletion. Accounts without a declaration need to confirm eligibility before entering regular features, and cannot be discovered by other ordinary members. If enrollment pauses, protected accounts stay restricted. Exports retain your own account records but withhold other protected or undeclared members’ identities and inbound message contents; contact support for help.</p>
+      </section> : null}
       <h2>Privacy by default</h2>
       <ul>
         <li>We collect account details (including your email, handle and display name), content and attachments you share, direct messages, reactions, follows, blocks, safety actions, and session records to run the service.</li>

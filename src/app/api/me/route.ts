@@ -6,6 +6,7 @@ import { applyCsrfCookie, CSRF_COOKIE, error, json, readCookie, readJson, assert
 import { rememberSignupBrowser, signupBrowserToken } from "@/lib/signup-safety";
 import { cleanText } from "@/lib/text";
 import { cleanLocation, isValidLocation } from "@/lib/location";
+import { ageRestricted } from "@/lib/age-policy";
 
 export async function GET(request: Request) {
   const session = await getSession(request);
@@ -27,6 +28,7 @@ export async function PATCH(request: Request) {
   if (csrfError) return error(csrfError, 403);
   const session = await getSession(request);
   if (!session) return error("Sign in to continue.", 401);
+  if (ageRestricted(session.user)) return error("Profile changes are unavailable under your account’s safety settings.", 403);
   const body = await readJson(request);
   if (!body) return error("Invalid request.", 400);
 

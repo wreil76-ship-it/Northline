@@ -4,6 +4,7 @@ import { sql, sqlOne } from "@/lib/db";
 import { hitRateLimit } from "@/lib/rate-limit";
 import { cleanText } from "@/lib/text";
 import { detectPii } from "@/lib/pii";
+import { publicAgeSql } from "@/lib/age-policy";
 import { NOTE_ELIGIBLE, normalizeContextSource, validNoteId } from "@/lib/context-note-policy";
 
 export async function GET(request: Request) {
@@ -35,7 +36,7 @@ export async function POST(request: Request) {
 
   const post = await sqlOne<{ author_id: string }>(
     `select p.author_id from posts p join users u on u.id = p.author_id
-     where p.id = $1 and ${NOTE_ELIGIBLE} and not exists (
+     where p.id = $1 and ${NOTE_ELIGIBLE} and ${publicAgeSql("u")} and not exists (
        select 1 from blocks b where (b.blocker_id = p.author_id and b.blocked_id = $2)
          or (b.blocker_id = $2 and b.blocked_id = p.author_id)
      )`, [postId, session.user.id]);

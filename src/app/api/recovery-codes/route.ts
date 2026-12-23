@@ -11,13 +11,13 @@ import {
 } from "@/lib/recovery";
 
 export async function GET(request: Request) {
-  const session = await requireUser(request);
+  const session = await requireUser(request, { accountOnly: true });
   if (isResponse(session)) return session;
   return json({ unused: await unusedRecoveryCodeCount(session.user.id) });
 }
 
 export async function POST(request: Request) {
-  const session = await requireUser(request, { mutate: true });
+  const session = await requireUser(request, { mutate: true, accountOnly: true });
   if (isResponse(session)) return session;
 
   if (
