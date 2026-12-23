@@ -153,6 +153,7 @@ function HomeInner({ me }: { me: Me }) {
             aria-pressed={!location && !canadaOnly} onClick={() => setScope(false)}>Anywhere</button>
           <button type="button" className={canadaOnly ? "active" : ""}
             aria-pressed={canadaOnly} onClick={() => setScope(true)}>🇨🇦 Canada only</button>
+          <button type="button" onClick={() => router.push("/search")}>Trending</button>
           {location ? <span className="badge">{location}</span> : null}
         </div>
         {tab === "campfire" ? (
