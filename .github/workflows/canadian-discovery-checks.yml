@@ -1,0 +1,32 @@
+name: Giv’er Canadian discovery checks
+on:
+  pull_request:
+    paths:
+      - 'src/lib/social.ts'
+      - 'src/app/api/discovery/**'
+      - 'src/app/api/trending/**'
+      - 'src/app/search/**'
+      - 'src/components/CanadianDiscovery.tsx'
+      - 'src/components/AppFrame.tsx'
+      - 'scripts/verify-canadian-discovery.mjs'
+      - '.github/workflows/canadian-discovery-checks.yml'
+permissions:
+  contents: read
+jobs:
+  discovery:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Install and compile
+        run: |
+          npm ci
+          npm run typecheck
+          npm run build
+      - name: Install pinned synthetic-browser test driver
+        run: |
+          mkdir -p "$RUNNER_TEMP/giver-discovery-browser"
+          npm install --prefix "$RUNNER_TEMP/giver-discovery-browser" --no-save --package-lock=false playwright@1.64.1
+          "$RUNNER_TEMP/giver-discovery-browser/node_modules/.bin/playwright" install chromium --with-deps
+      - name: Test Canadian privacy and mobile Search
+        run: PLAYWRIGHT_DRIVER_PATH="$RUNNER_TEMP/giver-discovery-browser" node scripts/verify-canadian-discovery.mjs
