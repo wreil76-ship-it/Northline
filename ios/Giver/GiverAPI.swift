@@ -63,6 +63,14 @@ struct PostResponse: Decodable { let post: Post }
 struct ThreadResponse: Decodable { let post: Post; let parent: Post?; let replies: [Post] }
 struct FollowResponse: Decodable { let status: String? }
 struct SearchResponse: Decodable { let people: [Member]; let posts: [Post] }
+struct CanadianTopic: Decodable, Identifiable {
+    let tag: String
+    var id: String { tag }
+}
+struct CanadianDiscoveryResponse: Decodable {
+    let tags: [CanadianTopic]
+    let people: [Member]
+}
 struct AlertEntry: Decodable, Identifiable {
     let id, kind, postId, handle, displayName, createdAt: String
     let avatarUrl, avatarColor, reaction: String?
@@ -399,6 +407,18 @@ private final class NoRedirects: NSObject, URLSessionTaskDelegate, Sendable {
     }
     func search(_ q: String) async throws -> SearchResponse {
         try await read("/api/search", query: [.init(name: "q", value: q)])
+    }
+    func canadianDiscovery() async throws -> CanadianDiscoveryResponse {
+        let generation = sessionGeneration
+        let response: CanadianDiscoveryResponse = try await read("/api/discovery")
+        guard generation == sessionGeneration else { throw CancellationError() }
+        return response
+    }
+    func canadianTopic(_ tag: String) async throws -> [Post] {
+        let generation = sessionGeneration
+        let response: Feed = try await read("/api/discovery", query: [.init(name: "topic", value: tag)])
+        guard generation == sessionGeneration else { throw CancellationError() }
+        return response.posts
     }
     func saved() async throws -> [Post] {
         let result: Feed = try await read("/api/bookmarks")
