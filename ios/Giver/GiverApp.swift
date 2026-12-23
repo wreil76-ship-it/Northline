@@ -28,12 +28,16 @@ import CoreTransferable
     }
     @Published var member: Member? {
         didSet {
-            if oldValue?.id != member?.id {
+            if oldValue?.id != member?.id || oldValue?.agePolicy?.access != member?.agePolicy?.access {
                 deletedPostIDs = []
                 muteRevision = 0
                 youtubeEmbedsAvailable = false
                 activeYouTubeCard = nil
             }
+            if let current = member, current.agePolicy?.restricted == true {
+                NativePushCoordinator.shared.beginSignOut(current.id)
+            }
+            if member == nil { ageEligibilityUnavailable = false }
         }
     }
     @Published private(set) var deletedPostIDs: Set<String> = []
@@ -42,7 +46,7 @@ import CoreTransferable
     @Published var activeYouTubeCard: UUID?
 
     func refreshYouTubeSupport() async {
-        guard let id = member?.id else { youtubeEmbedsAvailable = false; activeYouTubeCard = nil; return }
+        guard let id = member?.id, member?.agePolicy?.restricted != true else { youtubeEmbedsAvailable = false; activeYouTubeCard = nil; return }
         do {
             let enabled = try await api.youtubeEmbedsEnabled()
             guard !Task.isCancelled, member?.id == id else { return }
@@ -72,6 +76,8 @@ import CoreTransferable
         muteRevision += 1
     }
     @Published var starting = true
+    @Published var ageRefreshing = false
+    @Published var ageEligibilityUnavailable = false
     @Published var notice: String?
     @Published var welcomeNewMember = false
 
@@ -81,6 +87,24 @@ import CoreTransferable
         catch { present(error) }
     }
 
+    private var checkingAge = false
+    func refreshAgeEligibility(blocking: Bool = true) async {
+        guard let current = member, !checkingAge else { return }
+        checkingAge = true
+        if blocking { ageRefreshing = true }
+        defer { checkingAge = false; ageRefreshing = false }
+        do {
+            let fresh = try await api.viewer()
+            guard member?.id == current.id else { return }
+            member = fresh; ageEligibilityUnavailable = false
+        } catch {
+            guard member?.id == current.id, !Task.isCancelled else { return }
+            // A gated restriction may have changed on another device; do not
+            // keep displaying a cached ordinary feed while eligibility is unknown.
+            ageEligibilityUnavailable = true
+            present(error)
+        }
+    }
     func present(_ error: Error) {
         if Task.isCancelled || (error as? URLError)?.code == .cancelled { return }
         if (error as? APIError)?.status == 401, member != nil {
@@ -94,6 +118,7 @@ import CoreTransferable
 
 struct GiverRoot: View {
     @StateObject private var model = AppModel()
+    @Environment(\.scenePhase) private var ageScenePhase
     // A local onboarding flag, not a per-member or tracking identifier.
     @AppStorage("giver-native-welcome-v1") private var welcomed = false
     @State private var discovery: WelcomeDiscoveryChoice = .anywhere
@@ -108,10 +133,17 @@ struct GiverRoot: View {
     }
     var body: some View {
         Group {
-            if model.starting {
+            if model.starting || model.ageRefreshing {
                 ProgressView("Connecting to Giv’er…")
+            } else if model.ageEligibilityUnavailable, model.member != nil {
+                VStack(spacing: 14) {
+                    Text("Could not confirm account eligibility.").font(.headline)
+                    Button("Retry") { Task { await model.refreshAgeEligibility() } }
+                }.padding()
             } else if let member = model.member {
-                if shouldWelcome {
+                if let age = member.agePolicy, age.restricted {
+                    NavigationStack { GiverAgeScreen(model: model, member: member, policy: age) }
+                } else if shouldWelcome {
                     WelcomeScreen { choice in
                         discovery = choice
                         welcomed = true
@@ -136,7 +168,19 @@ struct GiverRoot: View {
             }
         }
         .task { await model.restore() }
-        .task(id: model.member?.id) { await model.refreshYouTubeSupport() }
+        .task(id: "\(model.member?.id ?? ""):\(model.member?.agePolicy?.access.rawValue ?? "")") { await model.refreshYouTubeSupport() }
+        .task(id: "\(model.member?.id ?? ""):\(ageScenePhase == .active)") {
+            guard model.member != nil, ageScenePhase == .active else { return }
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .seconds(30)) } catch { return }
+                guard !Task.isCancelled else { return }
+                await model.refreshAgeEligibility(blocking: false)
+            }
+        }
+        .onChange(of: ageScenePhase) { _, value in
+            guard value == .active, !model.starting, model.member != nil else { return }
+            Task { await model.refreshAgeEligibility() }
+        }
         .onChange(of: model.member?.id) { _, accountID in
             if accountID == nil { discovery = .anywhere; model.welcomeNewMember = false }
         }
@@ -210,6 +254,9 @@ struct SignUpScreen: View {
     @State private var displayName = ""
     @State private var email = ""
     @State private var password = ""
+    @State private var eligibility = ""
+    @State private var agePolicyEnabled: Bool?
+    @State private var agePolicyError = false
     @State private var confirmed = false
     @State private var waiting = false
     @State private var result: SignupResult?
@@ -232,6 +279,23 @@ struct SignUpScreen: View {
                     }.disabled(!savedCodes)
                 }
             } else {
+                Section("Age eligibility") {
+                    if agePolicyEnabled == nil {
+                        if agePolicyError { Button("Retry eligibility check") { Task { await checkAgePolicy() } } }
+                        else { ProgressView("Checking account eligibility…") }
+                    } else if agePolicyEnabled == true {
+                        Picker("Age eligibility", selection: $eligibility) {
+                            Text("Choose an option").tag("")
+                            Text("I am 18 or older").tag("adult")
+                            Text("I am under 18").tag("ineligible")
+                        }.onChange(of: eligibility) { _, value in
+                            if value == "ineligible" { handle = ""; displayName = ""; email = ""; password = ""; confirmed = false }
+                        }
+                        Text("Giv’er is for adults only. We keep only your declaration status and time.").font(.caption).foregroundStyle(.secondary)
+                        if eligibility == "ineligible" { Text("You cannot create an account at this time.") }
+                    } else { Text("Account creation available.").font(.caption).foregroundStyle(.secondary) }
+                }.disabled(waiting)
+                if agePolicyEnabled == false || eligibility == "adult" {
                 Section("Join Giv’er") {
                     TextField("Handle", text: $handle)
                         .textContentType(.username).textInputAutocapitalization(.never).autocorrectionDisabled()
@@ -243,6 +307,7 @@ struct SignUpScreen: View {
                     SecureField("Password", text: $password).textContentType(.newPassword)
                     Text("At least 10 characters, with a letter and a number.").font(.caption).foregroundStyle(.secondary)
                 }.disabled(waiting)
+                }
                 Section("Community rules") {
                     Link("Read our Privacy & Safety Charter", destination: URL(string: "https://joingiver.ca/charter")!)
                     Toggle("I agree to the Charter and will not post private information, harassment, threats or other abusive content.", isOn: $confirmed)
@@ -253,17 +318,24 @@ struct SignUpScreen: View {
                         Task {
                             defer { waiting = false }
                             do {
-                                result = try await model.api.signUp(handle: handle, displayName: displayName, email: email, password: password)
+                                result = try await model.api.signUp(handle: handle, displayName: displayName, email: email, password: password, eligibility: agePolicyEnabled == true ? eligibility : nil)
                                 password = ""
+                                eligibility = ""
                             } catch { errorText = error.localizedDescription }
                         }
-                    }.disabled(waiting || !confirmed || handle.isEmpty || displayName.isEmpty || email.isEmpty || password.count < 10)
+                    }.disabled(waiting || agePolicyEnabled == nil || (agePolicyEnabled == true && eligibility != "adult") || !confirmed || handle.isEmpty || displayName.isEmpty || email.isEmpty || password.count < 10)
                     if let errorText { Text(errorText).foregroundStyle(.red) }
                 }
             }
         }
         .navigationTitle(result == nil ? "Create account" : "Recovery codes")
         .navigationBarBackButtonHidden(waiting || result != nil)
+        .task { await checkAgePolicy() }
+    }
+    private func checkAgePolicy() async {
+        agePolicyError = false
+        do { agePolicyEnabled = try await model.api.agePolicyAvailable() }
+        catch { agePolicyEnabled = nil; agePolicyError = true }
     }
 }
 
@@ -2549,7 +2621,13 @@ final class GiverPreviewProtocol: URLProtocol, @unchecked Sendable {
         let now = ISO8601DateFormatter().string(from: Date().addingTimeInterval(-120))
         let youtubePreview = ProcessInfo.processInfo.arguments.contains("--giver-preview-youtube")
         let adminPreview = ProcessInfo.processInfo.arguments.contains("--giver-preview-admin")
-        let owner: [String: Any] = ["id": "demo-owner", "handle": "demo", "displayName": "Demo Member", "founderBadge": true, "avatarColor": "#ad4756", "dmPolicy": "following", "isAdmin":adminPreview]
+        let ineligiblePreview = ProcessInfo.processInfo.arguments.contains("--giver-preview-ineligible")
+        let declarePreview = ProcessInfo.processInfo.arguments.contains("--giver-preview-age-declare")
+        var owner: [String: Any] = ["id": "demo-owner", "handle": "demo", "displayName": "Demo Member", "founderBadge": true, "avatarColor": "#ad4756", "dmPolicy": "following", "isAdmin":adminPreview]
+        if ineligiblePreview || declarePreview {
+            owner["agePolicy"] = ["enabled": true, "access": ineligiblePreview ? "ineligible" : "declare", "canRedeclare": declarePreview]
+            owner["dmPolicy"] = "off"
+        }
         let maya: [String: Any] = ["id":"demo-maya","handle":"mayar","displayName":"Maya R.","founderBadge":true,"avatarColor":"#417d68","province":"Ontario"]
         let marc: [String: Any] = ["id":"demo-marc","handle":"marcqc","displayName":"Marc T.","founderBadge":false,"avatarColor":"#426e9f","province":"Québec", "followStatus": "accepted"]
         let first: [String: Any] = [
@@ -2581,6 +2659,8 @@ final class GiverPreviewProtocol: URLProtocol, @unchecked Sendable {
         case "/api/youtube/eligibility":
             // Debug previews never contact the real YouTube player or service.
             data = ["id":"dQw4w9WgXcQ","permitted":false]
+        case "/api/age/policy":
+            data = ["enabled":ineligiblePreview || declarePreview]
         case "/api/push":
             data = ["available": false, "environment": "sandbox", "preferences": ["dm": false, "reply": false, "follower": false]]
         case "/api/auth/forgot":

@@ -8,12 +8,28 @@ struct Member: Decodable, Identifiable {
     let avatarColor, avatarUrl, followStatus, province, replyPolicy, dmPolicy, warningNote, role: String?
     let isAdmin: Bool?
     let founderBadge: Bool?
+    let agePolicy: AgePolicyState?
     var canModerate: Bool { role == "moderator" || isAdmin == true }
 }
 struct Viewer: Decodable { let user: Member?; let csrf: String }
 struct SignupInput: Encodable {
     let handle, displayName, email, password: String
+    let eligibility: String?
+    init(handle: String, displayName: String, email: String, password: String, eligibility: String? = nil) {
+        self.handle = handle; self.displayName = displayName; self.email = email; self.password = password; self.eligibility = eligibility
+    }
 }
+enum AgeAccess: String, Decodable, Sendable, Equatable { case normal, declare, ineligible }
+struct AgePolicyState: Decodable, Sendable, Equatable {
+    let enabled: Bool
+    let access: AgeAccess
+    let canRedeclare: Bool
+    var restricted: Bool { access != .normal }
+}
+struct AgePolicyAvailability: Decodable, Sendable { let enabled: Bool; let signupPaused: Bool? }
+struct AgeDeclarationInput: Encodable { let eligibility: String }
+struct AgeDeclarationResponse: Decodable, Sendable { let agePolicy: AgePolicyState }
+struct NewRecoveryCodes: Decodable, Sendable { let recoveryCodes: [String] }
 struct ResetPasswordInput: Encodable {
     let login, recoveryCode, password: String
 }
@@ -304,6 +320,7 @@ private final class NoRedirects: NSObject, URLSessionTaskDelegate, Sendable {
     private var pendingImages: [URL: PendingImage] = [:]
     private var sessionGeneration = UUID()
     private var viewerID: String?
+    private var viewerAgeAccess: AgeAccess?
     private var recordedViews: Set<String> = []
     private var recordingViews: Set<String> = []
 
@@ -328,9 +345,10 @@ private final class NoRedirects: NSObject, URLSessionTaskDelegate, Sendable {
 
     func viewer() async throws -> Member? {
         let result: Viewer = try await read("/api/me")
-        if viewerID != result.user?.id {
+        if viewerID != result.user?.id || viewerAgeAccess != result.user?.agePolicy?.access {
             invalidateSessionWork()
             viewerID = result.user?.id
+            viewerAgeAccess = result.user?.agePolicy?.access
         }
         csrf = result.csrf
         return result.user
@@ -344,15 +362,31 @@ private final class NoRedirects: NSObject, URLSessionTaskDelegate, Sendable {
         }
         return member
     }
-    func signUp(handle: String, displayName: String, email: String, password: String) async throws -> SignupResult {
+    func signUp(handle: String, displayName: String, email: String, password: String, eligibility: String? = nil) async throws -> SignupResult {
         // The live website owns validation, rate limits, and suspension checks.
         let result: SignupResult = try await write("/api/auth/signup", SignupInput(
-            handle: handle, displayName: displayName, email: email, password: password
+            handle: handle, displayName: displayName, email: email, password: password, eligibility: eligibility
         ), protected: false)
         invalidateSessionWork()
         viewerID = result.user.id
+        viewerAgeAccess = result.user.agePolicy?.access
         csrf = nil
         return result
+    }
+    func agePolicyAvailable() async throws -> Bool {
+        let result: AgePolicyAvailability = try await read("/api/age/policy")
+        if result.signupPaused == true { throw APIError(status: 503, message: "New registrations are paused while age eligibility is unavailable.") }
+        return result.enabled
+    }
+    func declareAge(eligibility: String) async throws -> Member {
+        let _: AgeDeclarationResponse = try await write("/api/age/declaration", AgeDeclarationInput(eligibility: eligibility))
+        invalidateSessionWork()
+        guard let member = try await viewer() else { throw APIError(status: 401, message: "Sign in again.") }
+        return member
+    }
+    func regenerateOwnRecoveryCodes(password: String) async throws -> [String] {
+        let result: NewRecoveryCodes = try await write("/api/recovery-codes", ["password": password])
+        return result.recoveryCodes
     }
     func emailRecoveryAvailable() async throws -> Bool {
         let state: EmailRecoveryAvailability = try await read("/api/auth/forgot")
