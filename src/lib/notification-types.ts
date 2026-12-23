@@ -9,6 +9,7 @@ export type Notification = {
   reaction: Reaction | null;
   handle: string;
   displayName: string;
+  founderBadge?: boolean;
   avatarColor: string;
   avatarUrl: string | null;
   createdAt: string;

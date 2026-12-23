@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { FounderBadge } from "@/components/FounderBadge";
 import { useParams } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import { Avatar } from "@/components/Avatar";
@@ -187,7 +188,7 @@ function ThreadView({ handle, incomingOff }: { handle: string; incomingOff: bool
           <div className="spread dm-header">
             <Link href={`/u/${encodeURIComponent(thread.person.handle)}`} className="row">
               <Avatar name={thread.person.displayName} src={thread.person.avatarUrl} color={thread.person.avatarColor} />
-              <span className="dm-name"><b>{thread.person.displayName}</b> <span className="small muted">@{thread.person.handle}</span></span>
+              <span className="dm-name"><b>{thread.person.displayName}</b> <FounderBadge earned={thread.person.founderBadge} /> <span className="small muted">@{thread.person.handle}</span></span>
             </Link>
             {messages.length ? <button type="button" className="ghost" onClick={() => setBlockConfirm(!blockConfirm)} aria-expanded={blockConfirm}>Block account</button> : null}
           </div>

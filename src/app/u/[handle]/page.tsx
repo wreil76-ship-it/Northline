@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { FounderBadge } from "@/components/FounderBadge";
 import { useParams } from "next/navigation";
 import { useEffect, useState } from "react";
 import { Avatar } from "@/components/Avatar";
@@ -20,6 +21,7 @@ type Section = (typeof SECTIONS)[number]["id"];
 type Profile = {
   handle: string;
   displayName: string;
+  founderBadge?: boolean;
   bio: string;
   province: string | null;
   avatarColor: string;
@@ -138,7 +140,7 @@ function ProfileView({ handle }: { handle: string }) {
                 </div>
               )}
             </div>
-            <h2 className="profile-name">{profile.displayName}</h2>
+            <h2 className="profile-name">{profile.displayName} <FounderBadge earned={profile.founderBadge} /></h2>
             <div className="row muted">
               <span>@{profile.handle}</span>
               {profile.visibility !== "public" ? <span className="badge">Approved followers only</span> : null}

@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { FounderBadge } from "@/components/FounderBadge";
 import { useEffect, useState } from "react";
 import { Avatar } from "@/components/Avatar";
 import { useMe } from "@/components/AppFrame";
@@ -84,7 +85,7 @@ function Inbox() {
               <Link className="notification-row" href={`/p/${item.postId}`} prefetch={false}>
                 <Avatar name={item.displayName} color={item.avatarColor} src={item.avatarUrl} />
                 <span className="notification-description">
-                  <b>{item.displayName}</b> {detail(item)}
+                  <b>{item.displayName}</b> <FounderBadge earned={item.founderBadge} /> {detail(item)}
                   <span className="small muted">@{item.handle} · <time dateTime={item.createdAt}>{timeAgo(item.createdAt)}</time></span>
                 </span>
                 {item.unread ? <span className="badge">New</span> : null}
