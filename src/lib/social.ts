@@ -532,7 +532,10 @@ export async function createPost(opts: {
 
   if (opts.quoteOfId) {
     const quoted = await getPost(opts.author, opts.quoteOfId);
-    if (!quoted) return { error: "That post cannot be quoted.", status: 404 };
+    if (!quoted || quoted.hidden || quoted.removed ||
+        !(await sqlOne("select 1 from users where id = $1 and not suspended", [quoted.author.id]))) {
+      return { error: "That post cannot be quoted.", status: 404 };
+    }
   }
 
   const mentionHandles = extractMentions(body);
