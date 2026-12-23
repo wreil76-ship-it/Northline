@@ -109,6 +109,12 @@ try{
   assert.equal((await req(bob,media(photo)+"?review=1")).status,404);
   assert.equal((await req(bob,queue)).status,403);
   assert.equal((await req(jar(),media(photo)+"?review=1")).status,401);
+  await json(bob,"/api/reports","POST",{targetType:"post",postId:reply.id,category:"graphic_violence",details:"Synthetic evidence access test."},201);
+  const report=(await json(mod,"/api/moderation")).reports.find(r=>r.post_id===reply.id);
+  assert.ok(report?.id);
+  assert.equal((await req(mod,media(vid)+"?report="+report.id,"GET",undefined,{range:"bytes=0-1"})).status,206);
+  assert.equal((await req(bob,media(vid)+"?report="+report.id)).status,404);
+  assert.equal((await req(mod,media(photo)+"?report="+report.id)).status,404);
   const a=await upload(alice,true);
   assert.equal((await req(alice,"/api/avatars/reviewalice")).status,200);
   assert.equal((await req(bob,"/api/avatars/reviewalice")).status,404);
@@ -144,7 +150,11 @@ try{
   await json(alice,"/api/posts/"+gonePost.id,"DELETE");
   assert.ok(!(await json(mod,queue)).items.some(x=>x.id===gone));
   await decide(mod,gone,"approve",404);
+  const pendingPublic=await upload(alice);
+  await post(alice,{body:"Pending during rollback fixture",mediaId:pendingPublic});
   await stop();await start(false);
+  assert.equal((await req(bob,media(pendingPublic))).status,404,"Explicitly held media stays held after disabling flag");
+  assert.equal((await req(alice,media(pendingPublic))).status,200);
   assert.equal((await req(bob,media(vid))).status,404,"Rejected media stays held after disabling flag");
   assert.equal((await req(bob,media(draft))).status,404);
   await json(alice,"/api/account","DELETE",{confirm:"reviewalice"});
