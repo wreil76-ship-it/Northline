@@ -2,6 +2,7 @@ import { createPasswordSession, publicUser, sessionResponse, type SessionUser } 
 import { hashPassword, newToken } from "@/lib/crypto";
 import { withTransaction } from "@/lib/db";
 import { lockFounderState, claimFounderSlot } from "@/lib/founder-badges";
+import { parseAdminHandles } from "@/lib/admin";
 import { error, readJson } from "@/lib/http";
 import { clientIp, hitRateLimit } from "@/lib/rate-limit";
 import { generateRecoveryCodes, hashRecoveryCodes, insertRecoveryCodes } from "@/lib/recovery";
@@ -42,8 +43,11 @@ export async function POST(request: Request) {
   const browserToken = existingBrowserToken ?? newToken();
   try {
     const user = await withTransaction(async (query) => {
+      // A configured owner handle must never be allocated by public signup,
+      // even if its original account was deleted or the handle was never registered.
+      // Match the normal duplicate response; do not expose the owner allowlist.
       const taken = await query("select 1 from users where handle = $1 or email = $2", [handle, email]);
-      if (taken.length > 0) return "taken" as const;
+      if (taken.length > 0 || parseAdminHandles().includes(handle)) return "taken" as const;
       if (await browserLinkedToSuspension(query, existingBrowserToken)) return "restricted" as const;
       const founderState = await lockFounderState(query);
       const founderBadge = await claimFounderSlot(query, founderState);

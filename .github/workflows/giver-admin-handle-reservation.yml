@@ -1,0 +1,41 @@
+name: Giv’er owner handle reservation
+on:
+  pull_request:
+    paths:
+      - 'src/app/api/auth/signup/**'
+      - 'src/lib/admin.ts'
+      - 'src/app/api/account/**'
+      - 'scripts/seed-isolated-owner.mjs'
+      - 'scripts/verify-admin-handle-reservation.mjs'
+      - '.github/workflows/giver-admin-handle-reservation.yml'
+permissions:
+  contents: read
+jobs:
+  reservation:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+      - run: npm ci
+      - run: npm run typecheck && npm run build
+      - name: Test reserved owner handles against isolated service
+        shell: bash
+        run: |
+          export DATA_DIR="$(mktemp -d)"
+          export PORT=3139
+          export BASE_URL=http://127.0.0.1:3139
+          export ADMIN_HANDLES=' @SyntheticOwner, @UnusedOwner '
+          unset DATABASE_URL FLY_APP_NAME CURSOR_APP_ID
+          node scripts/seed-isolated-owner.mjs syntheticowner
+          node node_modules/next/dist/bin/next start --hostname 127.0.0.1 --port "$PORT" >/tmp/giver-admin-handle-test.log 2>&1 &
+          server=$!
+          trap 'status=$?; if [ "$status" -ne 0 ]; then tail -n 45 /tmp/giver-admin-handle-test.log; fi; kill "$server" 2>/dev/null || true; rm -rf "$DATA_DIR"; exit "$status"' EXIT
+          for attempt in $(seq 1 60); do
+            if curl --connect-timeout 2 --max-time 5 --fail --silent "$BASE_URL/api/health" >/dev/null; then break; fi
+            sleep 1
+          done
+          curl --connect-timeout 2 --max-time 5 --fail --silent "$BASE_URL/api/health" >/dev/null
+          node scripts/verify-admin-handle-reservation.mjs
