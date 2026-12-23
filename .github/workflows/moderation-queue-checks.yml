@@ -2,6 +2,7 @@ name: Giv’er moderation queue checks
 on:
   pull_request:
     paths:
+      - 'src/lib/social.ts'
       - 'src/app/api/moderation/**'
       - 'src/app/moderation/**'
       - 'src/app/api/reports/**'

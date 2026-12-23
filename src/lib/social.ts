@@ -243,9 +243,9 @@ const UNAVAILABLE_QUOTE = {
 
 async function canViewQuote(viewer: SessionUser, row: PostRow): Promise<boolean> {
   if (!row.quote_of_id || !row.quote_author_id) return false;
-  if (row.quote_suspended && viewer.role !== "moderator") return false;
-  if (row.quote_removed && viewer.role !== "moderator" && row.quote_author_id !== viewer.id) return false;
-  if (row.quote_hidden && viewer.role !== "moderator" && row.quote_author_id !== viewer.id) return false;
+  // A quote is a public-facing reference, not a moderation surface. Even
+  // staff/owners who can inspect the source directly get the safe placeholder.
+  if (row.quote_suspended || row.quote_removed || row.quote_hidden) return false;
   if (await blockedEitherWay(viewer.id, row.quote_author_id)) return false;
   return canViewAuthor(viewer, row.quote_author_id, row.quote_visibility ?? "approved");
 }
