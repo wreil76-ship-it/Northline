@@ -85,6 +85,7 @@ try {
   assert.equal((await listing("viewer")).cabins.length,5);
   assert.ok((await listing("viewer")).cabins.every(c=>!c.joined));
   await post("viewer","Not joined",{cabinId:"hockey"},403);
+  await req("viewer","/api/cabins/hockey/posts","POST",{body:"Not joined"},403);
   await post("viewer","Invalid cabin",{cabinId:42},400);
   await post("viewer","Unknown cabin",{cabinId:"unknown"},404);
   assert.equal((await membership("publicactor","hockey")).cabin.joined,true);
@@ -92,7 +93,7 @@ try {
   assert.equal((await listing("publicactor")).cabins[0].id,"hockey");
   assert.equal((await cabin("viewer")).cabin.joined,false);
   assert.equal((await listing("viewer")).cabins.find(c=>c.id==="hockey").joined,false);
-  const visible=(await post("publicactor","Hockey fixture",{cabinId:"hockey"})).post;
+  const visible=(await req("publicactor","/api/cabins/hockey/posts","POST",{body:"Hockey fixture"},201)).post;
   assert.equal(visible.cabinId,"hockey");assert.equal(visible.cabinName,"Hockey");
   await membership("privateactor","hockey");
   const privatePost=(await post("privateactor","Private hockey fixture",{cabinId:"hockey"})).post;

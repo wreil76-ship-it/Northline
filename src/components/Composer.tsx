@@ -126,7 +126,7 @@ export function Composer({
         }
         setUploading(false);
       }
-      const result = await api<{ post: Post }>("/api/posts", {
+      const result = await api<{ post: Post }>(cabinId ? `/api/cabins/${encodeURIComponent(cabinId)}/posts` : "/api/posts", {
         method: "POST",
         body: JSON.stringify({
           body,
