@@ -5,6 +5,7 @@ import { api } from "@/lib/client";
 import { GiphyMedia } from "./GiphyMedia";
 import type { GiphyGif } from "@/lib/giphy-client";
 import { GifPicker } from "./GifPicker";
+import { MentionTextarea } from "./MentionTextarea";
 import type { Post } from "./PostCard";
 import { MAX_VIDEO_BYTES, VIDEO_ACCEPT } from "@/lib/video-limits";
 
@@ -135,14 +136,13 @@ export function Composer({
   return (
     <div className="composer">
       {quote ? <div className="quote small">Quoting @{quote.author.handle}: {quote.body.slice(0, 140)}</div> : null}
-      <textarea
-        ref={input}
-        aria-label={replyToId ? "Write a reply" : quote ? "Write a quote" : "Write a post"}
+      <MentionTextarea
+        input={input}
+        label={replyToId ? "Write a reply" : quote ? "Write a quote" : "Write a post"}
         disabled={busy}
-        value={body}
-        maxLength={2000}
-        onChange={(e) => {
-          setBody(e.target.value);
+        body={body}
+        onChange={(value) => {
+          setBody(value);
           if (pii.length) { setPii([]); setError(""); }
         }}
         placeholder={replyToId ? "Write a reply" : quote ? "Add your comment" : "What’s the word, eh?"}

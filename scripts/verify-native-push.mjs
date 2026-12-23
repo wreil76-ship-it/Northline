@@ -128,6 +128,9 @@ try {
     await push(receiver,off);await push(receiver,{...off,follower:true});
     await relate(sender,receiver,"follow");
     await sleep(300);assert.equal((await sent()).length,3); // duplicate follow not a new alert
+    await relate(sender,receiver,"unfollow");
+    await relate(sender,receiver,"follow");
+    await sleep(300);assert.equal((await sent()).length,3); // rapid re-follow does not produce another push
     await call(receiver.jar,"/api/auth/logout","POST",{});
     await call(receiver.jar,"/api/push","GET",undefined,401);
     await push(sender,{...off,dm:true}); // revoked token can now be rebound

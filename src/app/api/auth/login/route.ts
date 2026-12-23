@@ -4,14 +4,14 @@ import { sqlOne } from "@/lib/db";
 import { assertSameOrigin, error, readJson } from "@/lib/http";
 import { clientIp, hitRateLimit } from "@/lib/rate-limit";
 import { rememberSignupBrowser } from "@/lib/signup-safety";
-import { cleanText } from "@/lib/text";
+import { normalizeLogin } from "@/lib/text";
 
 export async function POST(request: Request) {
   const originError = assertSameOrigin(request);
   if (originError) return error(originError, 403);
   const body = await readJson(request);
   if (!body) return error("Invalid request.", 400);
-  const login = cleanText(body.login, 120).toLowerCase();
+  const login = normalizeLogin(body.login);
   if (
     (await hitRateLimit(`login-ip:${clientIp(request)}`, 20, 60_000)) ||
     (await hitRateLimit(`login:${login || "unknown"}`, 10, 60_000))
@@ -24,7 +24,7 @@ export async function POST(request: Request) {
   const user = await sqlOne<SessionUser & { password_hash: string }>(
     `select id, handle, display_name, email, bio, province, role, avatar_color, avatar_id, visibility,
             hide_follow_lists, search_indexable, mention_policy, reply_policy, suspended, warning_note,
-            created_at, founder_badge, password_hash
+            created_at, founder_badge, password_hash, age_band, age_declared_at, exists (select 1 from adult_policy_latch) as age_gate_active
      from users where handle = $1 or email = $1`,
     [login],
   );

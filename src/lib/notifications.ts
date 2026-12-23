@@ -1,6 +1,8 @@
+import { createHash } from "node:crypto";
 import { avatarUrl } from "./avatar-url";
 import { sql, sqlOne } from "./db";
 import type { Notification, NotificationInbox } from "./notification-types";
+import { publicAgeSql } from "./age-policy";
 
 function notBlockedOrMuted(id: string) {
   return `not exists (select 1 from blocks b where (b.blocker_id = $1 and b.blocked_id = ${id})
@@ -9,7 +11,7 @@ function notBlockedOrMuted(id: string) {
 }
 
 function conversationVisible(author: string, post: string) {
-  return `not ${author}.suspended and not ${post}.hidden and not ${post}.removed
+  return `not ${author}.suspended and ${publicAgeSql(author)} and not ${post}.hidden and not ${post}.removed
     and (${author}.visibility = 'public' or ${author}.id = $1
          or exists (select 1 from follows f where f.follower_id = $1
               and f.followee_id = ${author}.id and f.status = 'accepted'))
@@ -20,11 +22,15 @@ function conversationVisible(author: string, post: string) {
 
 // Derive alerts from live activity so deleted posts, removed reactions, mutes,
 // and follow approvals are reflected without copying post contents into an inbox.
-const CANDIDATES = `
-  with viewer as (select notifications_seen_at as seen_at, now() as through from users where id = $1),
+const CANDIDATES = () => `
+  with viewer as (select notifications_seen_at as seen_at,
+    follower_notifications_seen_at as follower_seen_at, now() as through from users where id = $1),
   bounds as (
     select case when $2::boolean then greatest(seen_at, through - interval '30 days')
-                else through - interval '30 days' end as since, through from viewer
+                else through - interval '30 days' end as since,
+           case when $2::boolean then greatest(follower_seen_at, through - interval '30 days')
+                else through - interval '30 days' end as follower_since,
+           through from viewer
   ),
   events as (
     select 'reaction'::text as kind, l.user_id as actor_id, l.post_id, l.created_at, l.reaction
@@ -45,11 +51,13 @@ const CANDIDATES = `
         and not exists (select 1 from posts own where own.id = p.reply_to_id and own.author_id = $1)
   ),
   visible as (
-    select e.kind, e.actor_id, e.post_id, e.created_at, e.reaction,
-           a.handle, a.display_name, a.founder_badge, a.avatar_color, a.avatar_id
+    select e.kind, e.actor_id, e.post_id, e.created_at, e.reaction, null::uuid as alert_id,
+           a.handle, a.display_name, a.founder_badge, a.avatar_color, a.avatar_id,
+           (a.visibility = 'public' or exists (select 1 from follows f where f.follower_id = $1
+              and f.followee_id = a.id and f.status = 'accepted')) as actor_profile_visible
     from events e join users a on a.id = e.actor_id
       join posts p on p.id = e.post_id join users u on u.id = p.author_id
-    where e.actor_id <> $1 and not a.suspended and ${notBlockedOrMuted("a.id")}
+    where e.actor_id <> $1 and not a.suspended and ${publicAgeSql("a")} and ${notBlockedOrMuted("a.id")}
       and ${conversationVisible("u", "p")}
       and (p.reply_to_id is null or (
         with recursive ancestors(id, reply_to_id, depth) as (
@@ -61,12 +69,23 @@ const CANDIDATES = `
         select bool_or(x.reply_to_id is null) and bool_and(${conversationVisible("au", "ap")})
           from ancestors x join posts ap on ap.id = x.id join users au on au.id = ap.author_id
       ))
+    union all
+    select 'follower'::text as kind, f.follower_id as actor_id, null::uuid as post_id, f.alerted_at as created_at, null as reaction, f.alert_id,
+           a.handle, a.display_name, a.founder_badge, a.avatar_color, a.avatar_id,
+           (a.visibility = 'public' or exists (select 1 from follows access where access.follower_id = $1
+              and access.followee_id = a.id and access.status = 'accepted')) as actor_profile_visible
+    from follows f join users a on a.id = f.follower_id cross join bounds
+    where $3::boolean and f.followee_id = $1 and f.follower_id <> $1 and f.status = 'accepted'
+      and f.alert_id is not null and f.alerted_at > follower_since and f.alerted_at <= through
+      and not a.suspended and ${publicAgeSql("a")} and ${notBlockedOrMuted("a.id")}
   )`;
 
 type Row = {
   kind: Notification["kind"] | null;
   actor_id: string;
-  post_id: string;
+  actor_profile_visible: boolean;
+  post_id: string | null;
+  alert_id: string | null;
   reaction: Notification["reaction"];
   handle: string;
   display_name: string;
@@ -78,38 +97,47 @@ type Row = {
   through: string;
 };
 
-export async function notificationInbox(userId: string): Promise<NotificationInbox> {
-  const rows = await sql<Row>(`${CANDIDATES}
-    select v.*, v.created_at > viewer.seen_at as unread,
+export async function notificationInbox(userId: string, includeFollowers = false): Promise<NotificationInbox> {
+  const rows = await sql<Row>(`${CANDIDATES()}
+    select v.*, v.created_at > case when v.kind = 'follower' then viewer.follower_seen_at else viewer.seen_at end as unread,
            to_char(viewer.through at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as through
     from viewer left join lateral (
       select * from visible order by created_at desc, kind, post_id, actor_id limit 50
-    ) v on true`, [userId, false]);
+    ) v on true`, [userId, false, includeFollowers]);
   return {
     through: rows[0]?.through ?? "",
     items: rows.flatMap((row): Notification[] => row.kind ? [{
-      id: `${row.kind}:${row.post_id}:${row.actor_id}`,
+      // Keep the activity item but do not leak a private actor reference in its key.
+      id: row.alert_id ?? (row.actor_profile_visible ? `${row.kind}:${row.post_id}:${row.actor_id}` : createHash("sha256").update(`${row.kind}:${row.post_id}:${row.actor_id}`).digest("hex")),
       kind: row.kind,
       postId: row.post_id,
       reaction: row.reaction,
-      handle: row.handle,
-      displayName: row.display_name,
-      founderBadge: Boolean(row.founder_badge),
-      avatarColor: row.avatar_color,
-      avatarUrl: avatarUrl(row.handle, row.avatar_id),
+      handle: row.actor_profile_visible ? row.handle : "",
+      displayName: row.actor_profile_visible ? row.display_name : "A member",
+      founderBadge: row.actor_profile_visible && Boolean(row.founder_badge),
+      avatarColor: row.actor_profile_visible ? row.avatar_color : "#777777",
+      avatarUrl: row.actor_profile_visible ? avatarUrl(row.handle, row.avatar_id) : null,
+      actorProfile: row.actor_profile_visible ? {
+        id: row.actor_id, handle: row.handle, displayName: row.display_name,
+        founderBadge: Boolean(row.founder_badge), avatarColor: row.avatar_color,
+        avatarUrl: avatarUrl(row.handle, row.avatar_id),
+      } : null,
       createdAt: new Date(row.created_at).toISOString(),
       unread: row.unread,
     }] : []),
   };
 }
 
-export async function notificationUnreadCount(userId: string) {
-  const row = await sqlOne<{ n: string }>(`${CANDIDATES}
-    select count(*)::text as n from (select 1 from visible limit 100) capped`, [userId, true]);
+export async function notificationUnreadCount(userId: string, includeFollowers = false) {
+  const row = await sqlOne<{ n: string }>(`${CANDIDATES()}
+    select count(*)::text as n from (select 1 from visible limit 100) capped`, [userId, true, includeFollowers]);
   return Number(row?.n ?? 0);
 }
 
-export async function markNotificationsRead(userId: string, through: string) {
-  await sql(`update users set notifications_seen_at = greatest(notifications_seen_at, least(now(), $2::timestamptz))
-             where id = $1`, [userId, through]);
+export async function markNotificationsRead(userId: string, through: string, includeFollowers = false) {
+  await sql(`update users set notifications_seen_at = greatest(notifications_seen_at, least(now(), $2::timestamptz)),
+               follower_notifications_seen_at = case when $3::boolean
+                 then greatest(follower_notifications_seen_at, least(now(), $2::timestamptz))
+                 else follower_notifications_seen_at end
+             where id = $1`, [userId, through, includeFollowers]);
 }

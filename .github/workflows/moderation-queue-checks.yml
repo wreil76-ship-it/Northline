@@ -32,6 +32,7 @@ jobs:
           export BASE_URL=http://127.0.0.1:3118
           export ADMIN_HANDLES=queueowner
           unset DATABASE_URL
+          node scripts/seed-isolated-owner.mjs queueowner
           npm start > /tmp/giver-moderation.log 2>&1 &
           server=$!
           trap 'status=$?; if [ "$status" -ne 0 ]; then tail -n 45 /tmp/giver-moderation.log; fi; kill "$server" 2>/dev/null || true; rm -rf "$DATA_DIR"; exit "$status"' EXIT

@@ -5,6 +5,7 @@ import { hitRateLimit } from "@/lib/rate-limit";
 import { processImage, readUploadedImage } from "@/lib/images";
 import { mediaStorageWouldExceed, removeStoredMedia, saveProcessedMedia } from "@/lib/avatars";
 import { avatarUrl } from "@/lib/avatar-url";
+import { mediaReviewEnabled } from "@/lib/media-review";
 
 export async function POST(request: Request) {
   const session = await requireUser(request, { mutate: true });
@@ -50,6 +51,7 @@ export async function POST(request: Request) {
       avatarId,
       avatarUrl: avatarUrl(session.user.handle, avatarId),
       metadataStripped: true,
+      ...(mediaReviewEnabled() ? { reviewStatus: "pending" } : {}),
       width: processed.width,
       height: processed.height,
     },

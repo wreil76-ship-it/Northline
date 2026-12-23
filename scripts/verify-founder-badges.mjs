@@ -3,6 +3,8 @@ import { randomBytes } from "node:crypto";
 import { readdir, readFile, mkdir } from "node:fs/promises";
 import path from "node:path";
 import { PGlite } from "@electric-sql/pglite";
+import { hashPassword } from "../src/lib/crypto.ts";
+const ownerPassword = "Local-isolated-owner-1A!";
 
 const base = process.env.BASE_URL ?? "http://127.0.0.1:3121";
 const scenario = process.argv[3] ?? process.argv[2];
@@ -31,6 +33,7 @@ if (process.argv[2] === "prepare") {
     await db.query("insert into users(id,handle,display_name,email,password_hash,created_at) values($1,$2,$2,$3,'synthetic-unusable','2026-01-01T00:00:00Z')",[id,handle,handle+"@giver.test"]);
   }
   await db.query("insert into users(id,handle,display_name,email,password_hash,created_at) values('00000000-0000-4000-8000-000000000001',$1,$1,$2,'synthetic-unusable','2026-01-01T00:00:00Z')",[fixture,fixture+"@giver.test"]);
+  await db.query("insert into users(handle,display_name,email,password_hash) values($1,$1,$2,$3)",["founderowner","founderowner@giver.test",await hashPassword(ownerPassword)]);
   await db.close();
   console.log("Prepared isolated "+scenario+" legacy cohort.");
   process.exit(0);
@@ -61,7 +64,10 @@ async function signup(handle) {
   assert.equal(r.data.user.role,"user");
   return {jar,handle,id:r.data.user.id,founder:r.data.user.founderBadge};
 }
-const owner=await signup("founderowner");
+const ownerJar = new Map();
+const ownerLogin = await request(ownerJar, "/api/auth/login", "POST", {login:"founderowner",password:ownerPassword});
+assert.equal(ownerLogin.status,200);
+const owner = {jar:ownerJar,handle:"founderowner",id:ownerLogin.data.user.id,founder:ownerLogin.data.user.founderBadge};
 assert.equal(owner.founder,false,"Unactivated cohort must never issue badges");
 const activation="/api/admin/founder-badges";
 const payload={confirm:"ACTIVATE FIRST 100",cohort:"existing-members-at-activation",excludeHandles:[fixture]};

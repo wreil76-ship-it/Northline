@@ -4,6 +4,7 @@ import { after } from "next/server";
 import { sql, sqlOne, withTransaction } from "./db";
 import { SESSION_IDLE_MS, SESSION_MAX_AGE_MS } from "./limits";
 import { allowedToReceive } from "./direct-messages";
+import { adultContactSql } from "./age-policy";
 
 export type PushKind = "dm" | "reply" | "follower";
 type Environment = "production" | "sandbox";
@@ -15,7 +16,7 @@ const TOPIC = "ca.joingiver.app";
 const sessionMax = Math.floor(Math.min(SESSION_MAX_AGE_MS, 14 * 24 * 60 * 60 * 1000) / 1000);
 const sessionIdle = Math.floor(SESSION_IDLE_MS / 1000);
 const active = (session: string, user: string) => `
-  ${session}.revoked_at is null and not ${user}.suspended
+  ${session}.revoked_at is null and not ${user}.suspended and ${adultContactSql(user)}
   and ${session}.created_at >= now() - (${sessionMax} * interval '1 second')
   and ${session}.last_seen_at >= now() - (${sessionIdle} * interval '1 second')`;
 type Configuration = { team: string; keyId: string; key: KeyObject; environment: Environment; host: string };
@@ -84,13 +85,13 @@ export async function setPushPreferences(sessionId: string, memberId: string, to
   }).catch(() => false);
 }
 
-type Event = { kind: "dm" | "reply"; id: string } | { kind: "follower"; actorId: string; recipientId: string };
+type Event = { kind: "dm" | "reply"; id: string } | { kind: "follower"; actorId: string; recipientId: string; alert: string };
 type Device = { session_id: string; token: string };
 const notBlockedOrMuted = (viewer: string, actor: string) => `
   not exists (select 1 from blocks b where (b.blocker_id = ${viewer} and b.blocked_id = ${actor}) or (b.blocked_id = ${viewer} and b.blocker_id = ${actor}))
   and not exists (select 1 from mutes m where m.muter_id = ${viewer} and m.muted_id = ${actor})`;
 const visible = (viewer: string, author: string, post: string) => `
-  not ${author}.suspended and not ${post}.hidden and not ${post}.removed
+  not ${author}.suspended and ${adultContactSql(author)} and not ${post}.hidden and not ${post}.removed
   and (${author}.visibility = 'public' or ${author}.id = ${viewer} or exists (
     select 1 from follows f where f.follower_id = ${viewer} and f.followee_id = ${author}.id and f.status = 'accepted'))
   and ${notBlockedOrMuted(viewer, `${author}.id`)}
@@ -105,7 +106,7 @@ export async function eligibleRecipient(event: Event): Promise<string | null> {
     result = await sqlOne<{ recipient: string }>(`select d.recipient_id as recipient from direct_messages d
       join users recipient on recipient.id = d.recipient_id join users actor on actor.id = d.sender_id
       where d.id = $1 and d.unread and d.created_at > now() - interval '1 minute'
-      and not recipient.suspended and not actor.suspended
+      and not recipient.suspended and not actor.suspended and ${adultContactSql("recipient")} and ${adultContactSql("actor")}
       and ${allowedToReceive("actor.id", "recipient")}
       and ${notBlockedOrMuted("recipient.id", "actor.id")}
       and not exists (select 1 from muted_keywords k where k.user_id = recipient.id and position(lower(k.phrase) in lower(d.body)) > 0)`, [event.id]);
@@ -113,8 +114,10 @@ export async function eligibleRecipient(event: Event): Promise<string | null> {
     result = await sqlOne<{ recipient: string }>(`select f.followee_id as recipient from follows f
       join users recipient on recipient.id = f.followee_id join users actor on actor.id = f.follower_id
       where f.follower_id = $1 and f.followee_id = $2 and f.status = 'accepted'
-      and not recipient.suspended and not actor.suspended
-      and ${notBlockedOrMuted("recipient.id", "actor.id")}`, [event.actorId, event.recipientId]);
+      and f.alerted_at = $3::timestamptz and f.alerted_at > now() - interval '1 minute'
+      and f.alerted_at > recipient.follower_notifications_seen_at
+      and not recipient.suspended and not actor.suspended and ${adultContactSql("recipient")} and ${adultContactSql("actor")}
+      and ${notBlockedOrMuted("recipient.id", "actor.id")}`, [event.actorId, event.recipientId, event.alert]);
   } else {
     result = await sqlOne<{ recipient: string }>(`select parent.author_id as recipient
       from posts reply join posts parent on parent.id = reply.reply_to_id

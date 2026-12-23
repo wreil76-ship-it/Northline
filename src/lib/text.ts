@@ -1,3 +1,5 @@
+import { explicitMentions } from "./mention-text";
+
 const HANDLE_RE = /^[a-z0-9._]{3,20}$/;
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -8,6 +10,14 @@ export function cleanText(value: unknown, max: number): string {
 
 export function normalizeHandle(value: unknown): string {
   return cleanText(value, 20).toLowerCase();
+}
+
+// Login accepts the form users see beside their profile name. Strip only a
+// single leading @ from a syntactically valid handle; keep existing email
+// normalization and reject malformed identifiers via the normal lookup.
+export function normalizeLogin(value: unknown): string {
+  const login = cleanText(value, 120).toLowerCase();
+  return login.startsWith("@") && isValidHandle(login.slice(1)) ? login.slice(1) : login;
 }
 
 export function isValidHandle(handle: string): boolean {
@@ -24,8 +34,7 @@ export function extractHashtags(body: string): string[] {
 }
 
 export function extractMentions(body: string): string[] {
-  const found = body.match(/@[a-zA-Z0-9._]{3,20}/g) ?? [];
-  return [...new Set(found.map((m) => m.slice(1).toLowerCase()))];
+  return explicitMentions(body);
 }
 
 export function passwordProblem(password: string): string | null {

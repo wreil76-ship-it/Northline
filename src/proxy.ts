@@ -3,6 +3,7 @@ import type { NextRequest } from "next/server";
 import { isAdminUser } from "./lib/admin";
 import { GIPHY_MEDIA_CSP } from "./lib/giphy-id";
 import { getSession } from "./lib/auth";
+import { ownAgePolicy, restrictedPathAllowed } from "./lib/age-policy";
 import { isIndexablePage, PUBLIC_CRAWLER_FILES } from "./lib/public-pages";
 
 const SESSION_COOKIE = "nl_session";
@@ -10,6 +11,16 @@ const SESSION_COOKIE = "nl_session";
 export async function proxy(request: NextRequest) {
   const nonce = Buffer.from(crypto.randomUUID()).toString("base64");
   const path = request.nextUrl.pathname;
+  if (request.cookies.get(SESSION_COOKIE)?.value) {
+    const session = await getSession(request);
+    if (session && !restrictedPathAllowed(request.method, path, ownAgePolicy(session.user).access)) {
+      const restricted = path.startsWith("/api")
+        ? NextResponse.json({ error: "Open joingiver.ca in your browser to confirm adult eligibility or manage your account." }, { status: 403, headers: { "Cache-Control": "private, no-store" } })
+        : NextResponse.redirect(new URL("/", request.url));
+      restricted.headers.set("X-Robots-Tag", "noindex, nofollow");
+      return applySecurityHeaders(restricted, nonce);
+    }
+  }
   const adminPath = path === "/admin" || path.startsWith("/api/admin");
   if (adminPath) {
     const denied = await adminDeniedResponse(request, path);
