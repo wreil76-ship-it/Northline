@@ -37,13 +37,19 @@ export function EmailRecovery() {
     } finally { setBusy(false); }
   }
 
-  async function changePassword() {
+  async function changePassword(fields: FormData) {
     setNotice(""); setError("");
-    if (password !== confirm) { setError("Your passwords do not match."); return; }
+    // Some password managers update the DOM without firing React's onChange.
+    // Hash the values actually displayed/submitted, never stale state.
+    const submitted = fields.get("new-password");
+    const confirmation = fields.get("confirm-password");
+    if (typeof submitted !== "string" || submitted !== confirmation) {
+      setError("Your passwords do not match."); return;
+    }
     setBusy(true);
     try {
       const data = await api<{ message: string }>("/api/auth/reset", {
-        method: "POST", body: JSON.stringify({ token, password }),
+        method: "POST", body: JSON.stringify({ token, password: submitted }),
       });
       setNotice(data.message);
       setPassword(""); setConfirm(""); setToken(""); setFinished(true);
@@ -57,10 +63,10 @@ export function EmailRecovery() {
       <h1 id="recovery-title">Reset your password</h1>
       {!ready ? <p role="status">Opening password recovery…</p> : null}
       {ready && !finished && token ? (
-        <form onSubmit={(event) => { event.preventDefault(); void changePassword(); }}>
+        <form onSubmit={(event) => { event.preventDefault(); void changePassword(new FormData(event.currentTarget)); }}>
           <p className="small muted">Use at least 10 characters, with a letter and a number. The link works once and expires after 30 minutes.</p>
-          <label>New password<input className="field" type="password" autoComplete="new-password" required minLength={10} maxLength={128} value={password} onChange={(e) => setPassword(e.target.value)} /></label>
-          <label>Confirm password<input className="field" type="password" autoComplete="new-password" required minLength={10} maxLength={128} value={confirm} onChange={(e) => setConfirm(e.target.value)} /></label>
+          <label>New password<input className="field" name="new-password" type="password" autoComplete="new-password" required minLength={10} maxLength={128} value={password} onChange={(e) => setPassword(e.target.value)} /></label>
+          <label>Confirm password<input className="field" name="confirm-password" type="password" autoComplete="new-password" required minLength={10} maxLength={128} value={confirm} onChange={(e) => setConfirm(e.target.value)} /></label>
           <button className="primary" type="submit" disabled={busy || available !== true}>{busy ? "Updating password…" : "Update password"}</button>
           {available === false ? <p className="small muted">Email recovery isn't available right now.</p> : null}
           <button className="ghost" type="button" disabled={busy} onClick={() => { setToken(""); setPassword(""); setConfirm(""); setError(""); setNotice(""); }}>Request another link</button>

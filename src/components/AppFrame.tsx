@@ -402,7 +402,7 @@ function Landing({
     }
   }
 
-  async function resetPassword() {
+  async function resetPassword(fields: FormData) {
     setError("");
     setNotice("");
     try {
@@ -410,9 +410,9 @@ function Landing({
       const data = await api<{ message?: string }>("/api/auth/reset", {
         method: "POST",
         body: JSON.stringify({
-          login: form.login,
-          recoveryCode: form.recoveryCode,
-          password: form.newPassword,
+          login: fields.get("username"),
+          recoveryCode: fields.get("recovery-code"),
+          password: fields.get("new-password"),
         }),
       });
       setForm({ ...form, password: "", recoveryCode: "", newPassword: "" });
@@ -443,11 +443,13 @@ function Landing({
           <form
             onSubmit={(e) => {
               e.preventDefault();
-              submit("/api/auth/login", { login: form.login, password: form.password });
+              const credentials = new FormData(e.currentTarget);
+              // Read the fields at submission to respect browser/password-manager autofill.
+              submit("/api/auth/login", { login: credentials.get("username"), password: credentials.get("password") });
             }}
           >
-            <input className="field" placeholder="Handle or email" value={form.login} onChange={(e) => setForm({ ...form, login: e.target.value })} />
-            <input className="field" type="password" placeholder="Password" value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} />
+            <input className="field" type="text" name="username" autoComplete="username" autoCapitalize="none" autoCorrect="off" spellCheck={false} aria-label="Email or @username" placeholder="Email or @username" value={form.login} onChange={(e) => setForm({ ...form, login: e.target.value })} />
+            <input className="field" name="password" type="password" autoComplete="current-password" aria-label="Password" placeholder="Password" value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} />
             <button className="primary" type="submit">Sign in</button>
           </form>
         ) : null}
@@ -470,15 +472,15 @@ function Landing({
           <form
             onSubmit={(e) => {
               e.preventDefault();
-              resetPassword();
+              resetPassword(new FormData(e.currentTarget));
             }}
           >
             <p className="small muted">
-              Enter your handle or email, one unused recovery code, and a new password. Use at least 10 characters, with a letter and a number.
+              Enter your email or username (with or without @), one unused recovery code, and a new password. Use at least 10 characters, with a letter and a number.
             </p>
-            <input className="field" placeholder="Handle or email" value={form.login} onChange={(e) => setForm({ ...form, login: e.target.value })} />
-            <input className="field" placeholder="Recovery code" value={form.recoveryCode} onChange={(e) => setForm({ ...form, recoveryCode: e.target.value })} />
-            <input className="field" type="password" placeholder="New password" value={form.newPassword} onChange={(e) => setForm({ ...form, newPassword: e.target.value })} />
+            <input className="field" type="text" name="username" autoComplete="username" autoCapitalize="none" autoCorrect="off" spellCheck={false} aria-label="Email or @username" placeholder="Email or @username" value={form.login} onChange={(e) => setForm({ ...form, login: e.target.value })} />
+            <input className="field" name="recovery-code" autoComplete="off" autoCapitalize="characters" autoCorrect="off" placeholder="Recovery code" value={form.recoveryCode} onChange={(e) => setForm({ ...form, recoveryCode: e.target.value })} />
+            <input className="field" name="new-password" autoComplete="new-password" type="password" placeholder="New password" value={form.newPassword} onChange={(e) => setForm({ ...form, newPassword: e.target.value })} />
             <button className="primary" type="submit">Update password</button>
             <a className="ghost" href="/reset-password">Send a reset link by email instead</a>
           </form>
