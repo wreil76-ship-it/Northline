@@ -7,7 +7,9 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { spawn } from "node:child_process";
 import { createServer } from "node:net";
-import { chromium } from "playwright";
+import { createRequire } from "node:module";
+const browserRequire = createRequire(resolve(process.env.PLAYWRIGHT_DRIVER_PATH ?? ".", "package.json"));
+const { chromium } = browserRequire("playwright");
 
 const dir = await mkdtemp(join(tmpdir(), "giver-discovery-fixtures-"));
 const db = new PGlite(join(dir, "db"));
