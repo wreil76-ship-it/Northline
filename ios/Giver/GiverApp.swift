@@ -711,7 +711,7 @@ struct FeedScreen: View {
             let result = try await model.api.feed(selection, canadaOnly: canadaOnly)
             guard !Task.isCancelled, request == generation else { return }
             var ids = Set<String>()
-            let visible = result.filter { !hiddenAuthors.contains($0.author.id) && !model.deletedPostIDs.contains($0.id) && ids.insert($0.id).inserted }
+            let visible = result.filter { $0.replyToId == nil && !hiddenAuthors.contains($0.author.id) && !model.deletedPostIDs.contains($0.id) && ids.insert($0.id).inserted }
             let now = Date().timeIntervalSince1970
             seen = (UserDefaults.standard.dictionary(forKey: seenKey) as? [String: Double] ?? seen).filter { $0.value > now - 604800 && $0.value <= now }
             posts = selection == .campfire ? orderCampfire(visible, seen: Set(seen.keys)) : visible
@@ -723,6 +723,10 @@ struct PostTile: View {
     let member: Member
     @State var post: Post
     var didBlock: (Member) -> Void = { _ in }
+    var didReply: () -> Void = {}
+    @State private var replying = false
+    @State private var replyIncrement = 0
+    @State private var replySent = false
     @State private var status: String?
     @State private var busy = false
     @State private var report: ReportTarget?
@@ -812,12 +816,19 @@ struct PostTile: View {
                             Label(String(post.boostCount ?? 0), systemImage: "arrow.2.squarepath")
                                 .foregroundStyle(post.boosted == true ? GiverColors.accent : GiverColors.muted)
                         }
-                        NavigationLink { AnyView(ThreadScreen(model: model, member: member, id: post.id, initialPost: post)) } label: {
-                            Label(String(post.replyCount), systemImage: "bubble")
-                        }
+                        Button { replying = true; replySent = false } label: {
+                            Label("Reply \(post.replyCount + replyIncrement)", systemImage: "bubble")
+                        }.disabled(post.hidden == true || post.removed == true).accessibilityLabel("Reply")
                         Button { update("bookmark") } label: { Image(systemName: post.bookmarked == true ? "bookmark.fill" : "bookmark") }
                             .accessibilityLabel("Bookmark")
                     }.font(.caption).foregroundStyle(GiverColors.muted).buttonStyle(.plain).frame(minHeight: 36)
+                    if replying && post.hidden != true && post.removed != true {
+                        ComposeScreen(model: model, replyToId: post.id, inlineCancel: { replying = false }) {
+                            replying = false; replyIncrement += 1; replySent = true; didReply()
+                        }
+                    } else if replySent {
+                        Label("Reply posted", systemImage: "checkmark.circle").font(.caption).foregroundStyle(GiverColors.accent)
+                    }
                     if post.canSuggestNote == true && post.hidden != true {
                         Button("Suggest a Context Note") { suggest = true }
                             .font(.caption).buttonStyle(.plain).foregroundStyle(GiverColors.accent).padding(.vertical, 6)
@@ -874,6 +885,9 @@ struct PostTile: View {
             Button("Cancel", role: .cancel) {}
         } message: { Text("The post will be removed from Giv’er. This cannot be undone.") }
         .task(id: post.id) {
+            #if DEBUG
+            if ProcessInfo.processInfo.arguments.contains("--giver-preview-inline-reply"), post.id == "00000000-0000-4000-8000-000000000001" { replying = true }
+            #endif
             guard member.id != post.author.id, post.hidden != true, post.removed != true else { return }
             do { try await Task.sleep(for: .milliseconds(800)) } catch { return }
             if let count = try? await model.api.viewedOnce(post.id), !Task.isCancelled { views = count }
@@ -883,7 +897,7 @@ struct PostTile: View {
         guard !busy else { return }; busy = true
         Task {
             defer { busy = false }
-            do { post = try await model.api.react(post.id, action: action, reaction: reaction) }
+            do { post = try await model.api.react(post.id, action: action, reaction: reaction); replyIncrement = 0 }
             catch { model.present(error) }
         }
     }
@@ -907,6 +921,7 @@ struct ComposeScreen: View {
     @ObservedObject var model: AppModel
     var replyToId: String? = nil
     var quoteOfId: String? = nil
+    var inlineCancel: (() -> Void)? = nil
     let didPublish: () -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var bodyText = ""
@@ -924,12 +939,37 @@ struct ComposeScreen: View {
     @State private var replyControl = "everyone"
 
     var body: some View {
-        NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    TextEditor(text: $bodyText).frame(minHeight: 125).scrollContentBackground(.hidden)
+        Group {
+            if inlineCancel != nil { fields }
+            else {
+                NavigationStack {
+                    ScrollView { fields }.background(GiverColors.bg)
+                        .navigationTitle(replyToId != nil ? "Reply" : "New post").navigationBarTitleDisplayMode(.inline)
+                        .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.disabled(waiting) } }
+                }.interactiveDismissDisabled(waiting)
+            }
+        }
+        .task { replyControl = model.member?.replyPolicy ?? "everyone" }
+        .sheet(isPresented: $gifPicker) {
+            NativeGIFPicker(api: model.api) { gif in
+                photoItem = nil; photo = nil; photoData = nil; videoData = nil; uploaded = nil; preparingMedia = false
+                selectedGIF = gif
+            }
+        }
+        .task(id: photoItem) { await prepareAttachment() }
+    }
+    private var fields: some View {
+        VStack(alignment: .leading, spacing: 12) {
+                    if let inlineCancel {
+                        HStack {
+                            Text("Write a reply").font(.subheadline.bold())
+                            Spacer()
+                            Button("Cancel", action: inlineCancel).disabled(waiting).foregroundStyle(GiverColors.muted)
+                        }
+                    }
+                    TextEditor(text: $bodyText).frame(height: inlineCancel == nil ? 125 : 94).scrollContentBackground(.hidden)
                         .padding(8).overlay(RoundedRectangle(cornerRadius: 12).stroke(GiverColors.line))
-                        .accessibilityLabel("Post text")
+                        .accessibilityLabel(replyToId == nil ? "Post text" : "Reply text")
                     Text("\(bodyText.count) / 2000").font(.caption).foregroundStyle(GiverColors.muted)
                     if let photo {
                         Image(uiImage: photo).resizable().scaledToFit().frame(maxHeight: 220)
@@ -959,18 +999,10 @@ struct ComposeScreen: View {
                     if let errorText { Text(errorText).foregroundStyle(.red) }
                     Button { submit() } label: { GiverPill(title: waiting ? "Posting…" : "Full Send", selected: true).frame(maxWidth: .infinity, alignment: .trailing) }
                         .disabled(waiting || preparingMedia || (bodyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && photoData == nil && videoData == nil && selectedGIF == nil && quoteOfId == nil) || bodyText.count > 2000)
-                }.padding(18).disabled(waiting)
-            }.background(GiverColors.bg).navigationTitle(replyToId != nil ? "Reply" : "New post").navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.disabled(waiting) } }
-            .interactiveDismissDisabled(waiting)
-            .task { replyControl = model.member?.replyPolicy ?? "everyone" }
-            .sheet(isPresented: $gifPicker) {
-                NativeGIFPicker(api: model.api) { gif in
-                    photoItem = nil; photo = nil; photoData = nil; videoData = nil; uploaded = nil; preparingMedia = false
-                    selectedGIF = gif
-                }
-            }
-            .task(id: photoItem) {
+        }.padding(inlineCancel == nil ? 18 : 10).disabled(waiting)
+            .background(GiverColors.bg, in: RoundedRectangle(cornerRadius: 12))
+    }
+    private func prepareAttachment() async {
                 guard let photoItem else { return }
                 errorText = nil; uploaded = nil; photo = nil; photoData = nil; videoData = nil; selectedGIF = nil
                 preparingMedia = true
@@ -995,10 +1027,10 @@ struct ComposeScreen: View {
                     errorText = "Photo is too large."; return
                 }
                 photo = resized; photoData = jpg
-            }
-        }
     }
     private func submit() {
+        guard !waiting else { return }
+        errorText = nil
         waiting = true
         Task {
             defer { waiting = false }
@@ -1006,9 +1038,9 @@ struct ComposeScreen: View {
                 if let photoData, uploaded == nil { uploaded = try await model.api.uploadPhoto(photoData) }
                 if let videoData, uploaded == nil { uploaded = try await model.api.uploadVideo(videoData) }
                 try await model.api.publish(bodyText, replyControl: replyControl, mediaId: uploaded, replyToId: replyToId, quoteOfId: quoteOfId, giphyId: selectedGIF?.id)
-                didPublish(); dismiss()
+                didPublish(); if inlineCancel == nil { dismiss() }
             } catch {
-                if (error as? APIError)?.status == 401 { dismiss(); model.present(error) }
+                if (error as? APIError)?.status == 401 { if let inlineCancel { inlineCancel() } else { dismiss() }; model.present(error) }
                 else { errorText = error.localizedDescription }
             }
         }
@@ -1054,7 +1086,6 @@ struct ThreadScreen: View {
     // thread and its permissions before showing actions and replies.
     var initialPost: Post? = nil
     @State private var data: ThreadResponse?
-    @State private var reply = false
     @State private var failed = false
     var body: some View {
         ScrollView {
@@ -1065,18 +1096,17 @@ struct ThreadScreen: View {
                         if let parent = data.parent, !model.deletedPostIDs.contains(parent.id) {
                             Text("Original post").font(.caption).foregroundStyle(GiverColors.muted)
                                 .frame(maxWidth: .infinity, alignment: .leading).padding(12)
-                            PostTile(model: model, member: member, post: parent, didBlock: { _ in Task { await load() } })
+                            PostTile(model: model, member: member, post: parent, didBlock: { _ in Task { await load() } }, didReply: { Task { await load() } })
                             Text("Reply").font(.caption).foregroundStyle(GiverColors.muted)
                                 .frame(maxWidth: .infinity, alignment: .leading).padding(12)
                         } else {
                             Text("Original post unavailable").font(.caption).foregroundStyle(GiverColors.muted).padding(12)
                         }
                     }
-                    PostTile(model: model, member: member, post: data.post, didBlock: { _ in Task { await load() } })
-                    Button("Write a reply") { reply = true }.padding()
+                    PostTile(model: model, member: member, post: data.post, didBlock: { _ in Task { await load() } }, didReply: { Task { await load() } })
                     ForEach(data.replies.filter { !model.deletedPostIDs.contains($0.id) }) { post in
                         Divider()
-                        PostTile(model: model, member: member, post: post, didBlock: { _ in Task { await load() } })
+                        PostTile(model: model, member: member, post: post, didBlock: { _ in Task { await load() } }, didReply: { Task { await load() } })
                     }
                 } else if failed { Text("This conversation is unavailable.").padding() }
                 else {
@@ -1095,7 +1125,6 @@ struct ThreadScreen: View {
                 if ids.contains(id) { dismiss() }
                 else { Task { await load() } }
             }
-            .sheet(isPresented: $reply) { ComposeScreen(model: model, replyToId: id) { Task { await load() } } }
     }
     private func load() async {
         do { data = try await model.api.thread(id); failed = false }

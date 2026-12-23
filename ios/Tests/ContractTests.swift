@@ -392,3 +392,61 @@ extension ContractTests {
         } catch let error as APIError { XCTAssertEqual(error.status, 400) }
     }
 }
+
+
+private final class InlineReplyProtocol: URLProtocol {
+    override class func canInit(with request: URLRequest) -> Bool { request.url?.host == "inline-reply.example.invalid" }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        guard let url = request.url else { return }
+        var status = 200
+        var payload = #"{"ok":true}"#
+        if url.path == "/api/me" {
+            payload = #"{"csrf":"fixture-only","user":{"id":"viewer","handle":"viewer","displayName":"Viewer"}}"#
+        } else if url.path == "/api/posts" && request.httpMethod == "POST" {
+            var body = request.httpBody
+            if body == nil, let stream = request.httpBodyStream {
+                stream.open(); defer { stream.close() }
+                var data = Data(), bytes = [UInt8](repeating: 0, count: 1024)
+                while stream.hasBytesAvailable {
+                    let n = stream.read(&bytes, maxLength: bytes.count)
+                    if n <= 0 { break }
+                    data.append(contentsOf: bytes.prefix(n))
+                }
+                body = data
+            }
+            let fields = body.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: String] } ?? [:]
+            let valid = fields["replyToId"] == "clicked-post" && fields["quoteOfId"] == nil &&
+                fields["replyControl"] == "everyone" &&
+                request.value(forHTTPHeaderField: "X-CSRF-Token") == "fixture-only"
+            if !valid { status = 400; payload = #"{"error":"Wrong reply target or missing authorization"}"# }
+            else if fields["body"] == "blocked" { status = 403; payload = #"{"error":"Reply not allowed"}"# }
+            else if fields["body"] == "text" && fields["giphyId"] == nil && fields["mediaId"] == nil {}
+            else if fields["body"] == "" && fields["giphyId"] == "Abc123" && fields["mediaId"] == nil {}
+            else if fields["body"] == "" && fields["mediaId"] == "uploaded-media" && fields["giphyId"] == nil {}
+            else { status = 400; payload = #"{"error":"Wrong attachment fields"}"# }
+        } else {
+            status = 404; payload = #"{"error":"Unexpected endpoint"}"#
+        }
+        let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: ["Content-Type":"application/json"])!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data(payload.utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+    override func stopLoading() {}
+}
+
+extension ContractTests {
+    @MainActor func testInlineReplyUsesClickedTargetAndPreservesAttachmentsAndPermissionErrors() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [InlineReplyProtocol.self]
+        let api = GiverAPI(base: URL(string: "https://inline-reply.example.invalid")!, configuration: config)
+        try await api.publish("text", replyControl: "everyone", replyToId: "clicked-post")
+        try await api.publish("", replyControl: "everyone", replyToId: "clicked-post", giphyId: "Abc123")
+        try await api.publish("", replyControl: "everyone", mediaId: "uploaded-media", replyToId: "clicked-post")
+        do {
+            try await api.publish("blocked", replyControl: "everyone", replyToId: "clicked-post")
+            XCTFail("Rejected reply must retain an error")
+        } catch let error as APIError { XCTAssertEqual(error.status, 403) }
+    }
+}
