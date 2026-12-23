@@ -1,0 +1,55 @@
+name: Giv’er Live pilot watchdog and mock media
+on:
+  pull_request:
+    branches: [main]
+    paths: ['src/app/live-pilot/**','src/app/api/live-pilot/**','src/lib/live-pilot-*.ts','src/lib/livekit-build-control.ts','src/proxy.ts','scripts/live-pilot-watchdog.mjs','scripts/verify-live*.mjs','migrations/099_live_pilot.sql','package*.json','.github/workflows/live-pilot-checks.yml']
+permissions:
+  contents: read
+jobs:
+  pilot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: giver_pilot_test
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: test-only
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgres://postgres:test-only@127.0.0.1:5432/giver_pilot_test
+      ADMIN_HANDLES: pilotowner
+      GIVER_LIVE_PILOT_MODE: mock
+      GIVER_LIVE_PILOT_LOOPBACK: '1'
+      GIVER_LIVE_MOCK_PROVIDER_FILE: /tmp/giver-pilot-test-provider.json
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Compile, build and migrate isolated Postgres
+        run: |
+          npm ci
+          npm run typecheck
+          npm run build
+          node scripts/verify-livekit-build-control.mjs
+          GIVER_LIVE_PILOT_MODE=livekit-build GIVER_LIVE_BUILD_VERIFIED=1 GIVER_LIVE_NO_AUTO_CREATE_VERIFIED=1 GIVER_LIVE_PRIVACY_NOTICE_VERIFIED=1 node --input-type=module -e 'import {pilotMode} from "./src/lib/live-pilot-mode.ts"; if(pilotMode()!==null) throw Error("Real media compile lock failed")'
+      - name: Verify durable watchdog and admission on independent processes
+        shell: bash
+        run: |
+          export BASE_URL=http://127.0.0.1:3125
+          export DATA_DIR="$(mktemp -d)"
+          unset FLY_APP_NAME CURSOR_APP_ID
+          rm -f "$GIVER_LIVE_MOCK_PROVIDER_FILE"
+          node node_modules/next/dist/bin/next start --hostname 127.0.0.1 --port 3125 >/tmp/giver-pilot-server.log 2>&1 &
+          server=$!
+          trap 'status=$?; if [ "$status" -ne 0 ]; then tail -n 60 /tmp/giver-pilot-server.log; fi; kill "$server" 2>/dev/null || true; rm -rf "$DATA_DIR"; exit "$status"' EXIT
+          for attempt in $(seq 1 60); do
+            if curl --connect-timeout 2 --max-time 5 --fail --silent "$BASE_URL/api/health" > /dev/null; then break; fi
+            sleep 1
+          done
+          curl --connect-timeout 2 --max-time 5 --fail --silent "$BASE_URL/api/health" >/dev/null
+          node scripts/verify-live-pilot.mjs
