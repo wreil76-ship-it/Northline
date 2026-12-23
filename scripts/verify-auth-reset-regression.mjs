@@ -195,7 +195,7 @@ try {
   const executable=process.env.NATIVE_RESET_PROBE;
   if(!executable)throw Error("Native API probe executable required");
   await new Promise((resolve,reject)=>{
-    const native=spawn(executable,[],{env:{...process.env,GIVER_TEST_ORIGIN:base,GIVER_TEST_PASSWORD:expectedPassword,EXPECT_AUTH_BUG:historical?"1":"0"},stdio:["ignore","ignore","inherit"]});
+    const native=spawn(executable,[],{env:{...process.env,GIVER_TEST_ORIGIN:base,GIVER_TEST_PASSWORD:expectedPassword,EXPECT_AUTH_BUG:historical?"1":"0"},stdio:["ignore","inherit","inherit"]});
     native.on("error",reject);native.on("exit",code=>code===0?resolve():reject(new Error("Exact Beta6 API probe failed")));
   });
   console.log(historical?"Release 34 reproduction passed: @handle rejected; DOM-only autofill update hashes earlier value; email and bare handle work with actual stored replacement.":"Candidate verification passed: exact submitted password, email/case/handle aliases, old sessions/codes invalidated, browser login and native Beta6 API transport.");
