@@ -519,3 +519,53 @@ extension ContractTests {
         XCTAssertNil(try decoder.decode(Post.self, from: Data(outer.utf8)).originalQuoteNavigationID)
     }
 }
+
+
+private final class AlertActorProfileProtocol: URLProtocol {
+    override class func canInit(with request: URLRequest) -> Bool { request.url?.host == "alert-actor.example.invalid" }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        guard let url = request.url else { return }
+        let allowed = request.httpMethod == "GET" && url.path == "/api/users/visibleactor"
+        let response = HTTPURLResponse(url: url, statusCode: allowed ? 200 : 404, httpVersion: nil, headerFields: ["Content-Type":"application/json"])!
+        let payload = allowed
+            ? #"{"profile":{"id":"00000000-0000-4000-8000-000000000005","handle":"visibleactor","displayName":"Actor","bio":"","canView":true},"posts":[]}"#
+            : #"{"error":"Account not found."}"#
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data(payload.utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+    override func stopLoading() {}
+}
+
+extension ContractTests {
+    @MainActor func testNotificationActorSeparateFromConversationAndCurrentProfileAccess() async throws {
+        let d = JSONDecoder()
+        let raw = #"{"id":"alert","kind":"reaction","reaction":"like","postId":"00000000-0000-4000-8000-000000000001","handle":"visibleactor","displayName":"Actor","createdAt":"now","unread":true,"actorProfile":{"id":"00000000-0000-4000-8000-000000000005","handle":"visibleactor","displayName":"Actor"}}"#
+        let alert = try d.decode(AlertEntry.self, from: Data(raw.utf8))
+        let actor = try XCTUnwrap(alert.authorizedActor)
+        XCTAssertEqual(actor.handle, "visibleactor")
+        XCTAssertEqual(alert.action, "liked your post")
+        XCTAssertEqual(alert.conversationID, "00000000-0000-4000-8000-000000000001")
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [AlertActorProfileProtocol.self]
+        let api = GiverAPI(base: URL(string:"https://alert-actor.example.invalid")!, configuration: config)
+        let profile = try await api.profile(actor.handle)
+        XCTAssertTrue(profile.profile.authorizesAlertActor(actor))
+        let privateProfile = #"{"id":"00000000-0000-4000-8000-000000000005","handle":"visibleactor","displayName":"Actor","bio":"","canView":false}"#
+        XCTAssertFalse(try d.decode(Profile.self, from: Data(privateProfile.utf8)).authorizesAlertActor(actor))
+        let reused = privateProfile.replacingOccurrences(of:"false",with:"true").replacingOccurrences(of:actor.id,with:"00000000-0000-4000-8000-000000000006")
+        XCTAssertFalse(try d.decode(Profile.self, from: Data(reused.utf8)).authorizesAlertActor(actor))
+        let legacy = #"{"id":"alert","kind":"reaction","postId":"00000000-0000-4000-8000-000000000001","handle":"visibleactor","displayName":"Actor","createdAt":"now","unread":true}"#
+        XCTAssertNil(try d.decode(AlertEntry.self, from: Data(legacy.utf8)).authorizedActor)
+        let redacted = #"{"id":"opaque","kind":"reaction","postId":"00000000-0000-4000-8000-000000000001","createdAt":"now","actorProfile":null}"#
+        let anon = try d.decode(AlertEntry.self, from: Data(redacted.utf8))
+        XCTAssertNil(anon.authorizedActor)
+        XCTAssertEqual(anon.displayName,"A member")
+        XCTAssertNotNil(anon.conversationID)
+        let incomplete = String(legacy.dropLast()) + #","actorProfile":{"handle":"visibleactor"}}"#
+        XCTAssertNil(try d.decode(AlertEntry.self, from: Data(incomplete.utf8)).authorizedActor)
+        let mismatch = raw.replacingOccurrences(of: #""actorProfile":{"id":"00000000-0000-4000-8000-000000000005","handle":"visibleactor""#, with: #""actorProfile":{"id":"00000000-0000-4000-8000-000000000005","handle":"otheractor""#)
+        XCTAssertNil(try d.decode(AlertEntry.self, from: Data(mismatch.utf8)).authorizedActor)
+    }
+}

@@ -1377,6 +1377,33 @@ struct SavedScreen: View {
     }
 }
 
+// Do not show cached actor identity in a new destination until the authenticated
+// profile endpoint has confirmed current access and the same immutable account ID.
+struct AlertActorProfileScreen: View {
+    @ObservedObject var model: AppModel
+    let actor: Member
+    @State private var allowed = false
+    @State private var finished = false
+    var body: some View {
+        Group {
+            if allowed { ProfileScreen(model: model, member: actor) }
+            else if finished { Text("This profile is unavailable.").foregroundStyle(GiverColors.muted).padding() }
+            else { ProgressView("Opening profile…").padding() }
+        }.task(id: actor.id) {
+            allowed = false; finished = false
+            let viewerID = model.member?.id
+            defer { if !Task.isCancelled { finished = true } }
+            do {
+                let result = try await model.api.profile(actor.handle)
+                guard !Task.isCancelled, viewerID != nil, model.member?.id == viewerID else { return }
+                allowed = result.profile.authorizesAlertActor(actor)
+            } catch {
+                if (error as? APIError)?.status == 401 { model.present(error) }
+            }
+        }
+    }
+}
+
 struct AlertsScreen: View {
     @ObservedObject var model: AppModel
     let member: Member
@@ -1388,26 +1415,51 @@ struct AlertsScreen: View {
                 if let items {
                     if items.isEmpty { Text("No notifications yet.").padding(20) }
                     ForEach(items) { entry in
-                        NavigationLink { ThreadScreen(model: model, member: member, id: entry.postId) } label: {
-                            HStack(alignment: .top) {
-                                MemberAvatar(api: model.api, name: entry.displayName, path: entry.avatarUrl, color: entry.avatarColor, size: 42)
-                                VStack(alignment: .leading, spacing: 4) {
-                                    if entry.founderBadge == true {
-                                        HStack(spacing: 4) { Text(entry.displayName).bold(); FounderBadge(earned: entry.founderBadge) }
-                                        Text(entry.action)
-                                    } else { Text(entry.displayName + " " + entry.action) }
-                                    Text("@" + entry.handle).font(.caption).foregroundStyle(GiverColors.muted)
-                                }
-                                Spacer()
-                                if entry.unread { Circle().fill(GiverColors.accent).frame(width: 8, height: 8) }
-                            }.padding(16).frame(maxWidth: .infinity, alignment: .leading)
-                        }.buttonStyle(.plain)
+                        HStack(alignment: .center, spacing: 10) {
+                            if let actor = entry.authorizedActor {
+                                NavigationLink {
+                                    AlertActorProfileScreen(model: model, actor: actor)
+                                } label: {
+                                    actorLabel(entry)
+                                }.buttonStyle(.plain)
+                                    .accessibilityLabel("Open profile for @" + actor.handle)
+                            } else { actorLabel(entry) }
+                            if let id = entry.conversationID {
+                                NavigationLink {
+                                    ThreadScreen(model: model, member: member, id: id)
+                                } label: {
+                                    activityLabel(entry)
+                                }.buttonStyle(.plain)
+                                    .accessibilityLabel("Open conversation: " + entry.action)
+                            } else { activityLabel(entry) }
+                        }.padding(16).frame(maxWidth: .infinity, alignment: .leading)
                         Divider()
                     }
                 } else { ProgressView().padding() }
             }
         }.background(GiverColors.bg).navigationTitle("Alerts").navigationBarTitleDisplayMode(.inline)
             .task { await load() }.refreshable { await load() }
+    }
+    private func actorLabel(_ entry: AlertEntry) -> some View {
+        HStack(spacing: 6) {
+            MemberAvatar(api: model.api, name: entry.displayName, path: entry.avatarUrl, color: entry.avatarColor, size: 42)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(entry.displayName).bold().lineLimit(2)
+                FounderBadge(earned: entry.founderBadge)
+                if !entry.handle.isEmpty { Text("@" + entry.handle).font(.caption).foregroundStyle(GiverColors.muted).lineLimit(1) }
+            }
+        }.frame(minHeight: 44, alignment: .leading).contentShape(Rectangle())
+    }
+    private func activityLabel(_ entry: AlertEntry) -> some View {
+        HStack(spacing: 5) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(entry.action).font(.subheadline)
+                if let date = parsePostDate(entry.createdAt) { Text(date, style: .relative).font(.caption).foregroundStyle(GiverColors.muted) }
+            }
+            Spacer(minLength: 3)
+            if entry.unread { Circle().fill(GiverColors.accent).frame(width: 8, height: 8).accessibilityLabel("New") }
+            Image(systemName: "chevron.right").font(.caption).foregroundStyle(GiverColors.muted)
+        }.frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(Rectangle())
     }
     private func load() async {
         do {
@@ -2448,7 +2500,8 @@ final class GiverPreviewProtocol: URLProtocol, @unchecked Sendable {
         redactedPreview["quote"] = ["id":"00000000-0000-4000-8000-000000000003","body":"","authorHandle":"","authorName":"","unavailable":true,"hidden":true,"removed":false]
         let alert: [String: Any] = [
             "id":"alert-demo","kind":"reply","postId":"00000000-0000-4000-8000-000000000003",
-            "handle":"mayar","displayName":"Maya R.","avatarColor":"#417d68","createdAt":now,"unread":true
+            "handle":"mayar","displayName":"Maya R.","founderBadge":true,"avatarColor":"#417d68","createdAt":now,"unread":true,
+            "actorProfile":["id":"00000000-0000-4000-8000-000000000005","handle":"mayar","displayName":"Maya R.","founderBadge":true,"avatarColor":"#417d68"]
         ]
         var status = 200
         let data: [String: Any]
@@ -2487,7 +2540,7 @@ final class GiverPreviewProtocol: URLProtocol, @unchecked Sendable {
         case "/api/users/demo/following", "/api/users/demo/followers":
             data = ["members": url.path.hasSuffix("/following") ? [maya, marc] : [maya], "page":1, "hasNext":false]
         case "/api/users/mayar":
-            data = ["profile": ["displayName":"Maya R.","handle":"mayar","founderBadge":true,"bio":"","canView":true,"followers":1,"following":0], "posts":[first]]
+            data = ["profile": ["id":"00000000-0000-4000-8000-000000000005","displayName":"Maya R.","handle":"mayar","founderBadge":true,"bio":"","canView":true,"followers":1,"following":0], "posts":[first]]
         case "/api/users/marcqc":
             data = ["profile": ["displayName":"Marc T.","handle":"marcqc","founderBadge":false,"bio":"","canView":true,"followers":1,"following":0], "posts":[second]]
         case "/api/feed":
