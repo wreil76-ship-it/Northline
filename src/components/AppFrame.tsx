@@ -228,6 +228,7 @@ export function AppFrame({ children }: { children: React.ReactNode }) {
     ["/", "Home"],
     ["/search", "Search"],
     ["/cabins", "Cabins"],
+    ["/jukebox", "The Jukebox"],
     ["/messages", "Messages"],
     ["/notifications", "Notifications"],
     ["/bookmarks", "Bookmarks"],
