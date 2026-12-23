@@ -1,0 +1,29 @@
+import Foundation
+import XCTest
+@testable import GiverCore
+
+final class PushContractTests: XCTestCase {
+    func testPushDisabledAndIndependentCategories() throws {
+        let raw = #"{"available":false,"environment":null,"preferences":{"dm":false,"reply":false,"follower":false}}"#
+        let state = try JSONDecoder().decode(PushStatus.self, from: Data(raw.utf8))
+        XCTAssertFalse(state.available)
+        XCTAssertNil(state.environment)
+        XCTAssertFalse(state.preferences.enabled)
+        XCTAssertEqual(state.preferences, .off)
+        let enabled = PushPreferences(dm: true, reply: false, follower: false)
+        XCTAssertTrue(enabled.enabled)
+        XCTAssertFalse(enabled.reply)
+    }
+    func testSessionBoundRegistrationAndOptOutPayload() throws {
+        let registration = PushRegistration(memberId: "synthetic-member", environment: "sandbox", token: "synthetic-token", dm: true, reply: false, follower: false)
+        let encoded = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(registration)) as? [String: Any])
+        XCTAssertEqual(Set(encoded.keys), ["memberId", "environment", "token", "dm", "reply", "follower"])
+        XCTAssertEqual(encoded["dm"] as? Bool, true)
+        XCTAssertEqual(encoded["reply"] as? Bool, false)
+        XCTAssertEqual(encoded["environment"] as? String, "sandbox")
+        let optOut = PushRegistration(memberId: "synthetic-member", environment: "sandbox", token: nil, dm: false, reply: false, follower: false)
+        let off = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(optOut)) as? [String: Any])
+        XCTAssertNil(off["token"])
+        XCTAssertEqual(off["dm"] as? Bool, false)
+    }
+}

@@ -5,7 +5,7 @@ let package = Package(
     name: "GiverCore",
     platforms: [.macOS(.v13), .iOS(.v17)],
     targets: [
-        .target(name: "GiverCore", path: "Giver", exclude: ["GiverApp.swift", "NativeGiphyViews.swift", "Assets.xcassets"], sources: ["GiverAPI.swift", "NativeGiphyClient.swift"]),
+        .target(name: "GiverCore", path: "Giver", exclude: ["GiverApp.swift", "NativeGiphyViews.swift", "GiverSupportViews.swift", "NativePush.swift", "Giver.entitlements", "Assets.xcassets"], sources: ["GiverAPI.swift", "NativeGiphyClient.swift", "GiverSupport.swift"]),
         .testTarget(name: "GiverCoreTests", dependencies: ["GiverCore"], path: "Tests")
     ]
 )
