@@ -1,24 +1,29 @@
 import { isResponse, requireUser } from "@/lib/guard";
 import { error, json, readJson } from "@/lib/http";
-import { hitRateLimit } from "@/lib/rate-limit";
+import { isNewAccount, socialRateResponse } from "@/lib/social-abuse";
 import { createPost } from "@/lib/social";
-import { cleanText } from "@/lib/text";
+import { scheduleNativePush } from "@/lib/native-push";
+import { cleanText, extractMentions } from "@/lib/text";
 
 export async function POST(request: Request) {
   const session = await requireUser(request, { mutate: true });
   if (isResponse(session)) return session;
-  if (await hitRateLimit(`post:${session.user.id}`, 20, 60_000)) {
-    return error("You are posting too quickly. Pause for a moment.", 429);
-  }
+  const limited = await socialRateResponse(session.user, "post");
+  if (limited) return limited;
   const body = await readJson(request);
   if (!body) return error("Invalid request.", 400);
+  const postBody = cleanText(body.body, 2000);
+  const maxMentions = isNewAccount(session.user) ? 10 : 20;
+  if (extractMentions(postBody).length > maxMentions) {
+    return error(`Please mention no more than ${maxMentions} accounts in one post.`, 400);
+  }
   const replyControl =
     body.replyControl === "following" || body.replyControl === "mentioned" || body.replyControl === "everyone"
       ? body.replyControl
       : session.user.reply_policy;
   const result = await createPost({
     author: session.user,
-    body: cleanText(body.body, 2000),
+    body: postBody,
     replyToId: typeof body.replyToId === "string" ? body.replyToId : null,
     quoteOfId: typeof body.quoteOfId === "string" ? body.quoteOfId : null,
     replyControl,
@@ -27,5 +32,6 @@ export async function POST(request: Request) {
     confirmPii: body.confirmPii === true,
   });
   if (result.error) return json({ error: result.error, piiFlags: result.piiFlags ?? [] }, result.status);
+  if (result.post?.replyToId) scheduleNativePush({ kind: "reply", id: result.post.id });
   return json({ post: result.post }, 201);
 }

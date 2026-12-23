@@ -4,7 +4,8 @@ import { dmTranslationEndpoint } from "@/lib/dm-translation";
 import { DM_MAX, type DirectMessage } from "@/lib/dm-types";
 import { isResponse, requireUser } from "@/lib/guard";
 import { error, json, readJson } from "@/lib/http";
-import { hitRateLimit } from "@/lib/rate-limit";
+import { socialRateResponse } from "@/lib/social-abuse";
+import { scheduleNativePush } from "@/lib/native-push";
 import { cleanText } from "@/lib/text";
 
 type Context = { params: Promise<{ handle: string }> };
@@ -57,7 +58,8 @@ export async function POST(request: Request, context: Context) {
   const session = await requireUser(request, { mutate: true });
   if (isResponse(session)) return session;
   const viewer = session.user.id;
-  if (await hitRateLimit(`dm:${viewer}`, 20, 60_000)) return error("Too many messages. Try again shortly.", 429);
+  const limited = await socialRateResponse(session.user, "dm");
+  if (limited) return limited;
   const input = await readJson(request);
   if (typeof input?.body !== "string" || input.body.length > DM_MAX) return error("Use 1 to 2,000 characters.", 400);
   const body = cleanText(input.body, DM_MAX);
@@ -78,5 +80,6 @@ export async function POST(request: Request, context: Context) {
     );
     return rows[0];
   });
+  if (message) scheduleNativePush({ kind: "dm", id: message.id });
   return message ? json({ message }, 201) : error("This account isn’t accepting messages from you.", 403);
 }

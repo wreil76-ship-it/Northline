@@ -1,0 +1,60 @@
+name: Giv’er safety and native push checks
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'src/lib/rate-limit.ts'
+      - 'src/lib/social-abuse.ts'
+      - 'src/lib/native-push.ts'
+      - 'src/app/api/push/**'
+      - 'src/app/api/export/**'
+      - 'src/app/api/auth/**'
+      - 'scripts/verify-email-recovery.mjs'
+      - 'src/app/api/posts/**'
+      - 'src/app/api/messages/**'
+      - 'src/app/api/users/**'
+      - 'migrations/**'
+      - 'scripts/verify-abuse-controls.mjs'
+      - 'scripts/verify-native-push.mjs'
+      - '.github/workflows/social-abuse-checks.yml'
+permissions:
+  contents: read
+jobs:
+  abuse-controls:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Install and compile
+        run: |
+          node -v
+          npm ci
+          npm run typecheck
+          npm run build
+      - name: Verify shared APIs on an isolated database
+        shell: bash
+        run: |
+          export DATA_DIR="$(mktemp -d)"
+          export PORT=3000
+          unset DATABASE_URL
+          npm start > /tmp/giver-abuse-server.log 2>&1 &
+          server=$!
+          trap 'status=$?; if [ "$status" -ne 0 ]; then tail -n 45 /tmp/giver-abuse-server.log; fi; kill "$server" 2>/dev/null || true; rm -rf "$DATA_DIR"; exit "$status"' EXIT
+          for attempt in $(seq 1 60); do
+            if curl --connect-timeout 2 --max-time 5 --fail --silent http://127.0.0.1:3000/api/health > /dev/null; then
+              break
+            fi
+            sleep 1
+          done
+          curl --connect-timeout 2 --max-time 5 --fail --silent http://127.0.0.1:3000/api/health > /dev/null
+          node scripts/verify-abuse-controls.mjs
+          node scripts/verify-security.mjs
+          node scripts/verify-recovery.mjs
+      - name: Verify native push with a synthetic APNs transport
+        run: |
+          node scripts/verify-native-push.mjs
+          VERIFY_PUSH_DISABLED=1 node scripts/verify-native-push.mjs
+      - name: Verify recovery email with a synthetic mail transport
+        run: |
+          node scripts/verify-email-recovery.mjs
+          VERIFY_EMAIL_RECOVERY_DISABLED=1 node scripts/verify-email-recovery.mjs
