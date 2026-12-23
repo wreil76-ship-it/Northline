@@ -7,12 +7,33 @@ struct Member: Decodable, Identifiable {
     let id, handle, displayName: String
     let avatarColor, avatarUrl, followStatus, province, replyPolicy, dmPolicy, warningNote, role: String?
     let isAdmin: Bool?
+    let agePolicy: AgePolicyState?
     var canModerate: Bool { role == "moderator" || isAdmin == true }
 }
 struct Viewer: Decodable { let user: Member?; let csrf: String }
 struct SignupInput: Encodable {
     let handle, displayName, email, password: String
+    let birthDate: String?
+    init(handle: String, displayName: String, email: String, password: String, birthDate: String? = nil) {
+        self.handle = handle; self.displayName = displayName; self.email = email; self.password = password; self.birthDate = birthDate
+    }
 }
+enum AgeAccess: String, Decodable, Sendable, Equatable { case normal, declare, teen, ineligible }
+struct AgePolicyState: Decodable, Sendable, Equatable {
+    let enabled: Bool
+    let access: AgeAccess
+    let canRedeclare: Bool
+    var restricted: Bool { enabled && access != .normal }
+}
+struct AgePolicyAvailability: Decodable, Sendable { let enabled: Bool }
+struct AgeDeclarationInput: Encodable { let birthDate: String }
+struct AgeDeclarationResponse: Decodable, Sendable { let agePolicy: AgePolicyState }
+struct YouthSafePost: Decodable, Identifiable, Sendable { let id, body, approvedAt: String }
+struct YouthFeedResponse: Decodable, Sendable { let posts: [YouthSafePost] }
+struct YouthSafetyReport: Decodable, Identifiable, Sendable { let id, category, status: String; let outcome: String? }
+struct YouthReportsResponse: Decodable, Sendable { let reports: [YouthSafetyReport] }
+struct YouthActionInput: Encodable { let id, action: String; let category: String? }
+struct NewRecoveryCodes: Decodable, Sendable { let recoveryCodes: [String] }
 struct ResetPasswordInput: Encodable {
     let login, recoveryCode, password: String
 }
@@ -257,6 +278,7 @@ private final class NoRedirects: NSObject, URLSessionTaskDelegate, Sendable {
     private var pendingImages: [URL: PendingImage] = [:]
     private var sessionGeneration = UUID()
     private var viewerID: String?
+    private var viewerAgeAccess: AgeAccess?
     private var recordedViews: Set<String> = []
     private var recordingViews: Set<String> = []
 
@@ -281,9 +303,10 @@ private final class NoRedirects: NSObject, URLSessionTaskDelegate, Sendable {
 
     func viewer() async throws -> Member? {
         let result: Viewer = try await read("/api/me")
-        if viewerID != result.user?.id {
+        if viewerID != result.user?.id || viewerAgeAccess != result.user?.agePolicy?.access {
             invalidateSessionWork()
             viewerID = result.user?.id
+            viewerAgeAccess = result.user?.agePolicy?.access
         }
         csrf = result.csrf
         return result.user
@@ -297,15 +320,44 @@ private final class NoRedirects: NSObject, URLSessionTaskDelegate, Sendable {
         }
         return member
     }
-    func signUp(handle: String, displayName: String, email: String, password: String) async throws -> SignupResult {
+    func signUp(handle: String, displayName: String, email: String, password: String, birthDate: String? = nil) async throws -> SignupResult {
         // The live website owns validation, rate limits, and suspension checks.
         let result: SignupResult = try await write("/api/auth/signup", SignupInput(
-            handle: handle, displayName: displayName, email: email, password: password
+            handle: handle, displayName: displayName, email: email, password: password, birthDate: birthDate
         ), protected: false)
         invalidateSessionWork()
         viewerID = result.user.id
+        viewerAgeAccess = result.user.agePolicy?.access
         csrf = nil
         return result
+    }
+    func agePolicyAvailable() async throws -> Bool {
+        let result: AgePolicyAvailability = try await read("/api/age/policy")
+        return result.enabled
+    }
+    func declareAge(birthDate: String) async throws -> Member {
+        let _: AgeDeclarationResponse = try await write("/api/age/declaration", AgeDeclarationInput(birthDate: birthDate))
+        invalidateSessionWork()
+        guard let member = try await viewer() else { throw APIError(status: 401, message: "Sign in again.") }
+        return member
+    }
+    func youthFeed() async throws -> [YouthSafePost] {
+        let result: YouthFeedResponse = try await read("/api/youth/feed")
+        return result.posts
+    }
+    func youthReports() async throws -> [YouthSafetyReport] {
+        let result: YouthReportsResponse = try await read("/api/youth/report")
+        return result.reports
+    }
+    func youthAction(id: String, action: String, category: String? = nil) async throws {
+        try validateID(id)
+        guard action == "report" || action == "hide" else { throw APIError(status: 400, message: "Choose an action.") }
+        let result: Reply = try await write("/api/youth/report", YouthActionInput(id: id, action: action, category: category))
+        guard result.ok == true else { throw APIError(status: 400, message: "Could not save action.") }
+    }
+    func regenerateOwnRecoveryCodes(password: String) async throws -> [String] {
+        let result: NewRecoveryCodes = try await write("/api/recovery-codes", ["password": password])
+        return result.recoveryCodes
     }
     func emailRecoveryAvailable() async throws -> Bool {
         let state: EmailRecoveryAvailability = try await read("/api/auth/forgot")

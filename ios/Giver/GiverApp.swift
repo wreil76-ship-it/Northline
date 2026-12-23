@@ -54,6 +54,7 @@ import CoreTransferable
         muteRevision += 1
     }
     @Published var starting = true
+    @Published var ageRefreshing = false
     @Published var notice: String?
     @Published var welcomeNewMember = false
 
@@ -63,6 +64,17 @@ import CoreTransferable
         catch { present(error) }
     }
 
+    func refreshAgeEligibility() async {
+        guard let current = member, !ageRefreshing else { return }
+        let enforce = current.agePolicy?.enabled == true
+        if enforce { ageRefreshing = true }
+        defer { ageRefreshing = false }
+        do { member = try await api.viewer() }
+        catch {
+            if enforce { member = nil }
+            present(error)
+        }
+    }
     func present(_ error: Error) {
         if Task.isCancelled || (error as? URLError)?.code == .cancelled { return }
         if (error as? APIError)?.status == 401, member != nil {
@@ -76,6 +88,7 @@ import CoreTransferable
 
 struct GiverRoot: View {
     @StateObject private var model = AppModel()
+    @Environment(\.scenePhase) private var ageScenePhase
     // A local onboarding flag, not a per-member or tracking identifier.
     @AppStorage("giver-native-welcome-v1") private var welcomed = false
     @State private var discovery: WelcomeDiscoveryChoice = .anywhere
@@ -90,10 +103,12 @@ struct GiverRoot: View {
     }
     var body: some View {
         Group {
-            if model.starting {
+            if model.starting || model.ageRefreshing {
                 ProgressView("Connecting to Giv’er…")
             } else if let member = model.member {
-                if shouldWelcome {
+                if let age = member.agePolicy, age.restricted {
+                    NavigationStack { GiverAgeScreen(model: model, member: member, policy: age) }
+                } else if shouldWelcome {
                     WelcomeScreen { choice in
                         discovery = choice
                         welcomed = true
@@ -118,6 +133,10 @@ struct GiverRoot: View {
             }
         }
         .task { await model.restore() }
+        .onChange(of: ageScenePhase) { _, value in
+            guard value == .active, !model.starting, model.member != nil else { return }
+            Task { await model.refreshAgeEligibility() }
+        }
         .onChange(of: model.member?.id) { _, accountID in
             if accountID == nil { discovery = .anywhere; model.welcomeNewMember = false }
         }
@@ -190,6 +209,9 @@ struct SignUpScreen: View {
     @State private var displayName = ""
     @State private var email = ""
     @State private var password = ""
+    @State private var birthDate = ""
+    @State private var agePolicyEnabled: Bool?
+    @State private var agePolicyError = false
     @State private var confirmed = false
     @State private var waiting = false
     @State private var result: SignupResult?
@@ -212,6 +234,16 @@ struct SignUpScreen: View {
                     }.disabled(!savedCodes)
                 }
             } else {
+                Section("Age eligibility") {
+                    if agePolicyEnabled == nil {
+                        if agePolicyError { Button("Retry eligibility check") { Task { await checkAgePolicy() } } }
+                        else { ProgressView("Checking account eligibility…") }
+                    } else if agePolicyEnabled == true {
+                        TextField("Birth date (YYYY-MM-DD)", text: $birthDate)
+                            .textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.numbersAndPunctuation)
+                        Text("We use your birth date to determine your age band. We do not retain the exact date.").font(.caption).foregroundStyle(.secondary)
+                    } else { Text("Account creation available.").font(.caption).foregroundStyle(.secondary) }
+                }.disabled(waiting)
                 Section("Join Giv’er") {
                     TextField("Handle", text: $handle)
                         .textContentType(.username).textInputAutocapitalization(.never).autocorrectionDisabled()
@@ -233,17 +265,24 @@ struct SignUpScreen: View {
                         Task {
                             defer { waiting = false }
                             do {
-                                result = try await model.api.signUp(handle: handle, displayName: displayName, email: email, password: password)
+                                result = try await model.api.signUp(handle: handle, displayName: displayName, email: email, password: password, birthDate: agePolicyEnabled == true ? birthDate : nil)
                                 password = ""
+                                birthDate = ""
                             } catch { errorText = error.localizedDescription }
                         }
-                    }.disabled(waiting || !confirmed || handle.isEmpty || displayName.isEmpty || email.isEmpty || password.count < 10)
+                    }.disabled(waiting || agePolicyEnabled == nil || (agePolicyEnabled == true && birthDate.count != 10) || !confirmed || handle.isEmpty || displayName.isEmpty || email.isEmpty || password.count < 10)
                     if let errorText { Text(errorText).foregroundStyle(.red) }
                 }
             }
         }
         .navigationTitle(result == nil ? "Create account" : "Recovery codes")
         .navigationBarBackButtonHidden(waiting || result != nil)
+        .task { await checkAgePolicy() }
+    }
+    private func checkAgePolicy() async {
+        agePolicyError = false
+        do { agePolicyEnabled = try await model.api.agePolicyAvailable() }
+        catch { agePolicyEnabled = nil; agePolicyError = true }
     }
 }
 
@@ -2318,7 +2357,13 @@ final class GiverPreviewProtocol: URLProtocol, @unchecked Sendable {
         guard let url = request.url, let client else { return }
         let now = ISO8601DateFormatter().string(from: Date().addingTimeInterval(-120))
         let adminPreview = ProcessInfo.processInfo.arguments.contains("--giver-preview-admin")
-        let owner: [String: Any] = ["id": "demo-owner", "handle": "demo", "displayName": "Demo Member", "avatarColor": "#ad4756", "dmPolicy": "following", "isAdmin":adminPreview]
+        let youthPreview = ProcessInfo.processInfo.arguments.contains("--giver-preview-youth")
+        let declarePreview = ProcessInfo.processInfo.arguments.contains("--giver-preview-age-declare")
+        var owner: [String: Any] = ["id": "demo-owner", "handle": "demo", "displayName": "Demo Member", "avatarColor": "#ad4756", "dmPolicy": "following", "isAdmin":adminPreview]
+        if youthPreview || declarePreview {
+            owner["agePolicy"] = ["enabled": true, "access": youthPreview ? "teen" : "declare", "canRedeclare": declarePreview]
+            owner["dmPolicy"] = "off"
+        }
         let maya: [String: Any] = ["id":"demo-maya","handle":"mayar","displayName":"Maya R.","avatarColor":"#417d68","province":"Ontario"]
         let marc: [String: Any] = ["id":"demo-marc","handle":"marcqc","displayName":"Marc T.","avatarColor":"#426e9f","province":"Québec", "followStatus": "accepted"]
         let first: [String: Any] = [
@@ -2339,6 +2384,12 @@ final class GiverPreviewProtocol: URLProtocol, @unchecked Sendable {
         case "/api/me":
             let signedOut = ProcessInfo.processInfo.arguments.contains("--giver-preview-recovery") || ProcessInfo.processInfo.arguments.contains("--giver-preview-feedback")
             data = ["user": signedOut ? NSNull() as Any : owner as Any, "csrf":"fixture-only"]
+        case "/api/age/policy":
+            data = ["enabled":youthPreview || declarePreview]
+        case "/api/youth/feed" where youthPreview:
+            data = ["posts":[["id":"00000000-0000-4000-8000-000000000001","body":"A little kindness goes a long way. Glad to have a Canadian place to connect.","approvedAt":now]]]
+        case "/api/youth/report" where youthPreview:
+            data = ["reports":[]]
         case "/api/push":
             data = ["available": false, "environment": "sandbox", "preferences": ["dm": false, "reply": false, "follower": false]]
         case "/api/auth/forgot":
