@@ -62,9 +62,24 @@ jobs:
           xcrun simctl status_bar "$device" override --time "9:41" --dataNetwork wifi --wifiMode active --wifiBars 3 --cellularMode active --cellularBars 4 --batteryState discharging --batteryLevel 100 || true
           xcrun simctl install "$device" "$RUNNER_TEMP/GiverPreviewBuild/Build/Products/Debug-iphonesimulator/Giver.app"
           mkdir -p "$RUNNER_TEMP/GiverPreview"
+          if [[ "${GITHUB_HEAD_REF:-}" == *adults* ]]; then
+            xcrun simctl launch "$device" ca.joingiver.app --giver-preview --giver-preview-ineligible
+            sleep 8
+            xcrun simctl io "$device" screenshot "$RUNNER_TEMP/GiverPreview/ReviewedCampfire.png"
+            xcrun simctl terminate "$device" ca.joingiver.app
+            xcrun simctl launch "$device" ca.joingiver.app --giver-preview --giver-preview-age-declare
+            sleep 5
+            xcrun simctl io "$device" screenshot "$RUNNER_TEMP/GiverPreview/AgeDeclaration.png"
+            xcrun simctl terminate "$device" ca.joingiver.app
+            exit 0
+          fi
           xcrun simctl launch "$device" ca.joingiver.app --giver-preview
           sleep 8
           xcrun simctl io "$device" screenshot "$RUNNER_TEMP/GiverPreview/Home.png"
+          xcrun simctl terminate "$device" ca.joingiver.app
+          xcrun simctl launch "$device" ca.joingiver.app --giver-preview --giver-preview-media-review
+          sleep 5
+          xcrun simctl io "$device" screenshot "$RUNNER_TEMP/GiverPreview/MediaReview.png"
           xcrun simctl terminate "$device" ca.joingiver.app
           xcrun simctl launch "$device" ca.joingiver.app --giver-preview --giver-preview-quote
           sleep 5

@@ -521,6 +521,70 @@ extension ContractTests {
 }
 
 
+private final class HeldMediaContractProtocol: URLProtocol {
+    override class func canInit(with request: URLRequest) -> Bool { request.url?.host == "held-media.example.invalid" }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        guard let url = request.url else { return }
+        let allowed = request.httpMethod == "GET" && url.path == "/api/media/00000000-0000-4000-8000-000000000008"
+        let response = HTTPURLResponse(url: url, statusCode: allowed ? 200 : 404, httpVersion: nil,
+            headerFields: ["Content-Type":"image/png","Cache-Control":"private, no-store"])!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data([1,2,3]))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+    override func stopLoading() {}
+}
+
+extension ContractTests {
+    @MainActor func testMediaReviewRedactionAuthorPreviewAndLegacyCompatibility() async throws {
+        let uuid = "00000000-0000-4000-8000-000000000008"
+        let decoder = JSONDecoder()
+        let ordinary = #"{"id":"posts","body":"Text remains","author":{"id":"owner","handle":"owner","displayName":"Owner"},"likeCount":0,"replyCount":0,"mediaId":"00000000-0000-4000-8000-000000000008","mediaKind":"image","giphyId":"abc123"}"#
+        let legacy = try decoder.decode(Post.self, from: Data(ordinary.utf8))
+        XCTAssertEqual(legacy.permittedMediaID(viewerID: "other"), uuid)
+        XCTAssertEqual(legacy.mediaReviewState, .ordinary)
+        XCTAssertNil(legacy.mediaReviewState.notice)
+        let pendingJSON = String(ordinary.dropLast()) + #","mediaReviewStatus":"pending"}"#
+        let pending = try decoder.decode(Post.self, from: Data(pendingJSON.utf8))
+        XCTAssertEqual(pending.mediaReviewState, .pending)
+        XCTAssertEqual(pending.permittedMediaID(viewerID: "owner"), uuid)
+        XCTAssertNil(pending.permittedMediaID(viewerID: "other"))
+        XCTAssertEqual(pending.giphyId, "abc123")
+        XCTAssertEqual(pending.body, "Text remains")
+        let redactedJSON = pendingJSON.replacingOccurrences(of: #""mediaId":"00000000-0000-4000-8000-000000000008""#, with: #""mediaId":null"#)
+        let redacted = try decoder.decode(Post.self, from: Data(redactedJSON.utf8))
+        XCTAssertNil(redacted.mediaId)
+        XCTAssertNil(redacted.permittedMediaID(viewerID: "owner"))
+        XCTAssertNotEqual(pending.mediaAccessFingerprint, redacted.mediaAccessFingerprint)
+        let rejected = try decoder.decode(Post.self, from: Data(pendingJSON.replacingOccurrences(of: "pending", with: "rejected").utf8))
+        XCTAssertEqual(rejected.mediaReviewState, .rejected)
+        XCTAssertNotNil(rejected.mediaReviewState.notice)
+        XCTAssertNil(rejected.permittedMediaID(viewerID: "other"))
+        XCTAssertEqual(rejected.permittedMediaID(viewerID: "owner"), uuid)
+        let hidden = try decoder.decode(Post.self, from: Data((String(pendingJSON.dropLast()) + #","hidden":true}"#).utf8))
+        XCTAssertNil(hidden.permittedMediaID(viewerID: "owner"))
+        let unknown = try decoder.decode(Post.self, from: Data(pendingJSON.replacingOccurrences(of: "pending", with: "unexpected").utf8))
+        XCTAssertNil(unknown.permittedMediaID(viewerID: "owner"))
+        let quote = #"{"id":"00000000-0000-4000-8000-000000000002","body":"Quoted text","authorHandle":"owner","authorName":"Owner","hidden":false,"removed":false,"unavailable":false,"mediaId":"00000000-0000-4000-8000-000000000008","mediaKind":"image","mediaReviewStatus":"pending"}"#
+        let quoted = try decoder.decode(QuotedPost.self, from: Data(quote.utf8))
+        XCTAssertEqual(quoted.permittedPrivatePreviewID(viewerHandle: "owner"), uuid)
+        XCTAssertNil(quoted.permittedPrivatePreviewID(viewerHandle: "other"))
+        XCTAssertEqual(quoted.originalNavigationID, "00000000-0000-4000-8000-000000000002")
+        let unavailable = try decoder.decode(QuotedPost.self, from: Data(quote.replacingOccurrences(of: #""unavailable":false"#, with: #""unavailable":true"#).utf8))
+        XCTAssertNil(unavailable.permittedPrivatePreviewID(viewerHandle: "owner"))
+        // The ordinary viewer has no permitted route; uploader's normal endpoint
+        // still reauthorizes a private read. No staff bypass or production data.
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [HeldMediaContractProtocol.self]
+        let api = GiverAPI(base: URL(string: "https://held-media.example.invalid")!, configuration: config)
+        let allowed = try XCTUnwrap(pending.permittedMediaID(viewerID: "owner"))
+        let bytes = try await api.imageData(path: "/api/media/"+allowed)
+        XCTAssertEqual(bytes, Data([1,2,3]))
+    }
+}
+
+
 private final class AlertActorProfileProtocol: URLProtocol {
     override class func canInit(with request: URLRequest) -> Bool { request.url?.host == "alert-actor.example.invalid" }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }

@@ -8,12 +8,28 @@ struct Member: Decodable, Identifiable {
     let avatarColor, avatarUrl, followStatus, province, replyPolicy, dmPolicy, warningNote, role: String?
     let isAdmin: Bool?
     let founderBadge: Bool?
+    let agePolicy: AgePolicyState?
     var canModerate: Bool { role == "moderator" || isAdmin == true }
 }
 struct Viewer: Decodable { let user: Member?; let csrf: String }
 struct SignupInput: Encodable {
     let handle, displayName, email, password: String
+    let eligibility: String?
+    init(handle: String, displayName: String, email: String, password: String, eligibility: String? = nil) {
+        self.handle = handle; self.displayName = displayName; self.email = email; self.password = password; self.eligibility = eligibility
+    }
 }
+enum AgeAccess: String, Decodable, Sendable, Equatable { case normal, declare, ineligible }
+struct AgePolicyState: Decodable, Sendable, Equatable {
+    let enabled: Bool
+    let access: AgeAccess
+    let canRedeclare: Bool
+    var restricted: Bool { access != .normal }
+}
+struct AgePolicyAvailability: Decodable, Sendable { let enabled: Bool; let signupPaused: Bool? }
+struct AgeDeclarationInput: Encodable { let eligibility: String }
+struct AgeDeclarationResponse: Decodable, Sendable { let agePolicy: AgePolicyState }
+struct NewRecoveryCodes: Decodable, Sendable { let recoveryCodes: [String] }
 struct ResetPasswordInput: Encodable {
     let login, recoveryCode, password: String
 }
@@ -46,10 +62,39 @@ enum FollowListDirection: String, CaseIterable, Identifiable, Sendable {
 }
 struct FollowListResponse: Decodable { let members: [Member]; let page: Int; let hasNext: Bool }
 struct Feed: Decodable { let posts: [Post] }
+enum MediaReviewState: Equatable {
+    case ordinary, pending, rejected, unavailable
+    init(_ status: String?) {
+        switch status {
+        case nil, "approved": self = .ordinary
+        case "pending": self = .pending
+        case "rejected": self = .rejected
+        default: self = .unavailable // don't reveal future or unknown held states
+        }
+    }
+    var isHeld: Bool { self == .pending || self == .rejected }
+    var notice: String? {
+        switch self {
+        case .ordinary: return nil
+        case .pending: return "Attachment awaiting safety review."
+        case .rejected: return "Attachment not approved for sharing."
+        case .unavailable: return "Attachment unavailable."
+        }
+    }
+    func permittedID(_ id: String?, isOwner: Bool) -> String? {
+        guard let id, UUID(uuidString: id) != nil else { return nil }
+        switch self {
+        case .ordinary: return id
+        case .pending, .rejected: return isOwner ? id : nil
+        case .unavailable: return nil
+        }
+    }
+}
 struct Post: Decodable, Identifiable {
     let id, body: String
     let author: Member
     let giphyId, mediaId, boostedBy: String?
+    let mediaReviewStatus: String?
     let likeCount, replyCount: Int
     let createdAt, mediaKind, reaction, province, replyToId: String?
     let boostCount, viewCount: Int?
@@ -58,6 +103,17 @@ struct Post: Decodable, Identifiable {
     let contextNote: ContextNote?
     let canSuggestNote: Bool?
     let quote: QuotedPost?
+    var mediaReviewState: MediaReviewState { MediaReviewState(mediaReviewStatus) }
+    // Screen refresh must revoke any previously displayed attachment if the server redacts it.
+    var mediaAccessFingerprint: [String?] {
+        [mediaId, mediaKind, mediaReviewStatus, hidden.map { String($0) }, removed.map { String($0) },
+         quote?.id, quote?.mediaId, quote?.mediaKind, quote?.mediaReviewStatus,
+         quote?.unavailable.map { String($0) }, quote?.hidden.map { String($0) }, quote?.removed.map { String($0) }]
+    }
+    func permittedMediaID(viewerID: String) -> String? {
+        guard removed != true, hidden != true else { return nil }
+        return mediaReviewState.permittedID(mediaId, isOwner: author.id == viewerID)
+    }
     var originalQuoteNavigationID: String? {
         guard removed != true, hidden != true else { return nil }
         return quote?.originalNavigationID
@@ -68,6 +124,14 @@ struct QuotedPost: Decodable {
     let id, body, authorHandle, authorName: String
     let unavailable, removed, hidden: Bool?
     let authorFounderBadge: Bool?
+    let mediaId, mediaKind, mediaReviewStatus: String?
+    var mediaReviewState: MediaReviewState { MediaReviewState(mediaReviewStatus) }
+    func permittedPrivatePreviewID(viewerHandle: String) -> String? {
+        guard originalNavigationID != nil, mediaReviewState.isHeld else { return nil }
+        // The server returns a held ID only to its uploader. This extra exact
+        // owner check never grants access; media delivery reauthorizes each read.
+        return mediaReviewState.permittedID(mediaId, isOwner: authorHandle == viewerHandle)
+    }
     // Require explicit visible flags. A legacy or redacted quote never supplies a route.
     var originalNavigationID: String? {
         guard unavailable == false, removed == false, hidden == false,
@@ -304,6 +368,7 @@ private final class NoRedirects: NSObject, URLSessionTaskDelegate, Sendable {
     private var pendingImages: [URL: PendingImage] = [:]
     private var sessionGeneration = UUID()
     private var viewerID: String?
+    private var viewerAgeAccess: AgeAccess?
     private var recordedViews: Set<String> = []
     private var recordingViews: Set<String> = []
 
@@ -328,9 +393,10 @@ private final class NoRedirects: NSObject, URLSessionTaskDelegate, Sendable {
 
     func viewer() async throws -> Member? {
         let result: Viewer = try await read("/api/me")
-        if viewerID != result.user?.id {
+        if viewerID != result.user?.id || viewerAgeAccess != result.user?.agePolicy?.access {
             invalidateSessionWork()
             viewerID = result.user?.id
+            viewerAgeAccess = result.user?.agePolicy?.access
         }
         csrf = result.csrf
         return result.user
@@ -344,15 +410,31 @@ private final class NoRedirects: NSObject, URLSessionTaskDelegate, Sendable {
         }
         return member
     }
-    func signUp(handle: String, displayName: String, email: String, password: String) async throws -> SignupResult {
+    func signUp(handle: String, displayName: String, email: String, password: String, eligibility: String? = nil) async throws -> SignupResult {
         // The live website owns validation, rate limits, and suspension checks.
         let result: SignupResult = try await write("/api/auth/signup", SignupInput(
-            handle: handle, displayName: displayName, email: email, password: password
+            handle: handle, displayName: displayName, email: email, password: password, eligibility: eligibility
         ), protected: false)
         invalidateSessionWork()
         viewerID = result.user.id
+        viewerAgeAccess = result.user.agePolicy?.access
         csrf = nil
         return result
+    }
+    func agePolicyAvailable() async throws -> Bool {
+        let result: AgePolicyAvailability = try await read("/api/age/policy")
+        if result.signupPaused == true { throw APIError(status: 503, message: "New registrations are paused while age eligibility is unavailable.") }
+        return result.enabled
+    }
+    func declareAge(eligibility: String) async throws -> Member {
+        let _: AgeDeclarationResponse = try await write("/api/age/declaration", AgeDeclarationInput(eligibility: eligibility))
+        invalidateSessionWork()
+        guard let member = try await viewer() else { throw APIError(status: 401, message: "Sign in again.") }
+        return member
+    }
+    func regenerateOwnRecoveryCodes(password: String) async throws -> [String] {
+        let result: NewRecoveryCodes = try await write("/api/recovery-codes", ["password": password])
+        return result.recoveryCodes
     }
     func emailRecoveryAvailable() async throws -> Bool {
         let state: EmailRecoveryAvailability = try await read("/api/auth/forgot")
