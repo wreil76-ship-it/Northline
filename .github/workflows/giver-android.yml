@@ -25,9 +25,27 @@ jobs:
           test -f "$ANDROID_HOME/platforms/android-36/android.jar"
       - name: Verify contracts, lint and assemble unsigned release
         working-directory: android
-        run: gradle --no-daemon --stacktrace testDebugUnitTest lintDebug assembleDebug bundleRelease
+        run: gradle --no-daemon --stacktrace testDebugUnitTest lintDebug assembleDebug assembleDebugAndroidTest bundleRelease
       - name: Verify Android APK and unsigned App Bundle exist
         run: |
           test -s android/app/build/outputs/apk/debug/app-debug.apk
           test -s android/app/build/outputs/bundle/release/app-release.aab
           unzip -Z1 android/app/build/outputs/bundle/release/app-release.aab | grep 'base/manifest/AndroidManifest.xml'
+      - name: Print full lint diagnostics if a check fails
+        if: failure()
+        run: |
+          find android/app/build -name 'lint-results-debug.txt' -exec cat {} \;
+      - name: Start isolated API 36 emulator
+        run: |
+          set -euo pipefail
+          test -c /dev/kvm
+          sudo chmod 666 /dev/kvm
+          sdkmanager "system-images;android-36;google_apis;x86_64"
+          echo no | avdmanager create avd --force -n giver_ci -k "system-images;android-36;google_apis;x86_64"
+          "$ANDROID_HOME/emulator/emulator" -avd giver_ci -no-window -noaudio -no-boot-anim -gpu swiftshader_indirect -no-snapshot -wipe-data > "$RUNNER_TEMP/giver-emulator.log" 2>&1 &
+          timeout 240 adb wait-for-device
+          timeout 240 bash -c 'until [ "$(adb shell getprop sys.boot_completed | tr -d "\r")" = "1" ]; do sleep 2; done'
+          adb shell input keyevent 82
+      - name: Native UI flows with synthetic transport only
+        working-directory: android
+        run: gradle --no-daemon connectedDebugAndroidTest

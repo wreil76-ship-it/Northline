@@ -1,0 +1,73 @@
+package ca.joingiver.app;
+
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.EditText;
+import android.widget.TextView;
+import androidx.test.core.app.ActivityScenario;
+import androidx.test.ext.junit.runners.AndroidJUnit4;
+import org.json.JSONArray;
+import org.json.JSONObject;
+import org.junit.Test;
+import org.junit.runner.RunWith;
+import java.lang.reflect.Field;
+import java.util.concurrent.atomic.AtomicBoolean;
+import static org.junit.Assert.*;
+
+@RunWith(AndroidJUnit4.class)
+public class NativeFlowTest {
+    private static final String VIEWER="00000000-0000-4000-8000-000000000001", ACTOR="00000000-0000-4000-8000-000000000005", POST="00000000-0000-4000-8000-000000000007", ORIGINAL="00000000-0000-4000-8000-000000000008";
+    private static final class Fixture implements GiverApi.Transport {
+        volatile JSONObject submitted;
+        volatile boolean profileOpened;
+        JSONObject viewer() throws Exception {return GiverApi.json("id",VIEWER,"handle","testviewer","displayName","Test viewer","agePolicy",GiverApi.json("access","normal"));}
+        JSONObject actor() throws Exception {return GiverApi.json("id",ACTOR,"handle","testactor","displayName","Test actor");}
+        JSONObject post() throws Exception {return GiverApi.json("id",POST,"body","Synthetic Canadian post","hidden",false,"removed",false,"author",actor(),"reaction",JSONObject.NULL,"likeCount",2,"replyCount",0,"quote",GiverApi.json("id",ORIGINAL,"body","Synthetic original","authorName","Test actor","unavailable",false,"removed",false,"hidden",false));}
+        @Override public JSONObject request(String method,String path,JSONObject payload,String token)throws Exception{
+            if(path.equals("/api/auth/login"))return GiverApi.json("ok",true);
+            if(path.equals("/api/me"))return GiverApi.json("csrf","fixture-token","user",viewer());
+            if(path.equals("/api/feed?tab=latest"))return GiverApi.json("posts",new JSONArray().put(post()));
+            if(path.equals("/api/posts")&&method.equals("POST")){
+                assertEquals("fixture-token",token);submitted=payload;return GiverApi.json("ok",true);
+            }
+            if(path.equals("/api/notifications?followers=1"))return GiverApi.json("items",new JSONArray().put(GiverApi.json("kind","reaction","handle","testactor","actorProfile",actor(),"postId",POST,"unread",true)));
+            if(path.equals("/api/users/testactor?tab=posts")){profileOpened=true;return GiverApi.json("profile",GiverApi.json("id",ACTOR,"handle","testactor","displayName","Test actor","canView",true),"posts",new JSONArray());}
+            if(path.equals("/api/posts/"+ORIGINAL))return GiverApi.json("post",GiverApi.json("id",ORIGINAL,"body","Original opened","hidden",false,"removed",false,"author",actor()),"replies",new JSONArray());
+            throw new AssertionError("Unexpected synthetic API route: "+path);
+        }
+        @Override public void clear(){}
+    }
+    private View find(View root,String text,boolean hint){
+        if(root instanceof TextView){
+            TextView v=(TextView)root;CharSequence value=hint?v.getHint():v.getText();
+            if(value!=null&&text.contentEquals(value))return v;
+        }
+        if(root instanceof ViewGroup){ViewGroup g=(ViewGroup)root;for(int i=0;i<g.getChildCount();i++){View result=find(g.getChildAt(i),text,hint);if(result!=null)return result;}}
+        return null;
+    }
+    private boolean idle(MainActivity a){try{Field field=MainActivity.class.getDeclaredField("busy");field.setAccessible(true);return !field.getBoolean(a);}catch(Exception e){throw new AssertionError(e);}}
+    private void awaitText(ActivityScenario<MainActivity> scenario,String text)throws Exception{
+        for(int i=0;i<60;i++){AtomicBoolean found=new AtomicBoolean();scenario.onActivity(a->found.set(idle(a)&&find(a.getWindow().getDecorView(),text,false)!=null));if(found.get())return;Thread.sleep(100);}
+        fail("Native view never displayed: "+text);
+    }
+    private void edit(ActivityScenario<MainActivity> scenario,String hint,String text){
+        scenario.onActivity(a->{View v=find(a.getWindow().getDecorView(),hint,true);assertTrue(v instanceof EditText);((EditText)v).setText(text);});
+    }
+    private void click(ActivityScenario<MainActivity> scenario,String title){
+        scenario.onActivity(a->{View v=find(a.getWindow().getDecorView(),title,false);assertNotNull(title,v);assertTrue(v.performClick());});
+    }
+    @Test public void existingAccountPostsAndOpensAuthorizedReactionActor()throws Exception{
+        Fixture fixture=new Fixture();
+        try(ActivityScenario<MainActivity> scenario=ActivityScenario.launch(MainActivity.class)){
+            scenario.onActivity(a->{try{Field f=MainActivity.class.getDeclaredField("api");f.setAccessible(true);f.set(a,new GiverApi(fixture));}catch(Exception e){throw new AssertionError(e);}});
+            edit(scenario,"Handle or email","testviewer");edit(scenario,"Password","synthetic password");click(scenario,"Sign in");
+            awaitText(scenario,"Synthetic Canadian post");
+            edit(scenario,"What’s the word, eh?","👍🏽 🇨🇦");click(scenario,"Full Send");
+            for(int i=0;i<60&&fixture.submitted==null;i++)Thread.sleep(100);
+            assertNotNull(fixture.submitted);assertEquals("👍🏽 🇨🇦",fixture.submitted.getString("body"));
+            awaitText(scenario,"Synthetic Canadian post");click(scenario,"Open original");awaitText(scenario,"Original opened");
+            click(scenario,"Alerts");awaitText(scenario,"Test actor @testactor • View profile");
+            click(scenario,"Test actor @testactor • View profile");awaitText(scenario,"@testactor");assertTrue(fixture.profileOpened);
+        }
+    }
+}

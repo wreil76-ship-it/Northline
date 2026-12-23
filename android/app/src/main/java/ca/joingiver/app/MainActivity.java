@@ -1,6 +1,7 @@
 package ca.joingiver.app;
 
-import android.app.Activity;
+import androidx.activity.ComponentActivity;
+import androidx.activity.OnBackPressedCallback;
 import android.app.AlertDialog;
 import android.content.Intent;
 import android.content.ActivityNotFoundException;
@@ -20,7 +21,7 @@ import org.json.*;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
-public final class MainActivity extends Activity {
+public final class MainActivity extends ComponentActivity {
     private static final int BG=0xff11151c, CARD=0xff181f29, TEXT=0xfff3f5f8, MUTED=0xffaab6c4, RED=0xffff6674;
     private final ExecutorService executor=Executors.newSingleThreadExecutor();
     private GiverApi api=new GiverApi();
@@ -29,21 +30,25 @@ public final class MainActivity extends Activity {
     private TextView status;
     private ScrollView scroll;
     private boolean busy, destroyed, canada;
-    private String tab="latest";
+    private String tab="latest", currentTitle="";
     private Runnable refresh=()->{};
     private interface Task { JSONObject run() throws Exception; }
     private interface Render { void show(JSONObject data); }
 
     @Override public void onCreate(Bundle saved) {
-        super.onCreate(saved); loginScreen();
+        super.onCreate(saved);
+        getOnBackPressedDispatcher().addCallback(this,new OnBackPressedCallback(true){
+            @Override public void handleOnBackPressed(){
+                if(busy)return;
+                if(viewer==null){ if(currentTitle.equals("Forgot password"))loginScreen();else finish();return; }
+                if(!Contract.normalAccess(viewer)){restrictedScreen();return;}
+                if(currentTitle.isEmpty())moveTaskToBack(true);else home();
+            }
+        });
+        loginScreen();
     }
     @Override protected void onDestroy() {
         destroyed=true; executor.shutdownNow(); super.onDestroy();
-    }
-    @Override public void onBackPressed() {
-        if (busy) return;
-        if(viewer==null) { super.onBackPressed(); return; }
-        if(Contract.normalAccess(viewer)) home(); else restrictedScreen();
     }
     private int dp(float n) { return Math.round(n*getResources().getDisplayMetrics().density); }
     private LinearLayout column() { LinearLayout l=new LinearLayout(this); l.setOrientation(LinearLayout.VERTICAL); return l; }
@@ -75,6 +80,7 @@ public final class MainActivity extends Activity {
         return e;
     }
     private void screen(String title,boolean nav,boolean secure) {
+        currentTitle=title;
         if(secure)getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);
         root=column();root.setBackgroundColor(BG);

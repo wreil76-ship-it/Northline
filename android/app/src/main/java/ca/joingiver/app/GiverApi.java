@@ -62,7 +62,10 @@ final class GiverApi {
                     raw = out.toString("UTF-8");
                 }
                 JSONObject value;
-                try { value = new JSONObject(raw); } catch (JSONException ignored) { value = new JSONObject(); }
+                try { value = new JSONObject(raw); } catch (JSONException ignored) {
+                    if(status >= 200 && status < 300) throw new IOException("Invalid server response");
+                    value = new JSONObject();
+                }
                 if (status < 200 || status >= 300)
                     throw new Failure(status, value.optString("error", "Giv’er couldn’t complete this request."));
                 if (raw.isEmpty() || !raw.trim().startsWith("{")) throw new IOException("Invalid response");
