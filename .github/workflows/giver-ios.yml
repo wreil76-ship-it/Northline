@@ -22,6 +22,13 @@ jobs:
           test "${sdk%%.*}" -ge 26
       - name: Test Swift API contracts
         run: swift test --package-path ios
+      - name: Verify red iPhone app icon asset
+        run: |
+          icon=ios/Giver/Assets.xcassets/AppIcon.appiconset/AppIcon.png
+          sips -g pixelWidth -g pixelHeight -g hasAlpha "$icon"
+          sips -g pixelWidth "$icon" | grep -q 'pixelWidth: 1024'
+          sips -g pixelHeight "$icon" | grep -q 'pixelHeight: 1024'
+          sips -g hasAlpha "$icon" | grep -q 'hasAlpha: no'
       - name: Generate Xcode project
         run: |
           brew install xcodegen
@@ -34,6 +41,11 @@ jobs:
             -destination 'generic/platform=iOS' -configuration Release \
             -archivePath "$RUNNER_TEMP/Giver.xcarchive" CODE_SIGNING_ALLOWED=NO archive
           test -f "$RUNNER_TEMP/Giver.xcarchive/Products/Applications/Giver.app/Giver"
+          manifest="$RUNNER_TEMP/Giver.xcarchive/Products/Applications/Giver.app/PrivacyInfo.xcprivacy"
+          test -f "$manifest"
+          plutil -lint "$manifest"
+          /usr/libexec/PlistBuddy -c "Print :NSPrivacyAccessedAPITypes" "$manifest" | grep -F CA92.1
+          /usr/libexec/PlistBuddy -c "Print :NSPrivacyAccessedAPITypes" "$manifest" | grep -F C617.1
 
       - name: Capture synthetic iPhone preview
         id: preview
@@ -53,6 +65,10 @@ jobs:
           xcrun simctl launch "$device" ca.joingiver.app --giver-preview
           sleep 8
           xcrun simctl io "$device" screenshot "$RUNNER_TEMP/GiverPreview/Home.png"
+          xcrun simctl terminate "$device" ca.joingiver.app
+          xcrun simctl launch "$device" ca.joingiver.app --giver-preview --giver-preview-search
+          sleep 5
+          xcrun simctl io "$device" screenshot "$RUNNER_TEMP/GiverPreview/CanadaDiscovery.png"
           xcrun simctl terminate "$device" ca.joingiver.app
           xcrun simctl launch "$device" ca.joingiver.app --giver-preview --giver-preview-alerts
           sleep 5
