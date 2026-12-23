@@ -37,6 +37,23 @@ export async function POST(request: Request, context: { params: Promise<{ handle
   if (!target || target.suspended) return error("Account not found.", 404);
   if (target.id === session.user.id) return error("You cannot do that to your own account.", 400);
 
+  if (action === "radar-on" || action === "radar-off") {
+    const enabled = action === "radar-on";
+    const changed = await withTransaction(async (query) => {
+      const pair = [session.user.id, target.id];
+      await query("select id from users where id in ($1, $2) order by id for update", pair);
+      const rows = await query(`update follows f set radar_since = case when $3::boolean then coalesce(f.radar_since, clock_timestamp()) else null end
+        from users actor, users recipient where f.follower_id = $1 and f.followee_id = $2 and f.status = 'accepted'
+        and actor.id = f.followee_id and recipient.id = f.follower_id
+        and not actor.suspended and not recipient.suspended and ${adultContactSql("actor")} and ${adultContactSql("recipient")}
+        and not exists (select 1 from blocks b where (b.blocker_id = $1 and b.blocked_id = $2) or (b.blocker_id = $2 and b.blocked_id = $1))
+        and (not $3::boolean or not exists (select 1 from mutes m where m.muter_id = $1 and m.muted_id = $2))
+        returning f.follower_id`, [...pair, enabled]);
+      return rows.length > 0;
+    });
+    return changed ? json({ radar: enabled }) : error("Follow this account and unmute them before enabling Radar.", 403);
+  }
+
   if (action === "follow") {
     if (!await sqlOne("select 1 from users u where id=$1 and " + adultContactSql("u"), [target.id])) return error("Account not found.", 404);
     if (await blockedEitherWay(session.user.id, target.id)) return error("Account not found.", 404);
@@ -68,10 +85,12 @@ export async function POST(request: Request, context: { params: Promise<{ handle
     return json({ status: null });
   }
   if (action === "mute") {
-    await sql("insert into mutes (muter_id, muted_id) values ($1, $2) on conflict do nothing", [
-      session.user.id,
-      target.id,
-    ]);
+    await withTransaction(async query => {
+      const pair = [session.user.id, target.id];
+      await query("select id from users where id in ($1, $2) order by id for update", pair);
+      await query("insert into mutes (muter_id, muted_id) values ($1, $2) on conflict do nothing", pair);
+      await query("update follows set radar_since = null where follower_id = $1 and followee_id = $2", pair);
+    });
     return json({ muted: true });
   }
   if (action === "unmute") {

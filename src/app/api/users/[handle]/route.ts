@@ -43,7 +43,7 @@ export async function GET(request: Request, context: { params: Promise<{ handle:
 
   const canView = await canViewAuthor(session.user, user.id, user.visibility);
   const following = await sqlOne(
-    "select status from follows where follower_id = $1 and followee_id = $2",
+    "select status, radar_since from follows where follower_id = $1 and followee_id = $2",
     [session.user.id, user.id],
   );
   const showLists = canView && await canViewFollowLists(viewer, user);
@@ -108,6 +108,7 @@ export async function GET(request: Request, context: { params: Promise<{ handle:
       following: counts?.following ?? null,
       postCount: postCount ? Number(postCount.n) : null,
       followStatus: (following as { status?: string } | null)?.status ?? null,
+      radar: Boolean(canView && !muted && (following as { status?: string; radar_since?: string } | null)?.status === "accepted" && (following as { radar_since?: string } | null)?.radar_since),
       muted: Boolean(muted),
       blocked: Boolean(blocked),
       isSelf: user.id === session.user.id,

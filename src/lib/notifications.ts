@@ -24,12 +24,14 @@ function conversationVisible(author: string, post: string) {
 // and follow approvals are reflected without copying post contents into an inbox.
 const CANDIDATES = () => `
   with viewer as (select notifications_seen_at as seen_at,
-    follower_notifications_seen_at as follower_seen_at, now() as through from users where id = $1),
+    follower_notifications_seen_at as follower_seen_at, radar_notifications_seen_at as radar_seen_at, now() as through from users where id = $1),
   bounds as (
     select case when $2::boolean then greatest(seen_at, through - interval '30 days')
                 else through - interval '30 days' end as since,
            case when $2::boolean then greatest(follower_seen_at, through - interval '30 days')
                 else through - interval '30 days' end as follower_since,
+           case when $2::boolean then greatest(radar_seen_at, through - interval '30 days')
+                else through - interval '30 days' end as radar_since,
            through from viewer
   ),
   events as (
@@ -49,6 +51,13 @@ const CANDIDATES = () => `
       from mentions m join posts p on p.id = m.post_id cross join bounds
       where m.mentioned_user_id = $1 and p.created_at > since and p.created_at <= through
         and not exists (select 1 from posts own where own.id = p.reply_to_id and own.author_id = $1)
+    union all
+    select 'radar', p.author_id, p.id, p.created_at, null
+      from follows f join posts p on p.author_id = f.followee_id cross join bounds
+      where $4::boolean and f.follower_id = $1 and f.status = 'accepted'
+        and f.radar_since is not null and p.reply_to_id is null
+        and p.created_at > greatest(f.radar_since, bounds.radar_since) and p.created_at <= through
+        and not exists (select 1 from mentions m where m.post_id = p.id and m.mentioned_user_id = $1)
   ),
   visible as (
     select e.kind, e.actor_id, e.post_id, e.created_at, e.reaction, null::uuid as alert_id,
@@ -97,13 +106,13 @@ type Row = {
   through: string;
 };
 
-export async function notificationInbox(userId: string, includeFollowers = false): Promise<NotificationInbox> {
+export async function notificationInbox(userId: string, includeFollowers = false, includeRadar = false): Promise<NotificationInbox> {
   const rows = await sql<Row>(`${CANDIDATES()}
-    select v.*, v.created_at > case when v.kind = 'follower' then viewer.follower_seen_at else viewer.seen_at end as unread,
+    select v.*, v.created_at > case when v.kind = 'follower' then viewer.follower_seen_at when v.kind = 'radar' then viewer.radar_seen_at else viewer.seen_at end as unread,
            to_char(viewer.through at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as through
     from viewer left join lateral (
       select * from visible order by created_at desc, kind, post_id, actor_id limit 50
-    ) v on true`, [userId, false, includeFollowers]);
+    ) v on true`, [userId, false, includeFollowers, includeRadar]);
   return {
     through: rows[0]?.through ?? "",
     items: rows.flatMap((row): Notification[] => row.kind ? [{
@@ -128,16 +137,19 @@ export async function notificationInbox(userId: string, includeFollowers = false
   };
 }
 
-export async function notificationUnreadCount(userId: string, includeFollowers = false) {
+export async function notificationUnreadCount(userId: string, includeFollowers = false, includeRadar = false) {
   const row = await sqlOne<{ n: string }>(`${CANDIDATES()}
-    select count(*)::text as n from (select 1 from visible limit 100) capped`, [userId, true, includeFollowers]);
+    select count(*)::text as n from (select 1 from visible limit 100) capped`, [userId, true, includeFollowers, includeRadar]);
   return Number(row?.n ?? 0);
 }
 
-export async function markNotificationsRead(userId: string, through: string, includeFollowers = false) {
+export async function markNotificationsRead(userId: string, through: string, includeFollowers = false, includeRadar = false) {
   await sql(`update users set notifications_seen_at = greatest(notifications_seen_at, least(now(), $2::timestamptz)),
                follower_notifications_seen_at = case when $3::boolean
                  then greatest(follower_notifications_seen_at, least(now(), $2::timestamptz))
-                 else follower_notifications_seen_at end
-             where id = $1`, [userId, through, includeFollowers]);
+                 else follower_notifications_seen_at end,
+               radar_notifications_seen_at = case when $4::boolean
+                 then greatest(radar_notifications_seen_at, least(now(), $2::timestamptz))
+                 else radar_notifications_seen_at end
+             where id = $1`, [userId, through, includeFollowers, includeRadar]);
 }

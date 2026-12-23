@@ -32,6 +32,7 @@ type Profile = {
   following: number | null;
   postCount: number | null;
   followStatus: string | null;
+  radar?: boolean;
   muted: boolean;
   blocked: boolean;
   isSelf: boolean;
@@ -133,6 +134,15 @@ function ProfileView({ handle }: { handle: string }) {
                   <button className={profile.followStatus ? "ghost" : "primary"} disabled={busy || profile.blocked} onClick={() => relate(profile.followStatus ? "unfollow" : "follow")}>
                     {profile.followStatus === "pending" ? "Requested" : profile.followStatus ? "Following" : "Follow"}
                   </button>
+                  {profile.followStatus === "accepted" && profile.canView && !profile.blocked && !profile.muted ? (
+                    <button type="button" className={profile.radar ? "primary" : "ghost"} disabled={busy}
+                      aria-pressed={Boolean(profile.radar)} aria-label={profile.radar ? "Turn off new post alerts" : "Turn on new post alerts"}
+                      onClick={() => relate(profile.radar ? "radar-off" : "radar-on")}>
+                      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true" style={{verticalAlign:"middle",marginRight:5}}>
+                        <circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="5"/><path d="M12 12l7-7"/><circle cx="16" cy="8" r="1.5" fill="currentColor"/>
+                      </svg>{profile.radar ? "On my radar" : "Radar"}
+                    </button>
+                  ) : null}
                   <Link className="ghost profile-edit" href={`/messages/${encodeURIComponent(profile.handle)}`}>Message</Link>
                   <button className="ghost" disabled={busy} onClick={() => relate(profile.muted ? "unmute" : "mute")}>{profile.muted ? "Unmute" : "Mute"}</button>
                   <button className="danger" disabled={busy} onClick={() => relate(profile.blocked ? "unblock" : "block")}>{profile.blocked ? "Unblock" : "Hard block"}</button>

@@ -9,7 +9,7 @@ export async function GET(request: Request) {
   const restricted = ageRestricted(session.user);
   const [profile] = await sql(
     `select handle, display_name, email, bio, province, visibility, hide_follow_lists, search_indexable, founder_badge,
-            mention_policy, reply_policy, dm_policy, notifications_seen_at, follower_notifications_seen_at, created_at, avatar_id is not null as has_avatar,
+            mention_policy, reply_policy, dm_policy, notifications_seen_at, follower_notifications_seen_at, radar_notifications_seen_at, created_at, avatar_id is not null as has_avatar,
             age_band, age_declared_at
      from users where id = $1`,
     [userId],
@@ -21,7 +21,7 @@ export async function GET(request: Request) {
   const boosts = await sql("select post_id, created_at from boosts where user_id = $1", [userId]);
   const bookmarks = await sql("select post_id, created_at from bookmarks where user_id = $1", [userId]);
   const following = await sql(
-    `select case when ${restricted ? "false" : publicAgeSql("u")} then u.handle else null end as handle, f.status, f.created_at from follows f join users u on u.id = f.followee_id where f.follower_id = $1`,
+    `select case when ${restricted ? "false" : publicAgeSql("u")} then u.handle else null end as handle, f.status, f.created_at, f.radar_since from follows f join users u on u.id = f.followee_id where f.follower_id = $1`,
     [userId],
   );
   const followers = await sql(
@@ -56,7 +56,7 @@ export async function GET(request: Request) {
     [userId],
   );
   const viewedPosts = await sql("select post_id from post_views where viewer_id = $1", [userId]);
-  const pushPreferences = await sql(`select d.environment, d.dm, d.reply, d.follower, d.updated_at
+  const pushPreferences = await sql(`select d.environment, d.dm, d.reply, d.follower, d.radar, d.updated_at
     from native_push_devices d join sessions s on d.session_id = s.id
     where s.user_id = $1 and s.revoked_at is null`, [userId]);
   const payload = {

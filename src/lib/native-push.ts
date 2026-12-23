@@ -6,10 +6,10 @@ import { SESSION_IDLE_MS, SESSION_MAX_AGE_MS } from "./limits";
 import { allowedToReceive } from "./direct-messages";
 import { adultContactSql } from "./age-policy";
 
-export type PushKind = "dm" | "reply" | "follower";
+export type PushKind = "dm" | "reply" | "follower" | "radar";
 type Environment = "production" | "sandbox";
 export type PushOptions = Record<PushKind, boolean>;
-export const OFF: PushOptions = { dm: false, reply: false, follower: false };
+export const OFF: PushOptions = { dm: false, reply: false, follower: false, radar: false };
 const TOPIC = "ca.joingiver.app";
 // The browser/native session cookie expires after 14 days even if the database
 // permits a longer record; notification delivery must not outlive that cookie.
@@ -42,15 +42,15 @@ export function pushToken(value: unknown): value is string {
   return typeof value === "string" && /^[a-f0-9]{32,512}$/.test(value) && value.length % 2 === 0;
 }
 export function pushOptions(value: Record<string, unknown> | null): PushOptions | null {
-  if (!value || typeof value.dm !== "boolean" || typeof value.reply !== "boolean" || typeof value.follower !== "boolean") return null;
-  return { dm: value.dm, reply: value.reply, follower: value.follower };
+  if (!value || typeof value.dm !== "boolean" || typeof value.reply !== "boolean" || typeof value.follower !== "boolean" || (value.radar !== undefined && typeof value.radar !== "boolean")) return null;
+  return { dm: value.dm, reply: value.reply, follower: value.follower, radar: value.radar === true };
 }
-export function anyPush(options: PushOptions) { return options.dm || options.reply || options.follower; }
+export function anyPush(options: PushOptions) { return options.dm || options.reply || options.follower || options.radar; }
 
 export async function getPushPreferences(sessionId: string): Promise<PushOptions> {
   // Preserve actual settings when the provider is disabled or environment changes,
   // so the member can see and clear the last stored opt-in.
-  return await sqlOne<PushOptions>("select dm, reply, follower from native_push_devices where session_id = $1", [sessionId]) ?? OFF;
+  return await sqlOne<PushOptions>("select dm, reply, follower, radar from native_push_devices where session_id = $1", [sessionId]) ?? OFF;
 }
 export async function clearPushPreferences(sessionId: string): Promise<void> {
   await sql("delete from native_push_devices where session_id = $1", [sessionId]);
@@ -76,16 +76,16 @@ export async function setPushPreferences(sessionId: string, memberId: string, to
     if ((activeDevices[0]?.total ?? 0) >= 5) return false;
     const collision = await query("select 1 from native_push_devices where token = $1 and session_id <> $2", [token, sessionId]);
     if (collision.length) return false;
-    await query(`insert into native_push_devices(session_id, token, environment, dm, reply, follower)
-      values ($1, $2, $3, $4, $5, $6)
+    await query(`insert into native_push_devices(session_id, token, environment, dm, reply, follower, radar)
+      values ($1, $2, $3, $4, $5, $6, $7)
       on conflict (session_id) do update set token = excluded.token, environment = excluded.environment,
-        dm = excluded.dm, reply = excluded.reply, follower = excluded.follower, updated_at = now()`,
-    [sessionId, token, env, options.dm, options.reply, options.follower]);
+        dm = excluded.dm, reply = excluded.reply, follower = excluded.follower, radar = excluded.radar, updated_at = now()`,
+    [sessionId, token, env, options.dm, options.reply, options.follower, options.radar]);
     return true;
   }).catch(() => false);
 }
 
-type Event = { kind: "dm" | "reply"; id: string } | { kind: "follower"; actorId: string; recipientId: string; alert: string };
+type Event = { kind: "dm" | "reply"; id: string } | { kind: "follower"; actorId: string; recipientId: string; alert: string } | { kind: "radar"; id: string; recipientId: string };
 type Device = { session_id: string; token: string };
 const notBlockedOrMuted = (viewer: string, actor: string) => `
   not exists (select 1 from blocks b where (b.blocker_id = ${viewer} and b.blocked_id = ${actor}) or (b.blocked_id = ${viewer} and b.blocker_id = ${actor}))
@@ -118,6 +118,14 @@ export async function eligibleRecipient(event: Event): Promise<string | null> {
       and f.alerted_at > recipient.follower_notifications_seen_at
       and not recipient.suspended and not actor.suspended and ${adultContactSql("recipient")} and ${adultContactSql("actor")}
       and ${notBlockedOrMuted("recipient.id", "actor.id")}`, [event.actorId, event.recipientId, event.alert]);
+  } else if (event.kind === "radar") {
+    result = await sqlOne<{ recipient: string }>(`select recipient.id as recipient
+      from posts p join users actor on actor.id = p.author_id
+      join follows f on f.followee_id = actor.id join users recipient on recipient.id = f.follower_id
+      where p.id = $1 and recipient.id = $2 and f.status = 'accepted'
+        and f.radar_since is not null and p.created_at > f.radar_since and p.reply_to_id is null
+        and p.created_at > now() - interval '1 minute' and p.created_at > recipient.radar_notifications_seen_at
+        and not recipient.suspended and ${adultContactSql("recipient")} and ${visible("recipient.id", "actor", "p")}`, [event.id, event.recipientId]);
   } else {
     result = await sqlOne<{ recipient: string }>(`select parent.author_id as recipient
       from posts reply join posts parent on parent.id = reply.reply_to_id
@@ -148,7 +156,7 @@ function providerToken(config: Configuration): string {
 }
 const pushBody = (kind: PushKind) => JSON.stringify({
   aps: { alert: { title: "Giv’er", body: kind === "dm" ? "You have a new message." :
-    kind === "reply" ? "You have a new reply." : "You have a new follower." } },
+    kind === "reply" ? "You have a new reply." : kind === "radar" ? "Someone on your radar has posted." : "You have a new follower." } },
   // No account ID, actor, post ID, profile name or message content.
   kind,
 });
@@ -225,4 +233,28 @@ export function scheduleNativePush(event: Event): void {
   const config = pushConfiguration();
   if (!config) return;
   after(async () => { try { await dispatch(event, config); } catch { /* no tokens/PII in logs */ } });
+}
+
+// Per-account Radar preferences are independent of per-device push consent.
+// Use a bounded, best-effort fanout, rechecking each member and token at delivery.
+// All eligible members still receive the derived in-app alert.
+export function scheduleRadarPush(postId: string): void {
+  const config = pushConfiguration();
+  if (!config) return;
+  after(async () => {
+    try {
+      const recipients = await sql<{ recipient: string }>(`select distinct f.follower_id as recipient
+        from posts p join follows f on f.followee_id = p.author_id
+        join sessions s on s.user_id = f.follower_id join native_push_devices d on d.session_id = s.id
+        join users u on u.id = s.user_id join users actor on actor.id = p.author_id
+        where p.id = $1 and p.reply_to_id is null and f.status = 'accepted' and f.radar_since is not null
+          and p.created_at > f.radar_since and p.created_at > u.radar_notifications_seen_at
+          and p.created_at > now() - interval '1 minute' and d.radar and d.environment = $2
+          and ${active("s", "u")} and ${visible("u.id", "actor", "p")}
+        order by recipient limit 200`, [postId, config.environment]);
+      for (let i = 0; i < recipients.length; i += 20) {
+        await Promise.all(recipients.slice(i, i+20).map(({recipient}) => dispatch({kind:"radar", id:postId, recipientId:recipient}, config).catch(() => {})));
+      }
+    } catch { /* never expose private content or tokens */ }
+  });
 }
