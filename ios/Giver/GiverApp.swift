@@ -7,6 +7,7 @@ import UniformTypeIdentifiers
 import CoreTransferable
 
 @main struct GiverApp: App {
+    @UIApplicationDelegateAdaptor(GiverPushDelegate.self) private var pushDelegate
     var body: some Scene {
         WindowGroup { GiverRoot().tint(GiverColors.accent) }
     }
@@ -273,6 +274,7 @@ struct GiverHome: View {
     @State private var messages = 0
     @State private var profile = false
     @State private var signingOut = false
+    @ObservedObject private var push = NativePushCoordinator.shared
 
     var body: some View {
         VStack(spacing: 0) {
@@ -292,7 +294,7 @@ struct GiverHome: View {
                     signingOut = true
                     Task {
                         defer { signingOut = false }
-                        do { try await model.api.signOut(); model.member = nil }
+                        do { NativePushCoordinator.shared.beginSignOut(member.id); try await model.api.signOut(); model.member = nil }
                         catch { model.present(error) }
                     }
                 } label: { GiverPill(title: "Sign out", selected: false) }.disabled(signingOut)
@@ -358,6 +360,18 @@ struct GiverHome: View {
                 ToolbarItem(placement: .cancellationAction) { Button("Done") { profile = false } }
             } }
         }
+        .task(id: phase) {
+            guard phase == .active else { return }
+            await push.refresh(api: model.api, memberId: member.id)
+        }
+        .onChange(of: push.destination, initial: true) { _, destination in
+            guard let destination else { return }
+            push.destination = nil
+            if destination == "dm" { section = .messages }
+            else if destination == "reply" { section = .alerts }
+            else if destination == "follower" { profile = true }
+        }
+        .onDisappear { push.detach(member.id) }
         .task(id: phase) {
             guard phase == .active else { return }
             // Give the visible screen's initial request the head start.
@@ -1726,10 +1740,15 @@ struct AccountScreen: View {
                     waiting = true
                     Task {
                         defer { waiting = false }
-                        do { try await model.api.signOut(); model.member = nil }
+                        do { NativePushCoordinator.shared.beginSignOut(member.id); try await model.api.signOut(); model.member = nil }
                         catch { model.present(error) }
                     }
                 }.disabled(waiting)
+            }
+            Section("Push notifications") {
+                NavigationLink { PushSettingsScreen(model: model, member: member) } label: {
+                    Label("Notification preferences", systemImage: "bell.badge")
+                }
             }
             Section("Direct messages") {
                 Picker("Who can message you", selection: $dmPolicy) {

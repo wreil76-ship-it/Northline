@@ -71,6 +71,17 @@ struct AlertEntry: Decodable, Identifiable {
 }
 struct AlertInbox: Decodable { let items: [AlertEntry]; let through: String }
 struct AlertCount: Decodable { let unread: Int }
+struct PushPreferences: Codable, Equatable, Sendable {
+    var dm, reply, follower: Bool
+    static let off = PushPreferences(dm: false, reply: false, follower: false)
+    var enabled: Bool { dm || reply || follower }
+}
+struct PushStatus: Decodable, Sendable { let available: Bool; let environment: String?; let preferences: PushPreferences }
+struct PushRegistration: Encodable {
+    let memberId, environment: String
+    let token: String?
+    let dm, reply, follower: Bool
+}
 struct DMCount: Decodable { let unreadConversations: Int }
 struct DMEntry: Decodable, Identifiable {
     let handle, displayName, updatedAt: String
@@ -364,6 +375,11 @@ private final class NoRedirects: NSObject, URLSessionTaskDelegate, Sendable {
     func saved() async throws -> [Post] {
         let result: Feed = try await read("/api/bookmarks")
         return result.posts
+    }
+    func pushStatus() async throws -> PushStatus { try await read("/api/push") }
+    func setPushPreferences(_ preferences: PushPreferences, memberId: String, token: String?, environment: String) async throws {
+        let _: Reply = try await write("/api/push", PushRegistration(memberId: memberId, environment: environment, token: token,
+            dm: preferences.dm, reply: preferences.reply, follower: preferences.follower))
     }
     func alerts() async throws -> AlertInbox { try await read("/api/notifications") }
     func alertCount() async throws -> Int {

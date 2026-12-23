@@ -10,7 +10,8 @@ targets:
     type: application
     platform: iOS
     sources:
-      - Giver
+      - path: Giver
+        excludes: [Giver.entitlements]
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: ca.joingiver.app
@@ -24,6 +25,12 @@ targets:
         CURRENT_PROJECT_VERSION: "1"
         TARGETED_DEVICE_FAMILY: "1"
         CODE_SIGN_STYLE: Automatic
+        CODE_SIGN_ENTITLEMENTS: Giver/Giver.entitlements
+      configs:
+        Debug:
+          APS_ENVIRONMENT: development
+        Release:
+          APS_ENVIRONMENT: production
 schemes:
   Giver:
     build:
