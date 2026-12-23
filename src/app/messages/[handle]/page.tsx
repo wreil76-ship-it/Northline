@@ -6,12 +6,12 @@ import { useEffect, useRef, useState } from "react";
 import { Avatar } from "@/components/Avatar";
 import { useMe } from "@/components/AppFrame";
 import { api } from "@/lib/client";
+import { REPORT_CATEGORIES } from "@/lib/report-categories";
 import { canTranslateOnDevice, translateOnDevice } from "@/lib/dm-browser";
 import { DM_READ_EVENT } from "@/lib/dm-notifications";
 import { DM_LANGUAGES, DM_MAX, isDmLanguage, type DirectMessage, type DmLanguage, type DmPerson } from "@/lib/dm-types";
 
 type Thread = { messages: DirectMessage[]; person: DmPerson; canSend: boolean; older: boolean; serverTranslation: boolean };
-const CATEGORIES = ["doxxing", "harassment", "threats", "impersonation", "spam"];
 
 export default function ThreadPage() {
   const handle = useParams<{ handle: string }>()?.handle;
@@ -237,7 +237,7 @@ function ThreadView({ handle, incomingOff }: { handle: string; incomingOff: bool
             {reportId === message.id ? <form className="stack" onSubmit={(event) => { event.preventDefault(); void submitReport(message.id); }}>
               <p className="small muted">Only this message and your optional details will be shared with moderators, not the conversation.</p>
               <label>Reason<select className="field" value={category} onChange={(event) => setCategory(event.target.value)}>
-                {CATEGORIES.map((value) => <option key={value}>{value}</option>)}
+                {REPORT_CATEGORIES.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
               </select></label>
               <label>Details, optional<textarea className="field" maxLength={500} value={details} onChange={(event) => setDetails(event.target.value)} /></label>
               <button className="primary" type="submit" disabled={reporting}>{reporting ? "Reporting…" : "Send report"}</button>
