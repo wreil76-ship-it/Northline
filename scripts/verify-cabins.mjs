@@ -82,7 +82,7 @@ try {
   await req("ineligibleactor","/api/cabins","GET",undefined,403);
   await req("viewer","/api/cabins/unknown","GET",undefined,404);
   await membership("viewer","unknown","POST",404);
-  assert.equal((await listing("viewer")).cabins.length,5);
+  assert.equal((await listing("viewer")).cabins.length,6);
   assert.ok((await listing("viewer")).cabins.every(c=>!c.joined));
   await post("viewer","Not joined",{cabinId:"hockey"},403);
   await req("viewer","/api/cabins/hockey/posts","POST",{body:"Not joined"},403);

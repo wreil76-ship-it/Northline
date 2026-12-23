@@ -1,5 +1,6 @@
 import { sql, sqlOne, withTransaction } from "./db";
 import { getCabin, isCabinId } from "./cabins";
+import { reserveJukeboxSlot, type JukeboxSubmission } from "./jukebox";
 import { mediaHeld, type MediaReviewStatus } from "./media-review";
 import { CANADIAN_LOCATION_PATTERN } from "./canadian-feed";
 import { publicAgeSql, adultContactSql } from "./age-policy";
@@ -490,6 +491,18 @@ export async function getCabinFeed(viewer: SessionUser, cabinId: string): Promis
   return presentPosts(viewer, rows);
 }
 
+export type JukeboxTrack = { title:string;artist:string;link:string;provider:string;startsAt:string;endsAt:string;post:FeedPost };
+export async function getJukeboxTracks(viewer:SessionUser):Promise<JukeboxTrack[]> {
+  const rows=await sql<PostRow & { track_title:string;track_artist:string;track_link:string;track_provider:string;starts_at:string;ends_at:string }>(
+    `select ${POST_SELECT},j.title as track_title,j.artist as track_artist,j.link as track_link,j.provider as track_provider,j.starts_at,j.ends_at
+     ${POST_JOINS} join jukebox_tracks j on j.post_id=p.id
+     where j.ends_at>now()-interval '1 hour' and p.cabin_id='music'
+       and not p.hidden and not p.removed and not u.suspended
+       and ${visibilitySql("$1")} ${safetySql("$1")}
+     order by j.starts_at limit 64`,[viewer.id]);
+  return Promise.all(rows.map(async row=>({title:row.track_title,artist:row.track_artist,link:row.track_link,provider:row.track_provider,startsAt:row.starts_at,endsAt:row.ends_at,post:await presentPost(viewer,row)})));
+}
+
 export async function getPost(viewer: SessionUser, postId: string): Promise<FeedPost | null> {
   const row = await sqlOne<PostRow & { visibility: string; author_suspended: boolean }>(
     `select ${POST_SELECT}, u.visibility, u.suspended as author_suspended
@@ -548,6 +561,7 @@ export async function createPost(opts: {
   mediaId?: string | null;
   photoIds?: unknown;
   cabinId?: unknown;
+  jukebox?: JukeboxSubmission;
   giphyId?: unknown;
   confirmPii?: boolean;
 }): Promise<{ post?: FeedPost; error?: string; piiFlags?: string[]; status: number }> {
@@ -643,6 +657,8 @@ export async function createPost(opts: {
       const [membership] = await query("select 1 from cabin_members where cabin_id=$1 and user_id=$2 for key share",[cabinId,opts.author.id]);
       if (!membership) return {id:null};
     }
+    const reservation = opts.jukebox ? await reserveJukeboxSlot(query,opts.author.id,opts.jukebox) : null;
+    if(reservation?.error)return{id:null,queueError:reservation.error};
     const allIds = photos.length ? photos : primaryId ? [primaryId] : [];
     for (const id of [...allIds].sort()) {
       if (!idPattern.test(id)) return null;
@@ -668,13 +684,18 @@ export async function createPost(opts: {
     ],
     );
     if (!post) throw new Error("Could not save post");
+    if(opts.jukebox&&reservation?.slot) {
+      const j=opts.jukebox,s=reservation.slot;
+      await query("insert into jukebox_tracks(post_id,member_id,title,artist,link,track_key,name_key,provider,starts_at,ends_at) values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)",
+        [post.id,opts.author.id,j.title,j.artist,j.link,j.trackKey,j.nameKey,j.provider,s.startsAt,s.endsAt]);
+    }
     for (let i=1; i<photos.length; i++) {
       await query("insert into post_photos(post_id, media_id, position) values($1,$2,$3)", [post.id, photos[i], i+1]);
     }
     return post;
   });
   if (!inserted) return { error: "Attachment not found.", status: 400 };
-  if (!inserted.id) return { error: "Join this Cabin before posting.", status: 403 };
+  if (!inserted.id) return { error: "queueError" in inserted && inserted.queueError ? inserted.queueError : "Join this Cabin before posting.", status: "queueError" in inserted && inserted.queueError ? 409 : 403 };
 
   for (const tag of extractHashtags(body)) {
     await sql("insert into hashtags (tag) values ($1) on conflict do nothing", [tag]);

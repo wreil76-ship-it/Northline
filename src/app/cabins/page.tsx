@@ -16,7 +16,7 @@ function Directory() {
     return ()=>controller.abort();
   },[]);
   return <>
-    <div className="topbar"><h1>🛖 Cabins</h1></div>
+    <div className="topbar spread"><h1>🛖 Cabins</h1><Link href="/jukebox" className="ghost">🎵 The Jukebox</Link></div>
     <p className="panel">Find your people. Join the Cabins that interest you and visit their dedicated feeds. Your memberships are private.</p>
     {error?<p className="panel error" role="alert">{error}</p>:null}
     {(!cabins&&!error)?<p className="empty" role="status">Loading Cabins…</p>:null}
