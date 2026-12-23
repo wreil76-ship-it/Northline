@@ -58,7 +58,7 @@ struct Post: Decodable, Identifiable {
 }
 struct QuotedPost: Decodable {
     let id, body, authorHandle, authorName: String
-    let unavailable, removed: Bool?
+    let unavailable, removed, hidden: Bool?
     let authorFounderBadge: Bool?
 }
 struct ContextNote: Decodable { let body, sourceUrl: String? }
@@ -359,6 +359,18 @@ private final class NoRedirects: NSObject, URLSessionTaskDelegate, Sendable {
         guard generation == sessionGeneration else { throw CancellationError() }
         guard result.page == page else { throw URLError(.cannotDecodeContentData) }
         return result
+    }
+    func youtubeEmbedsEnabled() async throws -> Bool {
+        let generation = sessionGeneration
+        let result: YouTubeEmbedConfig = try await read("/api/youtube/config")
+        guard generation == sessionGeneration else { throw CancellationError() }
+        return result.enabled
+    }
+    func youtubeEligibility(_ video: YouTubeVideo) async throws -> Bool {
+        let generation = sessionGeneration
+        let result: YouTubeEmbedEligibility = try await read("/api/youtube/eligibility", query: [.init(name:"id", value:video.id)])
+        guard generation == sessionGeneration, !Task.isCancelled else { throw CancellationError() }
+        return result.permits(video)
     }
     func nativeGiphyConfig() async throws -> GiphyNativeConfig {
         let generation = sessionGeneration

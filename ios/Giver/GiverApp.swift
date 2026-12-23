@@ -31,11 +31,29 @@ import CoreTransferable
             if oldValue?.id != member?.id {
                 deletedPostIDs = []
                 muteRevision = 0
+                youtubeEmbedsAvailable = false
+                activeYouTubeCard = nil
             }
         }
     }
     @Published private(set) var deletedPostIDs: Set<String> = []
     @Published private(set) var muteRevision = 0
+    @Published private(set) var youtubeEmbedsAvailable = false
+    @Published var activeYouTubeCard: UUID?
+
+    func refreshYouTubeSupport() async {
+        guard let id = member?.id else { youtubeEmbedsAvailable = false; activeYouTubeCard = nil; return }
+        do {
+            let enabled = try await api.youtubeEmbedsEnabled()
+            guard !Task.isCancelled, member?.id == id else { return }
+            youtubeEmbedsAvailable = enabled
+            if !enabled { activeYouTubeCard = nil }
+        } catch {
+            guard !Task.isCancelled, member?.id == id else { return }
+            youtubeEmbedsAvailable = false
+            activeYouTubeCard = nil
+        }
+    }
 
     func deleteOwnPost(_ post: Post) async throws {
         guard let viewerID = member?.id, viewerID == post.author.id, post.removed != true else {
@@ -118,6 +136,7 @@ struct GiverRoot: View {
             }
         }
         .task { await model.restore() }
+        .task(id: model.member?.id) { await model.refreshYouTubeSupport() }
         .onChange(of: model.member?.id) { _, accountID in
             if accountID == nil { discovery = .anywhere; model.welcomeNewMember = false }
         }
@@ -798,6 +817,10 @@ struct PostTile: View {
                 if post.removed == true { Text("This post was removed.").foregroundStyle(GiverColors.muted) }
                 else {
                     if !post.body.isEmpty { Text(linkified(post.body)).font(.body).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }
+                    if model.youtubeEmbedsAvailable, post.hidden != true, (post.piiFlags ?? []).isEmpty,
+                       let video = YouTubeVideo.first(in: post.body) {
+                        YouTubeInlineCard(model: model, video: video).id(video.id)
+                    }
                     if post.hidden == true { Text("Hidden by moderation").font(.caption).foregroundStyle(GiverColors.warning) }
                     if !(post.piiFlags ?? []).isEmpty { Text("Personal-info safeguard flagged this post").font(.caption).foregroundStyle(GiverColors.warning) }
                     if let id = post.mediaId {
@@ -813,7 +836,15 @@ struct PostTile: View {
                                     Text(quoted.authorName + " @" + quoted.authorHandle).font(.caption.bold())
                                     FounderBadge(earned: quoted.authorFounderBadge)
                                 }
-                                Text(quoted.removed == true ? "Quoted post removed" : quoted.body).font(.subheadline)
+                                if quoted.removed == true { Text("Quoted post removed").font(.subheadline) }
+                                else if quoted.hidden == true { Text(quoted.body).font(.subheadline); Text("Hidden by moderation").font(.caption).foregroundStyle(GiverColors.warning) }
+                                else {
+                                    Text(linkified(quoted.body)).font(.subheadline)
+                                    if model.youtubeEmbedsAvailable, post.hidden != true, quoted.hidden == false,
+                                       let video = YouTubeVideo.first(in: quoted.body) {
+                                        YouTubeInlineCard(model: model, video: video).id(video.id)
+                                    }
+                                }
                             }
                         }.padding(10).frame(maxWidth: .infinity, alignment: .leading)
                             .overlay(RoundedRectangle(cornerRadius: 12).stroke(GiverColors.line))
@@ -2383,12 +2414,13 @@ final class GiverPreviewProtocol: URLProtocol, @unchecked Sendable {
     override func startLoading() {
         guard let url = request.url, let client else { return }
         let now = ISO8601DateFormatter().string(from: Date().addingTimeInterval(-120))
+        let youtubePreview = ProcessInfo.processInfo.arguments.contains("--giver-preview-youtube")
         let adminPreview = ProcessInfo.processInfo.arguments.contains("--giver-preview-admin")
         let owner: [String: Any] = ["id": "demo-owner", "handle": "demo", "displayName": "Demo Member", "founderBadge": true, "avatarColor": "#ad4756", "dmPolicy": "following", "isAdmin":adminPreview]
         let maya: [String: Any] = ["id":"demo-maya","handle":"mayar","displayName":"Maya R.","founderBadge":true,"avatarColor":"#417d68","province":"Ontario"]
         let marc: [String: Any] = ["id":"demo-marc","handle":"marcqc","displayName":"Marc T.","founderBadge":false,"avatarColor":"#426e9f","province":"Québec", "followStatus": "accepted"]
         let first: [String: Any] = [
-            "id":"00000000-0000-4000-8000-000000000001","body":"Good morning, Giv’er! 🇨🇦 What’s everybody up to today?",
+            "id":"00000000-0000-4000-8000-000000000001","body":youtubePreview ? "A shared video for the Campfire: https://youtu.be/dQw4w9WgXcQ" : "Good morning, Giv’er! 🇨🇦 What’s everybody up to today?",
             "author":maya,"likeCount":12,"replyCount":3,"viewCount":42,"boostCount":2,"createdAt":now,"province":"Ontario"
         ]
         let second: [String: Any] = [
@@ -2405,6 +2437,11 @@ final class GiverPreviewProtocol: URLProtocol, @unchecked Sendable {
         case "/api/me":
             let signedOut = ProcessInfo.processInfo.arguments.contains("--giver-preview-recovery") || ProcessInfo.processInfo.arguments.contains("--giver-preview-feedback")
             data = ["user": signedOut ? NSNull() as Any : owner as Any, "csrf":"fixture-only"]
+        case "/api/youtube/config":
+            data = ["enabled":youtubePreview]
+        case "/api/youtube/eligibility":
+            // Debug previews never contact the real YouTube player or service.
+            data = ["id":"dQw4w9WgXcQ","permitted":false]
         case "/api/push":
             data = ["available": false, "environment": "sandbox", "preferences": ["dm": false, "reply": false, "follower": false]]
         case "/api/auth/forgot":
