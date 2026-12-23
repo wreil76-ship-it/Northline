@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useState } from "react";
-import { PostCard, updatePostList, type Post } from "@/components/PostCard";
+import { PostCard, addReplyCount, updatePostList, type Post } from "@/components/PostCard";
 import { Avatar } from "@/components/Avatar";
 import { CanadianDiscovery } from "@/components/CanadianDiscovery";
 import { useMe } from "@/components/AppFrame";
@@ -70,7 +70,9 @@ function SearchInner() {
         </Link>
       ))}
       {posts.map((post) => (
-        <PostCard key={post.id} post={post} onChange={(next) => setPosts((current) => updatePostList(current, next))} />
+        <PostCard key={post.id} post={post}
+          onReplyPosted={(reply) => setPosts((current) => current.map((item) => addReplyCount(item, reply.replyToId ?? "")))}
+          onChange={(next) => setPosts((current) => updatePostList(current, next))} />
       ))}
     </>
   );
