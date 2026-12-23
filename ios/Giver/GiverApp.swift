@@ -861,6 +861,10 @@ struct FeedScreen: View {
                         Button { canadaOnly = false } label: { GiverPill(title: "Anywhere", selected: !canadaOnly) }
                         Button { canadaOnly = true } label: { GiverPill(title: "🇨🇦 Canada only", selected: canadaOnly) }
                     }.buttonStyle(.plain)
+                    NavigationLink {
+                        CabinsScreen(model: model, member: member)
+                    } label: { GiverPill(title: "🛖 Cabins", selected: false) }
+                    .buttonStyle(.plain)
                     if canadaOnly { Text("Uses the author’s shared location. No GPS used.").font(.caption).foregroundStyle(GiverColors.muted) }
                     if tab == .campfire { Text("Recent posts you haven’t seen here come first.").font(.caption).foregroundStyle(GiverColors.muted) }
                 }.frame(maxWidth: .infinity, alignment: .leading).padding(16)
@@ -1012,6 +1016,11 @@ struct PostTile: View {
                     .font(.caption).foregroundStyle(GiverColors.muted)
                 if let date = parsePostDate(post.createdAt) {
                     Text(date, style: .relative).font(.caption2).foregroundStyle(GiverColors.muted)
+                }
+                if let id = post.cabinId, Cabin.validID(id), let name = post.cabinName, post.hidden != true, post.removed != true {
+                    NavigationLink { AnyView(CabinScreen(model: model, member: member, id: id)) } label: {
+                        Label(name, systemImage: "house").font(.caption.weight(.semibold))
+                    }.buttonStyle(.plain).foregroundStyle(GiverColors.accent)
                 }
                 if post.removed == true { Text("This post was removed.").foregroundStyle(GiverColors.muted) }
                 else {
@@ -1220,6 +1229,8 @@ struct ComposeScreen: View {
     @ObservedObject var model: AppModel
     var replyToId: String? = nil
     var quoteOfId: String? = nil
+    var cabinId: String? = nil
+    var cabinName: String? = nil
     var inlineCancel: (() -> Void)? = nil
     let didPublish: () -> Void
     @Environment(\.dismiss) private var dismiss
@@ -1252,7 +1263,7 @@ struct ComposeScreen: View {
             else {
                 NavigationStack {
                     ScrollView { fields }.background(GiverColors.bg)
-                        .navigationTitle(replyToId != nil ? "Reply" : quoteOfId != nil ? "Quote post" : "New post").navigationBarTitleDisplayMode(.inline)
+                        .navigationTitle(replyToId != nil ? "Reply" : quoteOfId != nil ? "Quote post" : cabinName.map { "Post in " + $0 } ?? "New post").navigationBarTitleDisplayMode(.inline)
                         .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.disabled(waiting) } }
                 }.interactiveDismissDisabled(waiting)
             }
@@ -1432,7 +1443,7 @@ struct ComposeScreen: View {
                     uploadedPhotos.append(try await model.api.uploadPhoto(photoData[uploadedPhotos.count]))
                 }
                 if let videoData, uploaded == nil { uploaded = try await model.api.uploadVideo(videoData) }
-                try await model.api.publish(bodyText, replyControl: replyControl, mediaId: uploadedPhotos.count == 1 ? uploadedPhotos[0] : uploaded, replyToId: replyToId, quoteOfId: quoteOfId, giphyId: selectedGIF?.id, photoIds: uploadedPhotos.count > 1 ? uploadedPhotos : nil)
+                try await model.api.publish(bodyText, replyControl: replyControl, mediaId: uploadedPhotos.count == 1 ? uploadedPhotos[0] : uploaded, replyToId: replyToId, quoteOfId: quoteOfId, giphyId: selectedGIF?.id, photoIds: uploadedPhotos.count > 1 ? uploadedPhotos : nil, cabinId: cabinId)
                 didPublish(); if inlineCancel == nil { dismiss() }
             } catch {
                 if (error as? APIError)?.status == 401 { if let inlineCancel { inlineCancel() } else { dismiss() }; model.present(error) }
@@ -1530,6 +1541,139 @@ struct ThreadScreen: View {
     }
 }
 
+struct CabinsScreen: View {
+    @ObservedObject var model: AppModel
+    let member: Member
+    @State private var cabins: [Cabin]?
+    @State private var error: String?
+    var body: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 12) {
+                Text("Find your people. Join the Cabins that interest you and visit their dedicated feeds. Your memberships are private.")
+                    .font(.footnote).foregroundStyle(GiverColors.muted)
+                if let error { Text(error).foregroundStyle(GiverColors.warning); Button("Retry") { Task { await load() } } }
+                else if let cabins {
+                    let joined = cabins.filter { $0.joined }
+                    let other = cabins.filter { !$0.joined }
+                    if !joined.isEmpty { Text("Your Cabins").font(.headline); ForEach(joined) { card($0) } }
+                    if !other.isEmpty { Text("Explore Cabins").font(.headline); ForEach(other) { card($0) } }
+                    if cabins.isEmpty { Text("No Cabins yet.").foregroundStyle(GiverColors.muted) }
+                } else { ProgressView("Loading Cabins…") }
+            }.padding(16)
+        }.background(GiverColors.bg).navigationTitle("🛖 Cabins").navigationBarTitleDisplayMode(.inline)
+            .toolbar(.visible, for: .navigationBar)
+            .task(id: member.id) { await load() }
+            .refreshable { await load() }
+    }
+    private func card(_ cabin: Cabin) -> some View {
+        NavigationLink { CabinScreen(model: model, member: member, id: cabin.id) } label: {
+            HStack(alignment: .top, spacing: 8) {
+                Text(cabin.icon).font(.title)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(cabin.name).font(.headline).foregroundStyle(GiverColors.ink)
+                    Text(cabin.description).font(.caption).foregroundStyle(GiverColors.muted)
+                }
+                Spacer(minLength: 4)
+                Text(cabin.joined ? "Joined" : "Explore").font(.caption.bold()).foregroundStyle(GiverColors.accent)
+            }.padding(12).frame(maxWidth: .infinity, alignment: .leading)
+                .background(GiverColors.panel, in: RoundedRectangle(cornerRadius: 12))
+        }.buttonStyle(.plain)
+    }
+    private func load() async {
+        error = nil
+        do {
+            let result = try await model.api.cabins()
+            guard !Task.isCancelled, model.member?.id == member.id else { return }
+            cabins = result
+        } catch {
+            guard !Task.isCancelled, model.member?.id == member.id else { return }
+            cabins = nil
+            if (error as? APIError)?.status == 401 { model.present(error) }
+            else { self.error = "Cabins are unavailable right now. Try again shortly." }
+        }
+    }
+}
+struct CabinScreen: View {
+    @ObservedObject var model: AppModel
+    let member: Member
+    let id: String
+    @State private var cabin: Cabin?
+    @State private var posts: [Post] = []
+    @State private var busy = false
+    @State private var loading = true
+    @State private var compose = false
+    @State private var issue: String?
+    @State private var requestID = UUID()
+    @State private var hiddenAuthors = Set<String>()
+    var body: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 10) {
+                if let issue { Text(issue).foregroundStyle(GiverColors.warning).padding(12); Button("Retry") { Task { await load() } }.padding(.horizontal,16) }
+                if let cabin {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text(cabin.icon + " " + cabin.name).font(.title2.bold())
+                        Text(cabin.description)
+                        Text("Posts follow your Giv’er privacy settings and may also appear elsewhere on Giv’er. Membership is private. The Charter applies here.").font(.caption).foregroundStyle(GiverColors.muted)
+                        HStack {
+                            Button { Task { await membership() } } label: { GiverPill(title: cabin.joined ? "Leave Cabin" : "Join Cabin", selected: !cabin.joined) }
+                                .disabled(busy)
+                            if cabin.joined {
+                                Button { compose = true } label: { GiverPill(title: "Full Send", selected: true) }.disabled(busy)
+                            }
+                        }.buttonStyle(.plain)
+                        if !cabin.joined { Text("Join to start a post. You can browse first.").font(.caption).foregroundStyle(GiverColors.muted) }
+                    }.padding(16)
+                    Divider()
+                    if posts.isEmpty && !loading { Text("This Cabin is quiet. Start a conversation!").padding(16).foregroundStyle(GiverColors.muted) }
+                    ForEach(posts.filter { !model.deletedPostIDs.contains($0.id) && !hiddenAuthors.contains($0.author.id) }) { post in
+                        PostTile(model: model, member: member, post: post, didBlock: { author in
+                            hiddenAuthors.insert(author.id); posts.removeAll { $0.author.id == author.id }
+                        })
+                        Divider()
+                    }
+                }
+                if loading { ProgressView("Loading Cabin…").padding(16) }
+            }
+        }.background(GiverColors.bg).navigationTitle(cabin?.name ?? "Cabin").navigationBarTitleDisplayMode(.inline)
+            .toolbar(.visible, for: .navigationBar)
+            .task(id: id) { await load() }
+            .refreshable { await load() }
+            .onChange(of: model.muteRevision) { _, _ in posts = []; Task { await load() } }
+            .onChange(of: model.deletedPostIDs) { _, ids in posts.removeAll { ids.contains($0.id) } }
+            .sheet(isPresented: $compose) {
+                ComposeScreen(model: model, cabinId: id, cabinName: cabin?.name) { Task { await load() } }
+            }
+    }
+    private func load() async {
+        let request = UUID(); requestID = request
+        loading = true; issue = nil
+        defer { if requestID == request { loading = false } }
+        do {
+            let result = try await model.api.cabinFeed(id)
+            guard !Task.isCancelled, requestID == request, model.member?.id == member.id else { return }
+            cabin = result.cabin; posts = result.posts
+        } catch {
+            guard !Task.isCancelled, requestID == request, model.member?.id == member.id else { return }
+            posts = []; cabin = nil
+            if (error as? APIError)?.status == 401 { model.present(error) }
+            else { issue = "Cannot open this Cabin right now." }
+        }
+    }
+    private func membership() async {
+        guard let cabin, !busy else { return }
+        busy = true; defer { busy = false }; issue = nil
+        do {
+            let result = try await model.api.setCabinMembership(id, joined: !cabin.joined)
+            guard model.member?.id == member.id, !Task.isCancelled else { return }
+            self.cabin = result
+            await load()
+        } catch {
+            guard model.member?.id == member.id, !Task.isCancelled else { return }
+            if (error as? APIError)?.status == 401 { model.present(error) }
+            else { issue = error.localizedDescription }
+        }
+    }
+}
 struct SearchScreen: View {
     @ObservedObject var model: AppModel
     let member: Member
@@ -1549,6 +1693,9 @@ struct SearchScreen: View {
                         .onSubmit { Task { await load() } }
                     Button("Search") { Task { await load() } }
                 }.padding(16)
+                NavigationLink { CabinsScreen(model: model, member: member) } label: {
+                    GiverPill(title: "🛖 Cabins", selected: false)
+                }.buttonStyle(.plain).padding(.horizontal,16)
                 if queryIsEmpty {
                     discoveryContent
                 } else if searching {

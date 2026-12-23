@@ -65,6 +65,16 @@ enum FollowListDirection: String, CaseIterable, Identifiable, Sendable {
 }
 struct FollowListResponse: Decodable { let members: [Member]; let page: Int; let hasNext: Bool }
 struct Feed: Decodable { let posts: [Post] }
+struct Cabin: Decodable, Identifiable {
+    let id, name, description, icon: String
+    let joined: Bool
+    static func validID(_ id: String) -> Bool {
+        id.count <= 48 && id.range(of: "^[a-z0-9]+(?:-[a-z0-9]+)*$", options: .regularExpression) != nil
+    }
+}
+struct CabinDirectoryResponse: Decodable { let cabins: [Cabin] }
+struct CabinFeedResponse: Decodable { let cabin: Cabin; let posts: [Post] }
+struct CabinMembershipResponse: Decodable { let cabin: Cabin }
 enum MediaReviewState: Equatable {
     case ordinary, pending, rejected, unavailable
     init(_ status: String?) {
@@ -97,6 +107,7 @@ struct Post: Decodable, Identifiable {
     let id, body: String
     let author: Member
     let giphyId, mediaId, boostedBy: String?
+    let cabinId, cabinName: String?
     let photoIds: [String]?
     let mediaReviewStatus: String?
     let likeCount, replyCount: Int
@@ -558,8 +569,34 @@ private final class NoRedirects: NSObject, URLSessionTaskDelegate, Sendable {
         let result: Feed = try await read("/api/feed", query: query)
         return result.posts
     }
+    func cabins() async throws -> [Cabin] {
+        let generation = sessionGeneration
+        let result: CabinDirectoryResponse = try await read("/api/cabins")
+        guard generation == sessionGeneration, !Task.isCancelled else { throw CancellationError() }
+        return result.cabins.filter { Cabin.validID($0.id) }
+    }
+    func cabinFeed(_ id: String) async throws -> CabinFeedResponse {
+        guard Cabin.validID(id) else { throw APIError(status: 400, message: "Invalid Cabin.") }
+        let generation = sessionGeneration
+        let result: CabinFeedResponse = try await read("/api/cabins/\(id)")
+        guard generation == sessionGeneration, !Task.isCancelled else { throw CancellationError() }
+        guard result.cabin.id == id else { throw URLError(.cannotDecodeContentData) }
+        return result
+    }
+    func setCabinMembership(_ id: String, joined: Bool) async throws -> Cabin {
+        guard Cabin.validID(id) else { throw APIError(status: 400, message: "Invalid Cabin.") }
+        if csrf == nil { _ = try await viewer() }
+        let generation = sessionGeneration
+        let result: CabinMembershipResponse = try await write("/api/cabins/\(id)", [String: String](), method: joined ? "POST" : "DELETE")
+        guard generation == sessionGeneration, !Task.isCancelled else { throw CancellationError() }
+        guard result.cabin.id == id, result.cabin.joined == joined else { throw URLError(.cannotDecodeContentData) }
+        return result.cabin
+    }
     func publish(_ body: String, replyControl: String? = nil, mediaId: String? = nil,
-                 replyToId: String? = nil, quoteOfId: String? = nil, giphyId: String? = nil, photoIds: [String]? = nil) async throws {
+                 replyToId: String? = nil, quoteOfId: String? = nil, giphyId: String? = nil, photoIds: [String]? = nil, cabinId: String? = nil) async throws {
+        if let cabinId {
+            guard Cabin.validID(cabinId), replyToId == nil else { throw APIError(status: 400, message: "Choose a valid Cabin for a new post.") }
+        }
         if let photoIds {
             guard (1...4).contains(photoIds.count), Set(photoIds.map { $0.lowercased() }).count == photoIds.count, mediaId == nil, giphyId == nil else {
                 throw APIError(status: 400, message: "Choose up to four photos, or one video or GIF.")
@@ -575,7 +612,17 @@ private final class NoRedirects: NSObject, URLSessionTaskDelegate, Sendable {
             let replyControl, mediaId, replyToId, quoteOfId, giphyId: String?
             let photoIds: [String]?
         }
-        let _: Reply = try await write("/api/posts", Input(body: body, replyControl: replyControl, mediaId: mediaId, replyToId: replyToId, quoteOfId: quoteOfId, giphyId: giphyId, photoIds: photoIds))
+        let payload = Input(body: body, replyControl: replyControl, mediaId: mediaId, replyToId: replyToId, quoteOfId: quoteOfId, giphyId: giphyId, photoIds: photoIds)
+        if let cabinId {
+            // No fallback to the regular composer if the server is older.
+            if csrf == nil { _ = try await viewer() }
+            let generation = sessionGeneration
+            let result: PostResponse = try await write("/api/cabins/\(cabinId)/posts", payload)
+            guard generation == sessionGeneration, !Task.isCancelled else { throw CancellationError() }
+            guard result.post.cabinId == cabinId else { throw URLError(.cannotDecodeContentData) }
+        } else {
+            let _: Reply = try await write("/api/posts", payload)
+        }
     }
     func deleteOwnPost(_ id: String) async throws {
         try validateID(id)
