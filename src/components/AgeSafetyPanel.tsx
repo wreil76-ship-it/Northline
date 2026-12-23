@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { api, ensureCsrf } from "@/lib/client";
 import type { AgePolicy } from "@/lib/age-policy";
 import { REPORT_CATEGORIES } from "@/lib/report-categories";
+import { RecoveryCodesPanel } from "./RecoveryCodes";
 type SafePost = {id: string; body: string; approvedAt: string};
 type Report = {id: string; category: string; status: string; outcome: string | null};
 export function AgeSafetyPanel({ policy, handle, refresh, logout }: {
@@ -11,6 +12,8 @@ export function AgeSafetyPanel({ policy, handle, refresh, logout }: {
 }) {
   const [birthDate, setBirthDate] = useState("");
   const [confirm, setConfirm] = useState("");
+  const [recoveryPassword, setRecoveryPassword] = useState("");
+  const [recoveryCodes, setRecoveryCodes] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -37,6 +40,15 @@ export function AgeSafetyPanel({ policy, handle, refresh, logout }: {
       await refresh();
     } catch (e) { setError((e as Error).message); }
     finally { setBirthDate(""); setBusy(false); }
+  }
+  async function regenerateCodes() {
+    setBusy(true); setError("");
+    try {
+      await ensureCsrf();
+      const result = await api<{recoveryCodes:string[]}>("/api/recovery-codes",{method:"POST",body:JSON.stringify({password:recoveryPassword})});
+      setRecoveryCodes(result.recoveryCodes);
+    } catch(e) {setError((e as Error).message);}
+    finally {setRecoveryPassword("");setBusy(false);}
   }
   async function removeAccount() {
     setBusy(true); setError("");
@@ -93,6 +105,12 @@ export function AgeSafetyPanel({ policy, handle, refresh, logout }: {
     </form> : null}
     <section className="panel"><h2>Account controls</h2>
       <p><a href="/api/export" download>Download my data</a> · <Link href="/reset-password">Account recovery</Link> · <Link href="/support">Support</Link> · <Link href="/charter">Privacy &amp; Safety Charter</Link></p>
+      <h3>Recovery codes</h3>
+      <p>Regenerate your codes if you reset your password or lost access to the old ones. This invalidates the old set. Save the new codes privately.</p>
+      {recoveryCodes.length ? <RecoveryCodesPanel codes={recoveryCodes} onContinue={()=>setRecoveryCodes([])}/> : <form onSubmit={e=>{e.preventDefault();void regenerateCodes();}}>
+        <label>Current password<input className="field" type="password" autoComplete="current-password" value={recoveryPassword} onChange={e=>setRecoveryPassword(e.target.value)}/></label>
+        <button className="ghost" disabled={busy || !recoveryPassword}>Regenerate recovery codes</button>
+      </form>}
       <p>To permanently delete your account and associated active records, type your handle. This cannot be undone.</p>
       <label>Confirm handle<input className="field" value={confirm} onChange={e=>setConfirm(e.target.value)} autoComplete="off"/></label>
       <button className="ghost" disabled={busy || confirm!==handle} onClick={()=>void removeAccount()}>Permanently delete account</button>

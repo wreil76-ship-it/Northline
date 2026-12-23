@@ -122,6 +122,9 @@ for(const path of ["/api/feed","/api/search?q=community","/api/discovery","/api/
 }
 assert.equal((await req(teen,"/api/videos","POST",{})).status,403,"raw video route must deny too");
 assert.equal((await req(teen,"/api/me","PATCH",{visibility:"public",dmPolicy:"everyone"})).status,403);
+assert.equal((await req(teen,"/api/recovery-codes")).status,200);
+assert.equal((await req(teen,"/api/recovery-codes","POST",{password:"incorrect-synthetic"})).status,401);
+const ownCodes=await req(teen,"/api/recovery-codes","POST",{password:PASSWORD});assert.equal(ownCodes.status,200);assert.equal(ownCodes.data.recoveryCodes.length,8);
 assert.equal((await req(teen,"/api/posts","POST",{body:"Could not publish"})).status,403);
 assert.equal((await req(teen,"/api/youth/feed")).data.posts.length,0);
 const queue=await req(adult,"/api/youth/review");assert.equal(queue.status,200);

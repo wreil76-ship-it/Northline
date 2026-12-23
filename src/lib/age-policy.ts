@@ -41,6 +41,7 @@ const ACCOUNT_API = new Set([
   "POST /api/auth/login", "POST /api/auth/logout", "POST /api/auth/signup",
   "POST /api/auth/reset", "GET /api/auth/forgot", "POST /api/auth/forgot",
   "DELETE /api/account", "GET /api/export", "GET /api/health",
+  "GET /api/recovery-codes", "POST /api/recovery-codes",
 ]);
 export function restrictedPathAllowed(method: string, path: string, access: AgePolicy["access"]): boolean {
   if (access === "normal") return true;
