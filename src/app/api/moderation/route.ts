@@ -1,12 +1,26 @@
 import { isResponse, requireUser } from "@/lib/guard";
 import { sql } from "@/lib/db";
-import { json } from "@/lib/http";
+import { error, json } from "@/lib/http";
+
+const STATUSES = new Set(["all", "active", "open", "reviewing", "closed"]);
+const CATEGORIES = new Set(["all", "doxxing", "harassment", "threats", "impersonation", "spam"]);
 
 export async function GET(request: Request) {
   const session = await requireUser(request, { reportReviewer: true });
   if (isResponse(session)) return session;
+  const params = new URL(request.url).searchParams;
+  const status = params.get("status") ?? "all";
+  const category = params.get("category") ?? "all";
+  const rawPage = params.get("page") ?? "1";
+  const page = Number(rawPage);
+  if (!STATUSES.has(status) || !CATEGORIES.has(category) || !/^\d+$/.test(rawPage) || !Number.isSafeInteger(page) || page < 1 || page > 100000) {
+    return error("Invalid moderation queue filters.", 400);
+  }
+
+  // Preserve the legacy API's page length for older installed clients.
+  const pageSize = params.has("page") ? 40 : 80;
   const rows = await sql(
-    `select r.id, r.target_type, r.category, r.details, r.status, r.outcome, r.moderator_note, r.created_at,
+    `select r.id, r.target_type, r.category, r.details, r.status, r.outcome, r.moderator_note, r.created_at, r.resolved_at,
             reporter.handle as reporter_handle,
             target.handle as target_handle,
             r.message_evidence, p.id as post_id, p.media_id, m.mime as media_mime, p.body as post_body, p.hidden as post_hidden, p.removed as post_removed, p.pii_flags
@@ -15,8 +29,27 @@ export async function GET(request: Request) {
      left join users target on target.id = r.target_user_id
      left join posts p on p.id = r.target_post_id
      left join media m on m.id = p.media_id
-     order by case when r.status in ('open', 'reviewing') then 0 else 1 end, r.created_at desc
-     limit 80`,
+     where ($1 = 'all'
+          or ($1 = 'active' and r.status in ('open', 'reviewing'))
+          or ($1 = 'closed' and r.status not in ('open', 'reviewing'))
+          or ($1 in ('open', 'reviewing') and r.status = $1))
+       and ($2 = 'all' or r.category = $2)
+     order by
+       case when r.status in ('open', 'reviewing') then 0 else 1 end,
+       case when r.status in ('open', 'reviewing') and r.category in ('threats', 'doxxing') then 0 else 1 end,
+       case when r.status in ('open', 'reviewing') then r.created_at end asc,
+       case when r.status not in ('open', 'reviewing') then coalesce(r.resolved_at, r.created_at) end desc,
+       r.id asc
+     limit $3 offset $4`,
+    [status, category, pageSize + 1, (page - 1) * pageSize],
   );
-  return json({ reports: rows });
+  const [counts] = await sql<{ open: number; reviewing: number; closed: number; urgent: number }>(
+    `select
+       count(*) filter (where status = 'open')::int as open,
+       count(*) filter (where status = 'reviewing')::int as reviewing,
+       count(*) filter (where status not in ('open', 'reviewing'))::int as closed,
+       count(*) filter (where status in ('open', 'reviewing') and category in ('threats', 'doxxing'))::int as urgent
+     from reports`,
+  );
+  return json({ reports: rows.slice(0, pageSize), counts, hasMore: rows.length > pageSize, page });
 }

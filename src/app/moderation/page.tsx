@@ -13,6 +13,10 @@ type QueueItem = {
   status: string;
   details: string;
   reporter_handle: string;
+  target_type: string;
+  created_at: string;
+  resolved_at: string | null;
+  moderator_note: string | null;
   target_handle: string | null;
   post_body: string | null;
   post_id: string | null;
@@ -25,6 +29,15 @@ type QueueItem = {
   outcome: string | null;
 };
 
+type Counts = { open: number; reviewing: number; closed: number; urgent: number };
+type Queue = { reports: QueueItem[]; counts: Counts; hasMore: boolean };
+const categories = ["all", "threats", "doxxing", "harassment", "impersonation", "spam"] as const;
+
+function readableDate(value: string) {
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? "" : date.toLocaleString();
+}
+
 export default function ModerationPage() {
   const { me } = useMe();
   const canReview = canReviewReports(me);
@@ -32,30 +45,51 @@ export default function ModerationPage() {
   const [notes, setNotes] = useState<Record<string, string>>({});
   const [error, setError] = useState("");
   const [loaded, setLoaded] = useState(false);
+  const [status, setStatus] = useState("active");
+  const [category, setCategory] = useState("all");
+  const [page, setPage] = useState(1);
+  const [hasMore, setHasMore] = useState(false);
+  const [counts, setCounts] = useState<Counts | null>(null);
+  const [refresh, setRefresh] = useState(0);
+  const [busy, setBusy] = useState(false);
 
-  async function load() {
+  useEffect(() => {
+    let cancelled = false;
+    setReports([]);
+    setLoaded(false);
+    setHasMore(false);
+    if (!canReview) { setNotes({}); setCounts(null); return; }
+    async function load() {
+      try {
+        const query = new URLSearchParams({ status, category, page: String(page) });
+        const data = await api<Queue>("/api/moderation?" + query);
+        if (cancelled) return;
+        setReports(data.reports);
+        setCounts(data.counts);
+        setHasMore(data.hasMore);
+      } catch (err) {
+        if (!cancelled) { setCounts(null); setError((err as Error).message); }
+      } finally {
+        if (!cancelled) setLoaded(true);
+      }
+    }
+    void load();
+    return () => { cancelled = true; };
+  }, [canReview, me?.id, status, category, page, refresh]);
+
+  async function act(id: string, action: string) {
+    if (busy) return;
+    if (["remove", "suspend"].includes(action) && !window.confirm(action === "remove" ? "Remove this reported post?" : "Suspend this reported account?")) return;
+    setError("");
+    setBusy(true);
     try {
-      const data = await api<{ reports: QueueItem[] }>("/api/moderation");
-      setReports(data.reports);
+      await api(`/api/moderation/${id}`, { method: "POST", body: JSON.stringify({ action, note: notes[id] || "" }) });
+      setNotes((old) => { const next = { ...old }; delete next[id]; return next; });
     } catch (err) {
       setError((err as Error).message);
     } finally {
-      setLoaded(true);
-    }
-  }
-
-  useEffect(() => {
-    if (canReview) void load();
-    else { setReports([]); setNotes({}); setLoaded(false); }
-  }, [canReview, me?.id]);
-
-  async function act(id: string, action: string) {
-    setError("");
-    try {
-      await api(`/api/moderation/${id}`, { method: "POST", body: JSON.stringify({ action, note: notes[id] || "" }) });
-      await load();
-    } catch (err) {
-      setError((err as Error).message);
+      setBusy(false);
+      setRefresh((old) => old + 1);
     }
   }
 
@@ -69,32 +103,63 @@ export default function ModerationPage() {
         <Link href="/moderation" aria-current="page" className="ghost">Reports</Link>
         <Link href="/context-review" className="ghost">Context Notes</Link>
       </nav>
-      {error ? <p className="panel error">{error}</p> : null}
+      <section className="panel stack" aria-label="Queue filters">
+        {counts ? <div className="row" aria-live="polite">
+          <span className="badge warn">Priority reports: {counts.urgent}</span>
+          <span className="badge">Open: {counts.open}</span>
+          <span className="badge">Reviewing: {counts.reviewing}</span>
+          <span className="badge">Closed: {counts.closed}</span>
+        </div> : null}
+        <p className="small muted">Threat and doxxing reports appear first for human review. A report is a claim, not proof of a violation. Older active reports are next.</p>
+        <div className="row">
+          <label className="stack">Status
+            <select className="field" value={status} disabled={busy} onChange={(e) => { setStatus(e.target.value); setPage(1); setError(""); }}>
+              <option value="active">Needs review</option>
+              <option value="open">Open</option>
+              <option value="reviewing">Reviewing</option>
+              <option value="closed">Closed</option>
+              <option value="all">All reports</option>
+            </select>
+          </label>
+          <label className="stack">Category
+            <select className="field" value={category} disabled={busy} onChange={(e) => { setCategory(e.target.value); setPage(1); setError(""); }}>
+              {categories.map((value) => <option key={value} value={value}>{value === "all" ? "All categories" : value[0].toUpperCase() + value.slice(1)}</option>)}
+            </select>
+          </label>
+          <button className="ghost" disabled={busy || !loaded} onClick={() => { setError(""); setRefresh((v) => v + 1); }}>Refresh queue</button>
+        </div>
+      </section>
+      {error ? <p className="panel error" role="alert">{error}</p> : null}
       {!loaded ? <div className="empty">Loading reports…</div> : null}
-      {loaded && reports.length === 0 ? <div className="empty">No reports in the queue.</div> : null}
+      {loaded && reports.length === 0 ? <div className="empty">No reports match these filters.</div> : null}
       {reports.map((report) => (
         <div key={report.id} className="panel stack">
           <div className="spread">
             <b>{report.category}</b>
+            {["open", "reviewing"].includes(report.status) && ["threats", "doxxing"].includes(report.category) ? <span className="badge warn">Priority review</span> : null}
             <span className="badge">{report.status}</span>
           </div>
-          <p className="small muted">Reported by @{report.reporter_handle} · target @{report.target_handle}</p>
+          <p className="small muted">{report.target_type} report{report.target_handle ? " · target @" + report.target_handle : ""} · {readableDate(report.created_at)}</p>
+          <details className="small muted"><summary>Reporter (staff only)</summary>@{report.reporter_handle}</details>
           <p>{report.message_evidence ? "Reported direct message" : report.post_body || (report.post_id ? "Reported post" : "Profile report")}</p>
           {report.media_id && !report.post_removed ? <div className="media"><PostAttachment id={report.media_id} reportId={report.id} kind={report.media_mime === "video/mp4" ? "video" : "image"} /></div> : null}
           {report.message_evidence ? <p className="dm-body">{report.message_evidence}</p> : null}
           {report.pii_flags && report.pii_flags.length > 0 ? <span className="badge warn">PII flags: {report.pii_flags.join(", ")}</span> : null}
           {report.details ? <p className="small">{report.details}</p> : null}
-          {report.outcome ? <p className="small ok">Outcome: {report.outcome}</p> : null}
+          {report.outcome ? <p className="small ok">Outcome: {report.outcome}{report.resolved_at ? " · " + readableDate(report.resolved_at) : ""}</p> : null}
+          {report.moderator_note && report.outcome && report.moderator_note !== report.outcome ? <p className="small">Reason: {report.moderator_note}</p> : null}
           {report.status === "open" || report.status === "reviewing" ? (
             <>
-              <textarea className="field" placeholder="Written reason" value={notes[report.id] || ""} onChange={(e) => setNotes({ ...notes, [report.id]: e.target.value })} />
+              <label className="stack">Written reason (may be shown to the reporter or affected account; no private details)
+                <textarea className="field" maxLength={500} value={notes[report.id] || ""} disabled={busy} onChange={(e) => setNotes((old) => ({ ...old, [report.id]: e.target.value }))} />
+              </label>
               <div className="row">
-                <button className="ghost" onClick={() => act(report.id, "review")}>Mark reviewing</button>
-                {report.post_id ? <button className="ghost" onClick={() => act(report.id, "hide")}>Hide post</button> : null}
-                {report.post_id ? <button className="danger" onClick={() => act(report.id, "remove")}>Remove post</button> : null}
-                <button className="ghost" onClick={() => act(report.id, "warn")}>Warn user</button>
-                <button className="danger" onClick={() => act(report.id, "suspend")}>Suspend account</button>
-                <button className="ghost" onClick={() => act(report.id, "dismiss")}>Dismiss</button>
+                <button className="ghost" disabled={busy || report.status === "reviewing"} onClick={() => act(report.id, "review")}>Mark reviewing</button>
+                {report.post_id ? <button className="ghost" disabled={busy} onClick={() => act(report.id, "hide")}>Hide post</button> : null}
+                {report.post_id ? <button className="danger" disabled={busy} onClick={() => act(report.id, "remove")}>Remove post</button> : null}
+                <button className="ghost" disabled={busy || !report.target_handle || (notes[report.id] || "").trim().length < 4} onClick={() => act(report.id, "warn")}>Warn user</button>
+                <button className="danger" disabled={busy || !report.target_handle || (notes[report.id] || "").trim().length < 4} onClick={() => act(report.id, "suspend")}>Suspend account</button>
+                <button className="ghost" disabled={busy || (notes[report.id] || "").trim().length < 4} onClick={() => act(report.id, "dismiss")}>Dismiss</button>
               </div>
             </>
           ) : (
@@ -102,6 +167,11 @@ export default function ModerationPage() {
           )}
         </div>
       ))}
+      {loaded && (page > 1 || hasMore) ? <nav className="panel spread" aria-label="Queue pages">
+        <button className="ghost" disabled={busy || page === 1} onClick={() => setPage((p) => p - 1)}>Previous</button>
+        <span>Page {page}</span>
+        <button className="ghost" disabled={busy || !hasMore} onClick={() => setPage((p) => p + 1)}>Next</button>
+      </nav> : null}
     </>
   );
 }
