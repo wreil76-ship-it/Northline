@@ -22,7 +22,7 @@ export async function POST(request: Request) {
   if (ownAgePolicy(session.user).access !== "teen") return error("Unavailable.", 404);
   if (await hitRateLimit("youth-report:" + session.user.id, 10, 60_000)) return error("Too many requests. Try later.", 429);
   const body = await readJson(request);
-  if (typeof body?.id !== "string" || !["report", "hide"].includes(body.action)) return error("Choose a post and action.", 400);
+  if (typeof body?.id !== "string" || typeof body.action !== "string" || !["report", "hide"].includes(body.action)) return error("Choose a post and action.", 400);
   if (body.action === "report" && (typeof body.category !== "string" || !REPORT_CATEGORY_VALUES.has(body.category))) return error("Choose the report reason.", 400);
   // No ordinary post lookup: validate that the exact post was eligible for the
   // current viewer's moderated feed before accepting a target.

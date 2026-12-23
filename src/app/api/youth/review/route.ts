@@ -14,11 +14,11 @@ export async function POST(request: Request) {
   const session = await requireUser(request, { reportReviewer: true, mutate: true });
   if (isResponse(session)) return session;
   const body = await readJson(request);
-  if (typeof body?.id !== "string" || !uuid.test(body.id) || !["approve","revoke"].includes(body.action))
+  if (typeof body?.id !== "string" || !uuid.test(body.id) || typeof body.action !== "string" || !["approve","revoke"].includes(body.action))
     return error("Choose an eligible post and action.", 400);
   if (body.action === "approve" && (body.confirmReviewed !== true || typeof body.digest !== "string" || !/^[a-f0-9]{64}$/.test(body.digest)))
     return error("Review the exact post and confirm its suitability first.", 400);
-  if (!await youthReviewChange(session.user.id, body.id, body.action as "approve" | "revoke", body.digest ?? ""))
+  if (!await youthReviewChange(session.user.id, body.id, body.action as "approve" | "revoke", typeof body.digest === "string" ? body.digest : ""))
     return error("The post changed or cannot be included in the youth feed.", 409);
   return json({ ok: true });
 }
