@@ -112,6 +112,11 @@ try {
   // No browser network to real mail, YouTube, GIPHY, production or any other service.
   await context.route("**/*", route => new URL(route.request().url()).origin === base ? route.continue() : route.abort());
   const page = await context.newPage();
+  page.on("response", response => {
+    const url = new URL(response.url());
+    if(url.origin===base && url.pathname.startsWith("/api/auth/")) console.log("Browser auth response",url.pathname,response.status());
+  });
+  page.on("pageerror", () => console.log("Browser runtime error"));
   await page.goto(base + link.pathname + link.hash);
   await page.getByRole("button", {name:"Update password",exact:true}).waitFor();
   const newField = page.getByLabel("New password",{exact:true});
@@ -120,21 +125,27 @@ try {
   await confirmField.fill("Mismatch123");
   await page.getByRole("button",{name:"Update password",exact:true}).click();
   await page.getByRole("alert").filter({hasText:"Your passwords do not match."}).waitFor();
+  console.log("Browser mismatch validation passed");
   await confirmField.fill(earlierPassword);
   // Simulate password manager/autofill changing actual DOM fields without
   // React input events. Both display the new value; old app sent stale state.
-  await page.evaluate(value => {
+  const resultResponse = page.waitForResponse(response => response.url() === base + "/api/auth/reset" && response.request().method() === "POST");
+  const domValuesMatch = await page.evaluate(value => {
     const fields = [...document.querySelectorAll('input[autocomplete="new-password"]')];
     if (fields.length !== 2) throw Error("Expected two password inputs");
     const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
     for (const field of fields) setter.call(field, value);
+    const matches = fields.every(field => field.value === value);
+    const form = fields[0].form;
+    if (!form) throw Error("Expected recovery form");
+    form.requestSubmit();
+    return matches;
   }, visiblePassword);
-  assert.equal(await newField.inputValue(),visiblePassword);
-  assert.equal(await confirmField.inputValue(),visiblePassword);
-  const resultResponse = page.waitForResponse(response => response.url() === base + "/api/auth/reset" && response.request().method() === "POST");
-  await page.getByRole("button",{name:"Update password",exact:true}).click();
+  assert.ok(domValuesMatch);
+  console.log("Browser DOM-only autofill submit initiated");
   assert.equal((await resultResponse).status(),200);
   await page.getByRole("status").filter({hasText:"Your password is updated"}).waitFor();
+  console.log("Browser reset success verified");
   assert.equal(new URL(page.url()).hash,"");
   assert.equal((await request("/api/me",{cookies:oldSession})).status,200);
   assert.equal(json(await request("/api/me",{cookies:oldSession})).user,null);
@@ -152,6 +163,7 @@ try {
   assert.equal((await reset(token,expectedPassword)).status,401);
   assert.equal((await request("/api/auth/reset",{body:{login:"resetowner",recoveryCode:codes[0],password:"InvalidatedTest123"}})).status,401);
 
+  console.log("API checks complete; testing browser sign in");
   await page.getByRole("link",{name:"Back to sign in"}).click();
   const loginField = page.getByPlaceholder(historical?"Handle or email":"Email or @username");
   await loginField.fill("@resetowner");
@@ -169,6 +181,7 @@ try {
   await page.waitForFunction(async()=> Boolean((await fetch("/api/me",{cache:"no-store"}).then(r=>r.json())).user));
   await context.close();
 
+  console.log("Browser sign in verified");
   const secondCodes=await signup("recoverysecond","second@giver.test",jar());
   const prefixedRecovery=await request("/api/auth/reset",{body:{login:"@RecoverySecond",recoveryCode:secondCodes[0],password:"CodeReplacement789"}});
   assert.equal(prefixedRecovery.status,historical?401:200);
@@ -178,6 +191,7 @@ try {
   async function allNativeLogin(){
     return login("resetowner",expectedPassword,jar(),true);
   }
+  console.log("API code recovery verified; starting native probe");
   const executable=process.env.NATIVE_RESET_PROBE;
   if(!executable)throw Error("Native API probe executable required");
   await new Promise((resolve,reject)=>{

@@ -42,6 +42,12 @@ jobs:
         with:
           ref: 74963083a16b3fa908fa37fcfd96acd97d43e889
           path: beta6-source
+          sparse-checkout: |
+            ios/Giver/GiverAPI.swift
+            ios/Giver/NativeGiphyClient.swift
+            ios/Giver/GiverSupport.swift
+            ios/Giver/YouTubeLink.swift
+          sparse-checkout-cone-mode: false
       - name: Compile website
         run: |
           if [ "$SOURCE" != fixed ]; then
