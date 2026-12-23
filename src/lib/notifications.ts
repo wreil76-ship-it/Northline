@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { avatarUrl } from "./avatar-url";
 import { sql, sqlOne } from "./db";
 import type { Notification, NotificationInbox } from "./notification-types";
+import { publicAgeSql } from "./age-policy";
 
 function notBlockedOrMuted(id: string) {
   return `not exists (select 1 from blocks b where (b.blocker_id = $1 and b.blocked_id = ${id})
@@ -10,7 +11,7 @@ function notBlockedOrMuted(id: string) {
 }
 
 function conversationVisible(author: string, post: string) {
-  return `not ${author}.suspended and not ${post}.hidden and not ${post}.removed
+  return `not ${author}.suspended and ${publicAgeSql(author)} and not ${post}.hidden and not ${post}.removed
     and (${author}.visibility = 'public' or ${author}.id = $1
          or exists (select 1 from follows f where f.follower_id = $1
               and f.followee_id = ${author}.id and f.status = 'accepted'))
@@ -21,7 +22,7 @@ function conversationVisible(author: string, post: string) {
 
 // Derive alerts from live activity so deleted posts, removed reactions, mutes,
 // and follow approvals are reflected without copying post contents into an inbox.
-const CANDIDATES = `
+const CANDIDATES = () => `
   with viewer as (select notifications_seen_at as seen_at, now() as through from users where id = $1),
   bounds as (
     select case when $2::boolean then greatest(seen_at, through - interval '30 days')
@@ -52,7 +53,7 @@ const CANDIDATES = `
               and f.followee_id = a.id and f.status = 'accepted')) as actor_profile_visible
     from events e join users a on a.id = e.actor_id
       join posts p on p.id = e.post_id join users u on u.id = p.author_id
-    where e.actor_id <> $1 and not a.suspended and ${notBlockedOrMuted("a.id")}
+    where e.actor_id <> $1 and not a.suspended and ${publicAgeSql("a")} and ${notBlockedOrMuted("a.id")}
       and ${conversationVisible("u", "p")}
       and (p.reply_to_id is null or (
         with recursive ancestors(id, reply_to_id, depth) as (
@@ -83,7 +84,7 @@ type Row = {
 };
 
 export async function notificationInbox(userId: string): Promise<NotificationInbox> {
-  const rows = await sql<Row>(`${CANDIDATES}
+  const rows = await sql<Row>(`${CANDIDATES()}
     select v.*, v.created_at > viewer.seen_at as unread,
            to_char(viewer.through at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as through
     from viewer left join lateral (
@@ -114,7 +115,7 @@ export async function notificationInbox(userId: string): Promise<NotificationInb
 }
 
 export async function notificationUnreadCount(userId: string) {
-  const row = await sqlOne<{ n: string }>(`${CANDIDATES}
+  const row = await sqlOne<{ n: string }>(`${CANDIDATES()}
     select count(*)::text as n from (select 1 from visible limit 100) capped`, [userId, true]);
   return Number(row?.n ?? 0);
 }
