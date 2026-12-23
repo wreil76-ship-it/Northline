@@ -30,6 +30,7 @@ export type Post = {
   contextNote?: PublicContextNote | null;
   canSuggestNote?: boolean;
   mediaId: string | null;
+  photoIds?: string[];
   mediaKind?: "video" | "image" | null;
   mediaReviewStatus?: "pending" | "approved" | "rejected";
   giphyId?: string | null;
@@ -66,6 +67,7 @@ export type Post = {
     hidden?: boolean;
     unavailable?: boolean;
     mediaId?: string | null;
+    photoIds?: string[];
     mediaKind?: "video" | "image" | null;
     mediaReviewStatus?: "pending" | "approved" | "rejected";
     giphyId?: string | null;
@@ -78,7 +80,7 @@ export function applyPostUpdate(post: Post, next: Post): Post {
   if ((next.removed || next.hidden) && post.quote?.id === next.id) {
     return { ...post, quote: { ...post.quote, body: "", removed: next.removed, hidden: true, unavailable: true,
       authorName: "", authorHandle: "", authorAvatarUrl: null, authorFounderBadge: false,
-      mediaId: null, mediaKind: null, giphyId: null } };
+      mediaId: null, photoIds: [], mediaKind: null, giphyId: null } };
   }
   return post;
 }
@@ -222,7 +224,7 @@ export function PostCard({
     setDeleteError("");
     try {
       await api<{ ok: boolean }>(`/api/posts/${encodeURIComponent(post.id)}`, { method: "DELETE" });
-      onChange?.({ ...post, removed: true, body: "", mediaId: null, mediaKind: null, giphyId: null,
+      onChange?.({ ...post, removed: true, body: "", mediaId: null, photoIds: [], mediaKind: null, giphyId: null,
         quote: null, contextNote: null, canSuggestNote: false, piiFlags: [] });
     } catch (err) {
       deleteLock.current = false;
@@ -284,7 +286,7 @@ export function PostCard({
         {post.giphyId ? <GiphyMedia key={post.giphyId} id={post.giphyId} /> : null}
         {post.mediaReviewStatus === "pending" && !post.removed ? <p className="small muted">Attachment awaiting safety review. Only the uploader and reviewers can see it.</p> : null}
         {post.mediaReviewStatus === "rejected" && !post.removed ? <p className="small muted">Attachment not approved for sharing.</p> : null}
-        {post.mediaId ? (
+        {post.photoIds?.length ? <PostPhotoGrid ids={post.photoIds} /> : post.mediaId ? (
           <div className="media">
             <PostAttachment id={post.mediaId} kind={post.mediaKind} />
             {post.metadataStripped ? <div className="small muted" style={{ padding: "6px 10px" }}>Metadata stripped</div> : null}
@@ -320,7 +322,7 @@ export function PostCard({
               {post.quote.giphyId ? <GiphyMedia key={post.quote.giphyId} id={post.quote.giphyId} /> : null}
               {post.quote.mediaReviewStatus === "pending" ? <p className="small muted">Quoted attachment awaiting safety review.</p> : null}
               {post.quote.mediaReviewStatus === "rejected" ? <p className="small muted">Quoted attachment not approved for sharing.</p> : null}
-              {post.quote.mediaId ? (
+              {post.quote.photoIds?.length ? <PostPhotoGrid ids={post.quote.photoIds} quoted /> : post.quote.mediaId ? (
                 <div className="media">
                   <PostAttachment id={post.quote.mediaId} kind={post.quote.mediaKind} quoted />
                 </div>
@@ -396,6 +398,12 @@ export function PostCard({
       ) : null}
     </article>
   );
+}
+
+function PostPhotoGrid({ids,quoted}:{ids:string[];quoted?:boolean}) {
+  return <div className={ids.length > 1 ? "photo-grid" : "media"}>
+    {ids.map((id,index) => <div key={id} className="photo-cell" aria-label={`Photo ${index+1} of ${ids.length}`}><PostAttachment id={id} kind="image" quoted={quoted} /></div>)}
+  </div>;
 }
 
 export function PostAttachment({ id, kind, quoted, reportId }: { id: string; kind?: string | null; quoted?: boolean; reportId?: string }) {

@@ -841,3 +841,9 @@ a.notification-actor:focus-visible, a.notification-description:focus-visible { o
 .mention-results button + button { border-top: 1px solid var(--line); }
 .mention-results button[aria-selected="true"], .mention-results button:focus-visible { background: var(--bg-soft); }
 .mention-results button span { color: var(--muted); font-size: .88rem; }
+
+.photo-grid { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 4px; border-radius: 12px; overflow: hidden; margin: 8px 0; }
+.photo-grid .photo-cell, .photo-grid .photo-preview { min-width:0; overflow:hidden; background:var(--soft); }
+.photo-grid .post-photo-trigger { display:block; width:100%; aspect-ratio: 4/3; overflow:hidden; }
+.photo-grid .post-photo-trigger img, .photo-grid .photo-preview img { width:100%; height:100%; aspect-ratio:4/3; object-fit:cover; display:block; }
+.photo-grid .photo-preview button { display:block; margin: 5px auto; }
