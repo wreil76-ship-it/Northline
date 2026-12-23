@@ -55,11 +55,11 @@ export default function CharterPage() {
       <h2>Anti-doxxing and anti-harassment</h2>
       <ul>
         <li>Posting personal phone numbers, government ID-like numbers, or street addresses is against the rules.</li>
-        <li>The composer warns when a post looks like it contains that information.</li>
+        <li>The composer warns when a post looks like it contains that information. Clear direct threats and requests for exploitative sexual material involving children are screened before publication. No automatic screen can identify every harmful post; use Report for human review.</li>
         <li>Image uploads are re-encoded on the server so EXIF and GPS metadata are stripped before storage.</li>
         <li>Hard block, mute, and keyword mute are available to every account.</li>
         <li>To discourage repeat signups during a suspension, Giv’er uses a random cookie on this site and links its hash to the account for 90 days. It is not used for advertising, and sharing an internet connection is not a reason to block signups.</li>
-        <li>Reports use clear categories: doxxing, harassment, threats, impersonation, and spam.</li>
+        <li>Do not post targeted threats, hate, sexually explicit content, nonconsensual intimate imagery or graphic violence. Reports cover these categories as well as doxxing, harassment, impersonation and spam.</li>
         <li>Moderators can hide or remove posts, warn or suspend accounts, or dismiss a report with a written reason.</li>
         <li>The person who filed a report can see its status and outcome in Safety Center.</li>
       </ul>
