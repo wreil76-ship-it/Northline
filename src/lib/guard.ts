@@ -16,7 +16,7 @@ export async function requireUser(
   if (!session) return error("Sign in to continue.", 401);
   const access = ownAgePolicy(session.user).access;
   if (access !== "normal" && !opts?.accountOnly) {
-    return error("This feature is unavailable under your account’s safety settings.", 403);
+    return error("Open joingiver.ca in your browser to confirm adult eligibility or manage your account.", 403);
   }
   if (opts?.reportReviewer && session.user.role !== "moderator" && !(await isAdminUser(session.user))) {
     return error("Moderator access required.", 403);

@@ -4,6 +4,7 @@ import { sqlOne } from "@/lib/db";
 import { blockedEitherWay } from "@/lib/social";
 import { normalizeHandle } from "@/lib/text";
 import { readUpload } from "@/lib/uploads";
+import { mediaHeld, type MediaReviewStatus } from "@/lib/media-review";
 import { ageRestricted, publicAgeSql } from "@/lib/age-policy";
 
 export async function GET(request: Request, context: { params: Promise<{ handle: string }> }) {
@@ -27,18 +28,18 @@ export async function GET(request: Request, context: { params: Promise<{ handle:
     return new Response("Not found", { status: 404 });
   }
 
-  const media = await sqlOne<{ mime: string; bytes: Buffer | Uint8Array }>(
-    "select mime, bytes from media where id = $1",
+  const media = await sqlOne<{ mime: string; bytes: Buffer | Uint8Array; review_status: MediaReviewStatus }>(
+    "select mime, bytes, review_status from media where id = $1",
     [user.avatar_id],
   );
-  if (!media) return new Response("Not found", { status: 404 });
+  if (!media || (user.id !== session.user.id && mediaHeld(media.review_status))) return new Response("Not found", { status: 404 });
 
   const disk = await readUpload(user.avatar_id);
   const bytes = disk ?? (Buffer.isBuffer(media.bytes) ? media.bytes : Buffer.from(media.bytes));
   return new Response(new Uint8Array(bytes), {
     headers: {
       "content-type": media.mime,
-      "cache-control": "private, max-age=3600",
+      "cache-control": "private, no-store",
       "x-content-type-options": "nosniff",
     },
   });

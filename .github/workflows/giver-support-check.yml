@@ -31,8 +31,12 @@ jobs:
           curl --fail --silent --connect-timeout 2 --max-time 5 "$base/support" > /tmp/support-page.html
           grep -F 'Giv’er Support</h1>' /tmp/support-page.html
           grep -F 'mailto:wreil76@gmail.com' /tmp/support-page.html
+          grep -F 'request account deletion through Giv’er Support' /tmp/support-page.html
+          grep -F 'including if your account is suspended' /tmp/support-page.html
           curl --fail --silent --connect-timeout 2 --max-time 5 "$base/charter" > /tmp/charter-page.html
           grep -F 'Email password recovery' /tmp/charter-page.html
+          grep -F 'can remain after account deletion' /tmp/charter-page.html
+          grep -F 'Access to report evidence is restricted to authorized reviewers' /tmp/charter-page.html
           grep -F 'Giv’er Support</a>' /tmp/charter-page.html
           curl --fail --silent --head "$base/support" | grep -i 'x-robots-tag: noindex, nofollow'
           curl --fail --silent "$base/sitemap.xml" > /tmp/giver-sitemap.xml

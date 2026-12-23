@@ -1,4 +1,5 @@
 import { sql, sqlOne } from "./db";
+import { mediaReviewEnabled } from "./media-review";
 import { MAX_MEDIA_BYTES, MAX_MEDIA_COUNT } from "./limits";
 import { deleteUpload, saveUpload } from "./uploads";
 
@@ -36,10 +37,10 @@ export async function saveProcessedMedia(opts: {
   height: number;
 }): Promise<string | null> {
   const saved = await sqlOne<{ id: string }>(
-    `insert into media (owner_id, mime, bytes, width, height, metadata_stripped)
-     values ($1, 'image/webp', $2, $3, $4, true)
+    `insert into media (owner_id, mime, bytes, width, height, metadata_stripped, review_status)
+     values ($1, 'image/webp', $2, $3, $4, true, $5)
      returning id`,
-    [opts.ownerId, opts.bytes, opts.width, opts.height],
+    [opts.ownerId, opts.bytes, opts.width, opts.height, mediaReviewEnabled() ? "pending" : "unreviewed"],
   );
   if (!saved?.id) return null;
   await saveUpload(saved.id, opts.bytes);

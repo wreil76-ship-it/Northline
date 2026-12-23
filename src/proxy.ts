@@ -15,7 +15,7 @@ export async function proxy(request: NextRequest) {
     const session = await getSession(request);
     if (session && !restrictedPathAllowed(request.method, path, ownAgePolicy(session.user).access)) {
       const restricted = path.startsWith("/api")
-        ? NextResponse.json({ error: "This feature is unavailable under your account’s safety settings." }, { status: 403, headers: { "Cache-Control": "private, no-store" } })
+        ? NextResponse.json({ error: "Open joingiver.ca in your browser to confirm adult eligibility or manage your account." }, { status: 403, headers: { "Cache-Control": "private, no-store" } })
         : NextResponse.redirect(new URL("/", request.url));
       restricted.headers.set("X-Robots-Tag", "noindex, nofollow");
       return applySecurityHeaders(restricted, nonce);
