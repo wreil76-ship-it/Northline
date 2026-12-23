@@ -57,6 +57,7 @@ export default function CharterPage() {
         <li>Posting personal phone numbers, government ID-like numbers, or street addresses is against the rules.</li>
         <li>The composer warns when a post looks like it contains that information. Clear direct threats and requests for exploitative sexual material involving children are screened before publication. No automatic screen can identify every harmful post; use Report for human review.</li>
         <li>Image uploads are re-encoded on the server so EXIF and GPS metadata are stripped before storage.</li>
+        <li>When prepublication media review is enabled, photos and videos selected for sharing, including profile photos and attachments on approved-follower accounts, are held from other members until an authorized reviewer approves them. Only you and authorized reviewers can inspect held material; unattached drafts are not reviewed. A rejected attachment stays private, and you can remove it.</li>
         <li>Hard block, mute, and keyword mute are available to every account.</li>
         <li>To discourage repeat signups during a suspension, Giv’er uses a random cookie on this site and links its hash to the account for 90 days. It is not used for advertising, and sharing an internet connection is not a reason to block signups.</li>
         <li>Do not post targeted threats, hate, sexually explicit content, nonconsensual intimate imagery or graphic violence. Reports cover these categories as well as doxxing, harassment, impersonation and spam.</li>

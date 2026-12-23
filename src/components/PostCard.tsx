@@ -31,6 +31,7 @@ export type Post = {
   canSuggestNote?: boolean;
   mediaId: string | null;
   mediaKind?: "video" | "image" | null;
+  mediaReviewStatus?: "pending" | "approved" | "rejected";
   giphyId?: string | null;
   metadataStripped: boolean;
   author: {
@@ -66,6 +67,7 @@ export type Post = {
     unavailable?: boolean;
     mediaId?: string | null;
     mediaKind?: "video" | "image" | null;
+    mediaReviewStatus?: "pending" | "approved" | "rejected";
     giphyId?: string | null;
   };
 };
@@ -280,6 +282,8 @@ export function PostCard({
         {post.piiFlags.length > 0 ? <span className="badge warn">Personal-info safeguard flagged this post</span> : null}
         {post.hidden ? <span className="badge warn">Hidden by moderation</span> : null}
         {post.giphyId ? <GiphyMedia key={post.giphyId} id={post.giphyId} /> : null}
+        {post.mediaReviewStatus === "pending" && !post.removed ? <p className="small muted">Attachment awaiting safety review. Only the uploader and reviewers can see it.</p> : null}
+        {post.mediaReviewStatus === "rejected" && !post.removed ? <p className="small muted">Attachment not approved for sharing.</p> : null}
         {post.mediaId ? (
           <div className="media">
             <PostAttachment id={post.mediaId} kind={post.mediaKind} />
@@ -314,6 +318,8 @@ export function PostCard({
               </div>
               <div className="quote-body"><RichText text={post.quote.body} /></div>
               {post.quote.giphyId ? <GiphyMedia key={post.quote.giphyId} id={post.quote.giphyId} /> : null}
+              {post.quote.mediaReviewStatus === "pending" ? <p className="small muted">Quoted attachment awaiting safety review.</p> : null}
+              {post.quote.mediaReviewStatus === "rejected" ? <p className="small muted">Quoted attachment not approved for sharing.</p> : null}
               {post.quote.mediaId ? (
                 <div className="media">
                   <PostAttachment id={post.quote.mediaId} kind={post.quote.mediaKind} quoted />

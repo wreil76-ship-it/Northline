@@ -1,4 +1,5 @@
 import { sql, sqlOne } from "@/lib/db";
+import { mediaReviewEnabled } from "@/lib/media-review";
 import { requireUser, isResponse } from "@/lib/guard";
 import { error, json } from "@/lib/http";
 import { mediaStorageWouldExceed } from "@/lib/avatars";
@@ -26,9 +27,9 @@ export async function POST(request: Request) {
       return error("Media storage is full. Try again later.", 507);
     }
     const saved = await sqlOne<{ id: string }>(
-      `insert into media (owner_id, mime, bytes, width, height, metadata_stripped)
-       values ($1, 'video/mp4', $2, $3, $4, true) returning id`,
-      [session.user.id, processed.output, processed.width, processed.height],
+      `insert into media (owner_id, mime, bytes, width, height, metadata_stripped, review_status)
+       values ($1, 'video/mp4', $2, $3, $4, true, $5) returning id`,
+      [session.user.id, processed.output, processed.width, processed.height, mediaReviewEnabled() ? "pending" : "unreviewed"],
     );
     return saved ? json({ id: saved.id, mediaKind: "video" }, 201) : error("Could not save the video.", 500);
   } catch (err) {

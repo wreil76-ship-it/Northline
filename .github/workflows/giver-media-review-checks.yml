@@ -1,0 +1,31 @@
+name: Giv’er uploaded-media safety review
+on:
+  pull_request:
+    paths:
+      - 'src/lib/media-review.ts'
+      - 'src/lib/social.ts'
+      - 'src/lib/avatars.ts'
+      - 'src/pages/api/media/**'
+      - 'src/app/api/avatars/**'
+      - 'src/app/api/moderation/media/**'
+      - 'src/app/moderation/media/**'
+      - 'src/app/api/videos/**'
+      - 'migrations/021_media_review.sql'
+      - 'scripts/verify-media-review.mjs'
+      - '.github/workflows/giver-media-review-checks.yml'
+permissions:
+  contents: read
+jobs:
+  media-review:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+      - run: command -v ffmpeg || (sudo apt-get update && sudo apt-get install -y ffmpeg)
+      - run: npm ci
+      - run: npm run typecheck && npm run build
+      - run: node scripts/verify-media-review.mjs
+      - run: node scripts/test-post-video.mjs
