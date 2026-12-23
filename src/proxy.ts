@@ -3,6 +3,7 @@ import type { NextRequest } from "next/server";
 import { isAdminUser } from "./lib/admin";
 import { GIPHY_MEDIA_CSP } from "./lib/giphy-id";
 import { getSession } from "./lib/auth";
+import { pilotMode } from "./lib/live-pilot-mode";
 import { isIndexablePage, PUBLIC_CRAWLER_FILES } from "./lib/public-pages";
 
 const SESSION_COOKIE = "nl_session";
@@ -26,7 +27,7 @@ export async function proxy(request: NextRequest) {
   const publicFile = PUBLIC_CRAWLER_FILES.some((file) => file === path);
   const publicPage = isIndexablePage(path) && !request.nextUrl.search;
   if (!publicFile && !publicPage) response.headers.set("X-Robots-Tag", "noindex, nofollow");
-  const secured = applySecurityHeaders(response, nonce);
+  const secured = applySecurityHeaders(response, nonce, path === "/live-pilot" && pilotMode() === "livekit-build");
   if (path === "/reset-password") {
     secured.headers.set("Referrer-Policy", "no-referrer");
     secured.headers.set("Cache-Control", "private, no-store");
@@ -85,7 +86,7 @@ function deny(api: boolean, message: string, status: number) {
   });
 }
 
-function applySecurityHeaders(response: NextResponse, nonce: string) {
+function applySecurityHeaders(response: NextResponse, nonce: string, liveMedia = false) {
   const dev = process.env.NODE_ENV !== "production";
   const giphy = Boolean(process.env.GIPHY_WEB_KEY?.trim());
   const csp = [
@@ -95,7 +96,7 @@ function applySecurityHeaders(response: NextResponse, nonce: string) {
     `img-src 'self' blob: data:${giphy ? " " + GIPHY_MEDIA_CSP : ""}`,
     `media-src 'self' blob:${giphy ? " " + GIPHY_MEDIA_CSP : ""}`,
     "font-src 'self'",
-    `connect-src 'self'${giphy ? " https://api.giphy.com" : ""}`,
+    `connect-src 'self'${giphy ? " https://api.giphy.com" : ""}${liveMedia ? " https://giver-live-test-x5tite92.livekit.cloud wss://giver-live-test-x5tite92.livekit.cloud" : ""}`,
     "worker-src 'self'",
     "manifest-src 'self'",
     "object-src 'none'",
@@ -110,7 +111,7 @@ function applySecurityHeaders(response: NextResponse, nonce: string) {
   response.headers.set("X-Content-Type-Options", "nosniff");
   response.headers.set("Referrer-Policy", "strict-origin-when-cross-origin");
   response.headers.set("X-Frame-Options", "DENY");
-  response.headers.set("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=()");
+  response.headers.set("Permissions-Policy", liveMedia ? "camera=(self), microphone=(self), geolocation=(), payment=()" : "camera=(), microphone=(), geolocation=(), payment=()");
   response.headers.set("X-DNS-Prefetch-Control", "off");
   return response;
 }
