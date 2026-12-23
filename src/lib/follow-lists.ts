@@ -4,7 +4,7 @@ import { blockedEitherWay, isFollowing } from "./social";
 
 export type FollowDirection = "followers" | "following";
 type ListOwner = { id: string; handle: string; display_name: string; visibility: string; hide_follow_lists: boolean; suspended: boolean };
-type ListedMember = { handle: string; display_name: string; avatar_color: string; avatar_id: string | null };
+type ListedMember = { id: string; handle: string; display_name: string; avatar_color: string; avatar_id: string | null };
 
 export async function canViewFollowLists(viewer: SessionUser, owner: ListOwner): Promise<boolean> {
   if (owner.suspended || await blockedEitherWay(viewer.id, owner.id)) return false;
@@ -49,7 +49,7 @@ export async function followList(viewer: SessionUser, handle: string, direction:
   );
   if (!owner || !(await canViewFollowLists(viewer, owner))) return null;
   const rows = await sql<ListedMember>(
-    `select person.handle, person.display_name, person.avatar_color, person.avatar_id
+    `select person.id, person.handle, person.display_name, person.avatar_color, person.avatar_id
       ${visibleFollowRows(direction)}
       order by f.created_at desc, person.handle asc limit $3 offset $4`,
     [owner.id, viewer.id, FOLLOW_PAGE_SIZE + 1, (page - 1) * FOLLOW_PAGE_SIZE],

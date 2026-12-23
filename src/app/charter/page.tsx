@@ -33,6 +33,7 @@ export default function CharterPage() {
       </ul>
       <h2>Notifications</h2>
       <p>Your private Notifications tab shows recent activity on your posts and tags you can see. It respects blocks and mutes. Giv’er saves when you last marked notifications as read so your unread count stays in sync across devices.</p>
+      <p>Optional iPhone push notifications are off until you choose categories and permit them in iOS. To deliver an alert, Giv’er shares your device’s push token and a generic activity category with Apple’s notification service, not the person’s name, message, post, or account identifiers. You can turn each category off and sign out to unregister the device. Revoked or expired sessions no longer receive new notifications.</p>
       <h2>No advertising tracking</h2>
       <p>
         Giv'er does not load third-party analytics, advertising pixels, or external tracking scripts.
