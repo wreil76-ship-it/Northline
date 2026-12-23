@@ -26,7 +26,7 @@ struct AgePolicyState: Decodable, Sendable, Equatable {
     let canRedeclare: Bool
     var restricted: Bool { access != .normal }
 }
-struct AgePolicyAvailability: Decodable, Sendable { let enabled: Bool }
+struct AgePolicyAvailability: Decodable, Sendable { let enabled: Bool; let signupPaused: Bool? }
 struct AgeDeclarationInput: Encodable { let birthDate: String }
 struct AgeDeclarationResponse: Decodable, Sendable { let agePolicy: AgePolicyState }
 struct YouthSafePost: Decodable, Identifiable, Sendable { let id, body, approvedAt: String }
@@ -349,6 +349,7 @@ private final class NoRedirects: NSObject, URLSessionTaskDelegate, Sendable {
     }
     func agePolicyAvailable() async throws -> Bool {
         let result: AgePolicyAvailability = try await read("/api/age/policy")
+        if result.signupPaused == true { throw APIError(status: 503, message: "New registrations are paused while age eligibility is unavailable.") }
         return result.enabled
     }
     func declareAge(birthDate: String) async throws -> Member {

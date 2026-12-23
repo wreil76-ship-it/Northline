@@ -97,7 +97,14 @@ struct GiverAgeScreen: View {
         .navigationTitle("Giv’er")
         .sheet(isPresented: $showDelete) { DeleteAccountScreen(model: model, member: member) }
         .navigationDestination(isPresented: $showRecovery) { EmailRecoveryScreen(model: model) }
-        .task(id: policy.access) { if policy.access == .teen { await load() } }
+        .task(id: policy.access) {
+            guard policy.access == .teen else { return }
+            await load()
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .seconds(30)) } catch { return }
+                if !busy { await load() }
+            }
+        }
     }
     @MainActor private func load() async {
         guard policy.access == .teen else { return }
