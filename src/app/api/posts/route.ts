@@ -3,6 +3,7 @@ import { error, json, readJson } from "@/lib/http";
 import { isNewAccount, socialRateResponse } from "@/lib/social-abuse";
 import { createPost } from "@/lib/social";
 import { scheduleNativePush } from "@/lib/native-push";
+import { publicationSafetyProblem } from "@/lib/publication-safety";
 import { cleanText, extractMentions } from "@/lib/text";
 
 export async function POST(request: Request) {
@@ -13,6 +14,9 @@ export async function POST(request: Request) {
   const body = await readJson(request);
   if (!body) return error("Invalid request.", 400);
   const postBody = cleanText(body.body, 2000);
+  if (publicationSafetyProblem(postBody)) {
+    return error("This post appears to violate the safety rules and cannot be published. Edit it to remove the objectionable material. To report abuse, use the Report control.", 422);
+  }
   const maxMentions = isNewAccount(session.user) ? 10 : 20;
   if (extractMentions(postBody).length > maxMentions) {
     return error(`Please mention no more than ${maxMentions} accounts in one post.`, 400);
