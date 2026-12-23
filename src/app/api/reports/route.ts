@@ -6,7 +6,7 @@ import { blockedEitherWay, canViewAuthor, canViewPost } from "@/lib/social";
 import { validDmId } from "@/lib/direct-messages";
 import { cleanText } from "@/lib/text";
 
-const CATEGORIES = new Set(["doxxing", "harassment", "threats", "impersonation", "spam"]);
+import { REPORT_CATEGORY_VALUES } from "@/lib/report-categories";
 
 export async function GET(request: Request) {
   const session = await requireUser(request);
@@ -69,7 +69,7 @@ export async function POST(request: Request) {
   const body = await readJson(request);
   if (!body) return error("Invalid request.", 400);
   const category = typeof body.category === "string" ? body.category : "";
-  if (!CATEGORIES.has(category)) return error("Choose a report category.", 400);
+  if (!REPORT_CATEGORY_VALUES.has(category)) return error("Choose a report category.", 400);
   const details = cleanText(body.details, 500);
   const targetType = body.targetType === "message" || body.targetType === "profile" ? body.targetType : "post";
 

@@ -679,19 +679,76 @@ export async function searchAll(viewer: SessionUser, query: string) {
   };
 }
 
+// Discovery never uses the privileged moderator view or private/approved-only
+// content. A post and its current author must both have a self-shared Canadian
+// location; removing that location immediately removes the author from discovery.
+function canadianDiscoverySql() {
+  return `
+    and p.removed = false and p.hidden = false and not u.suspended
+    and p.reply_to_id is null and p.quote_of_id is null
+    and coalesce(cardinality(p.pii_flags), 0) = 0
+    and p.created_at > now() - interval '7 days'
+    and u.created_at <= now() - interval '24 hours'
+    and u.visibility = 'public' and u.search_indexable = true
+    and p.province ~* $2 and u.province ~* $2
+    ${safetySql("$1")}
+    and not exists (
+      select 1 from muted_keywords mk where mk.user_id = $1
+        and (position(lower(mk.phrase) in lower(u.display_name)) > 0
+          or position(lower(mk.phrase) in lower(u.handle)) > 0)
+    )
+  `;
+}
+
 export async function trending(viewer: SessionUser) {
   return sql<{ tag: string; uses: string }>(
-    `select ph.tag, count(*)::text as uses
+    `select ph.tag, count(distinct p.author_id)::text as uses
      from post_hashtags ph
      join posts p on p.id = ph.post_id
      join users u on u.id = p.author_id
-     where p.removed = false and p.hidden = false and p.created_at > now() - interval '7 days'
-       and ${visibilitySql("$1")}
-       ${suspendedSql(viewer)}
-       ${safetySql("$1")}
+     where true ${canadianDiscoverySql()}
      group by ph.tag
-     order by count(*) desc, ph.tag
+     having count(distinct p.author_id) >= 3
+     order by count(distinct p.author_id) desc, ph.tag
      limit 8`,
-    [viewer.id],
+    [viewer.id, CANADIAN_LOCATION_PATTERN],
   );
+}
+
+export async function canadianDiscovery(viewer: SessionUser) {
+  const tags = await trending(viewer);
+  const people = await sql<{ id: string; handle: string; display_name: string; avatar_color: string; avatar_id: string | null }>(
+    `select u.id, u.handle, u.display_name, u.avatar_color, u.avatar_id
+     from users u
+     where u.id <> $1
+       and not exists (select 1 from follows f where f.follower_id = $1 and f.followee_id = u.id)
+       and exists (select 1 from posts p where p.author_id = u.id ${canadianDiscoverySql()})
+     order by md5(u.id::text || current_date::text || $1::text), u.handle
+     limit 6`,
+    [viewer.id, CANADIAN_LOCATION_PATTERN],
+  );
+  return {
+    tags: tags.map(({ tag }) => ({ tag })),
+    people: people.map((p) => ({
+      id: p.id,
+      handle: p.handle,
+      displayName: p.display_name,
+      avatarColor: p.avatar_color,
+      avatarUrl: avatarUrl(p.handle, p.avatar_id),
+    })),
+  };
+}
+
+export async function canadianTopic(viewer: SessionUser, tag: string) {
+  // Return only exact, currently promotable Canadian posts, not substring or
+  // generic search results. The same privacy rules apply even to staff viewers.
+  const rows = await sql<PostRow>(
+    `select ${POST_SELECT}
+     ${POST_JOINS}
+     where exists (select 1 from post_hashtags ph where ph.post_id = p.id and ph.tag = $3)
+       ${canadianDiscoverySql()}
+     order by p.created_at desc limit 30`,
+    [viewer.id, CANADIAN_LOCATION_PATTERN, tag],
+  );
+  return presentPosts(viewer, rows);
 }

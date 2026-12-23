@@ -1,0 +1,40 @@
+name: Giv’er support and public Charter
+on:
+  pull_request:
+    paths:
+      - 'src/app/support/**'
+      - 'src/app/charter/**'
+      - 'src/components/AppFrame.tsx'
+      - '.github/workflows/giver-support-check.yml'
+permissions:
+  contents: read
+jobs:
+  public-support:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - run: npm ci && npm run typecheck && npm run build
+      - name: Signed-out support and privacy URLs
+        run: |
+          export DATA_DIR="$(mktemp -d)"
+          export PORT=3000
+          unset DATABASE_URL
+          npm start > /tmp/giver-support-check.log 2>&1 &
+          server=$!
+          trap 'status=$?; if [ "$status" -ne 0 ]; then tail -n 40 /tmp/giver-support-check.log; fi; kill "$server" 2>/dev/null || true; rm -rf "$DATA_DIR"; exit "$status"' EXIT
+          base=http://127.0.0.1:3000
+          for attempt in $(seq 1 60); do
+            if curl --fail --silent --connect-timeout 2 --max-time 5 "$base/api/health" >/dev/null; then break; fi
+            sleep 1
+          done
+          curl --fail --silent --connect-timeout 2 --max-time 5 "$base/support" > /tmp/support-page.html
+          grep -F 'Giv’er Support</h1>' /tmp/support-page.html
+          grep -F 'mailto:wreil76@gmail.com' /tmp/support-page.html
+          curl --fail --silent --connect-timeout 2 --max-time 5 "$base/charter" > /tmp/charter-page.html
+          grep -F 'Email password recovery' /tmp/charter-page.html
+          grep -F 'Giv’er Support</a>' /tmp/charter-page.html
+          curl --fail --silent --head "$base/support" | grep -i 'x-robots-tag: noindex, nofollow'
+          curl --fail --silent "$base/sitemap.xml" > /tmp/giver-sitemap.xml
+          grep -F 'https://joingiver.ca/charter' /tmp/giver-sitemap.xml
+          ! grep -F '/support' /tmp/giver-sitemap.xml
