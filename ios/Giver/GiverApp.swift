@@ -496,6 +496,22 @@ private func downsampleImage(_ data: Data, maxPixels: Int) async -> UIImage? {
     return UIImage(cgImage: image)
 }
 
+// The server is the sole authority. Missing or false never gets a badge.
+struct FounderBadge: View {
+    let earned: Bool?
+    var body: some View {
+        if earned == true {
+            Text("1st 100")
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(Color(red: 0.25, green: 0.13, blue: 0.02))
+                .padding(.horizontal, 5).padding(.vertical, 3)
+                .background(Color(red: 1.0, green: 0.81, blue: 0.44), in: Capsule())
+                .fixedSize(horizontal: true, vertical: false)
+                .accessibilityLabel("1st 100 founding member")
+        }
+    }
+}
+
 struct MemberAvatar: View {
     let api: GiverAPI
     let name: String
@@ -748,7 +764,10 @@ struct PostTile: View {
                 if let by = post.boostedBy { Text("Boosted by @" + by).font(.caption).foregroundStyle(GiverColors.muted) }
                 HStack(alignment: .center, spacing: 6) {
                     NavigationLink { AnyView(ProfileScreen(model: model, member: post.author)) } label: {
-                        Text(post.author.displayName).font(.subheadline.bold()).foregroundStyle(GiverColors.ink).lineLimit(1)
+                        HStack(spacing: 4) {
+                            Text(post.author.displayName).font(.subheadline.bold()).foregroundStyle(GiverColors.ink).lineLimit(1)
+                            FounderBadge(earned: post.author.founderBadge)
+                        }
                     }.buttonStyle(.plain)
                     if member.id != post.author.id && post.removed != true && post.hidden != true {
                         let follow = status ?? post.author.followStatus
@@ -790,7 +809,10 @@ struct PostTile: View {
                         VStack(alignment: .leading, spacing: 5) {
                             if quoted.unavailable == true || model.deletedPostIDs.contains(quoted.id) { Text("Quoted post unavailable.").foregroundStyle(GiverColors.muted) }
                             else {
-                                Text(quoted.authorName + " @" + quoted.authorHandle).font(.caption.bold())
+                                HStack(spacing: 4) {
+                                    Text(quoted.authorName + " @" + quoted.authorHandle).font(.caption.bold())
+                                    FounderBadge(earned: quoted.authorFounderBadge)
+                                }
                                 Text(quoted.removed == true ? "Quoted post removed" : quoted.body).font(.subheadline)
                             }
                         }.padding(10).frame(maxWidth: .infinity, alignment: .leading)
@@ -1112,7 +1134,10 @@ struct ThreadScreen: View {
                 else {
                     if let post = initialPost, post.hidden != true, post.removed != true {
                         VStack(alignment: .leading, spacing: 8) {
-                            Text(post.author.displayName + " @" + post.author.handle).font(.headline)
+                            HStack(spacing: 4) {
+                                Text(post.author.displayName + " @" + post.author.handle).font(.headline)
+                                FounderBadge(earned: post.author.founderBadge)
+                            }
                             Text(post.body).frame(maxWidth: .infinity, alignment: .leading)
                         }.padding(16).background(GiverColors.panel)
                     }
@@ -1215,7 +1240,7 @@ struct SearchScreen: View {
         NavigationLink { ProfileScreen(model: model, member: person) } label: {
             HStack {
                 MemberAvatar(api: model.api, name: person.displayName, path: person.avatarUrl, color: person.avatarColor, size: 42)
-                VStack(alignment: .leading) { Text(person.displayName).bold(); Text("@"+person.handle).font(.caption).foregroundStyle(GiverColors.muted) }
+                VStack(alignment: .leading) { HStack(spacing: 4) { Text(person.displayName).bold(); FounderBadge(earned: person.founderBadge) }; Text("@"+person.handle).font(.caption).foregroundStyle(GiverColors.muted) }
                 Spacer()
             }.padding(.horizontal, 4).frame(minHeight: 44)
         }.buttonStyle(.plain).accessibilityHint("Opens profile")
@@ -1322,7 +1347,10 @@ struct AlertsScreen: View {
                             HStack(alignment: .top) {
                                 MemberAvatar(api: model.api, name: entry.displayName, path: entry.avatarUrl, color: entry.avatarColor, size: 42)
                                 VStack(alignment: .leading, spacing: 4) {
-                                    Text(entry.displayName + " " + entry.action)
+                                    if entry.founderBadge == true {
+                                        HStack(spacing: 4) { Text(entry.displayName).bold(); FounderBadge(earned: entry.founderBadge) }
+                                        Text(entry.action)
+                                    } else { Text(entry.displayName + " " + entry.action) }
                                     Text("@" + entry.handle).font(.caption).foregroundStyle(GiverColors.muted)
                                 }
                                 Spacer()
@@ -1374,7 +1402,7 @@ struct MessagesScreen: View {
                         } label: {
                             HStack {
                                 MemberAvatar(api: model.api, name: item.displayName, path: item.avatarUrl, color: item.avatarColor, size: 42)
-                                VStack(alignment: .leading) { Text(item.displayName).bold(); Text("@"+item.handle).font(.caption).foregroundStyle(GiverColors.muted) }
+                                VStack(alignment: .leading) { HStack(spacing: 4) { Text(item.displayName).bold(); FounderBadge(earned: item.founderBadge) }; Text("@"+item.handle).font(.caption).foregroundStyle(GiverColors.muted) }
                                 Spacer()
                                 if item.unread { Text("New").foregroundStyle(GiverColors.accent).font(.caption.bold()) }
                             }.padding(16)
@@ -1441,6 +1469,9 @@ struct ConversationScreen: View {
             }
         }.background(GiverColors.bg).navigationTitle("@" + handle).navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                ToolbarItem(placement: .principal) {
+                    HStack(spacing: 4) { Text("@"+handle).font(.headline); FounderBadge(earned: thread?.person?.founderBadge) }
+                }
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu("Safety") { Button("Block @"+handle, role: .destructive) { block = true } }
                 }
@@ -2058,7 +2089,7 @@ struct AccountScreen: View {
                     ProfileScreen(model: model, member: member)
                 } label: {
                     VStack(alignment: .leading) {
-                        Text(member.displayName).font(.headline)
+                        HStack(spacing: 4) { Text(member.displayName).font(.headline); FounderBadge(earned: member.founderBadge) }
                         Text("@\(member.handle)").foregroundStyle(.secondary)
                     }
                 }
@@ -2130,7 +2161,10 @@ struct ProfileScreen: View {
                             .overlay(Circle().stroke(GiverColors.bg, lineWidth: 4)).offset(x: 16, y: 32)
                     }
                 VStack(alignment: .leading, spacing: 8) {
-                    Text(member.displayName).font(.system(.title2, design: .serif).bold())
+                    HStack(spacing: 6) {
+                        Text(member.displayName).font(.system(.title2, design: .serif).bold())
+                        FounderBadge(earned: data?.profile.founderBadge)
+                    }
                     Text("@"+member.handle).foregroundStyle(GiverColors.muted)
                     if let profile = data?.profile {
                         if !profile.bio.isEmpty { Text(profile.bio) }
@@ -2249,7 +2283,10 @@ struct FollowListScreen: View {
                             HStack(spacing: 12) {
                                 MemberAvatar(api: model.api, name: person.displayName, path: person.avatarUrl, color: person.avatarColor, size: 44)
                                 VStack(alignment: .leading) {
-                                    Text(person.displayName).bold().foregroundStyle(.primary)
+                                    HStack(spacing: 4) {
+                                        Text(person.displayName).bold().foregroundStyle(.primary)
+                                        FounderBadge(earned: person.founderBadge)
+                                    }
                                     Text("@"+person.handle).font(.subheadline).foregroundStyle(GiverColors.muted)
                                 }
                                 Spacer()
@@ -2347,9 +2384,9 @@ final class GiverPreviewProtocol: URLProtocol, @unchecked Sendable {
         guard let url = request.url, let client else { return }
         let now = ISO8601DateFormatter().string(from: Date().addingTimeInterval(-120))
         let adminPreview = ProcessInfo.processInfo.arguments.contains("--giver-preview-admin")
-        let owner: [String: Any] = ["id": "demo-owner", "handle": "demo", "displayName": "Demo Member", "avatarColor": "#ad4756", "dmPolicy": "following", "isAdmin":adminPreview]
-        let maya: [String: Any] = ["id":"demo-maya","handle":"mayar","displayName":"Maya R.","avatarColor":"#417d68","province":"Ontario"]
-        let marc: [String: Any] = ["id":"demo-marc","handle":"marcqc","displayName":"Marc T.","avatarColor":"#426e9f","province":"Québec", "followStatus": "accepted"]
+        let owner: [String: Any] = ["id": "demo-owner", "handle": "demo", "displayName": "Demo Member", "founderBadge": true, "avatarColor": "#ad4756", "dmPolicy": "following", "isAdmin":adminPreview]
+        let maya: [String: Any] = ["id":"demo-maya","handle":"mayar","displayName":"Maya R.","founderBadge":true,"avatarColor":"#417d68","province":"Ontario"]
+        let marc: [String: Any] = ["id":"demo-marc","handle":"marcqc","displayName":"Marc T.","founderBadge":false,"avatarColor":"#426e9f","province":"Québec", "followStatus": "accepted"]
         let first: [String: Any] = [
             "id":"00000000-0000-4000-8000-000000000001","body":"Good morning, Giv’er! 🇨🇦 What’s everybody up to today?",
             "author":maya,"likeCount":12,"replyCount":3,"viewCount":42,"boostCount":2,"createdAt":now,"province":"Ontario"
@@ -2390,13 +2427,13 @@ final class GiverPreviewProtocol: URLProtocol, @unchecked Sendable {
                 "body":"Hello from Ontario! Looking forward to finding new conversations around the Campfire.",
                 "author":owner,"likeCount":4,"replyCount":2,"viewCount":13,"boostCount":1,"createdAt":now,"province":"Ontario"
             ]
-            data = ["profile": ["displayName":"Demo Member","handle":"demo","bio":"A Canadian place to connect.","canView":true,"followers":1,"following":2,"province":"Ontario"], "posts":[ownPost]]
+            data = ["profile": ["displayName":"Demo Member","handle":"demo","founderBadge":true,"bio":"A Canadian place to connect.","canView":true,"followers":1,"following":2,"province":"Ontario"], "posts":[ownPost]]
         case "/api/users/demo/following", "/api/users/demo/followers":
             data = ["members": url.path.hasSuffix("/following") ? [maya, marc] : [maya], "page":1, "hasNext":false]
         case "/api/users/mayar":
-            data = ["profile": ["displayName":"Maya R.","handle":"mayar","bio":"","canView":true,"followers":1,"following":0], "posts":[first]]
+            data = ["profile": ["displayName":"Maya R.","handle":"mayar","founderBadge":true,"bio":"","canView":true,"followers":1,"following":0], "posts":[first]]
         case "/api/users/marcqc":
-            data = ["profile": ["displayName":"Marc T.","handle":"marcqc","bio":"","canView":true,"followers":1,"following":0], "posts":[second]]
+            data = ["profile": ["displayName":"Marc T.","handle":"marcqc","founderBadge":false,"bio":"","canView":true,"followers":1,"following":0], "posts":[second]]
         case "/api/feed": data = ["posts":[first,second]]
         case "/api/discovery":
             data = url.query?.hasPrefix("topic=") == true
