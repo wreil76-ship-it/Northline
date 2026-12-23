@@ -573,7 +573,7 @@ struct GiverHome: View {
             guard let destination else { return }
             push.destination = nil
             if destination == "dm" { section = .messages }
-            else if destination == "reply" { section = .alerts }
+            else if destination == "reply" || destination == "radar" { section = .alerts }
             else if destination == "follower" { profile = true }
         }
         .onDisappear { push.detach(member.id) }
@@ -2635,6 +2635,28 @@ struct ProfileScreen: View {
                                 NavigationLink {
                                     ConversationScreen(model: model, handle: member.handle, didRead: {})
                                 } label: { GiverPill(title: "Message", selected: false) }.buttonStyle(.plain)
+                            }
+
+                            if profile.followStatus == "accepted" && profile.canView && profile.muted != true && profile.radar != nil {
+                                Button {
+                                    let enabled = profile.radar != true
+                                    busy = true
+                                    Task {
+                                        defer { busy = false }
+                                        do { try await model.api.setRadar(member.handle, enabled: enabled); await load() }
+                                        catch { model.present(error) }
+                                    }
+                                } label: {
+                                    Label(profile.radar == true ? "On my radar" : "Radar", systemImage: "scope")
+                                        .font(.subheadline.bold())
+                                        .foregroundStyle(profile.radar == true ? GiverColors.accent : Color.secondary)
+                                }.disabled(busy)
+                                    .accessibilityLabel(profile.radar == true ? "Turn off new post alerts" : "Turn on new post alerts")
+                                if profile.radar == true, let me = model.member {
+                                    NavigationLink { PushSettingsScreen(model: model, member: me) } label: {
+                                        Text("Turn on Radar phone alerts").font(.footnote)
+                                    }
+                                }
                             }
                             Button {
                                 let next = profile.muted != true

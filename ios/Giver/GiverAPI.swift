@@ -49,6 +49,7 @@ struct Profile: Decodable {
     let avatarUrl, avatarColor, followStatus, province: String?
     let muted: Bool?
     let founderBadge: Bool?
+    let radar: Bool?
     func authorizesAlertActor(_ actor: Member) -> Bool {
         canView && id == actor.id && handle == actor.handle
     }
@@ -195,6 +196,7 @@ struct AlertEntry: Decodable, Identifiable {
         case "mention": return "mentioned you"
         case "boost": return "boosted your post"
         case "follower": return "followed you"
+        case "radar": return "posted · On my radar"
         case "reaction": return reaction == "like" ? "liked your post" : "reacted to your post"
         default: return "reacted to your post"
         }
@@ -204,14 +206,16 @@ struct AlertInbox: Decodable { let items: [AlertEntry]; let through: String }
 struct AlertCount: Decodable { let unread: Int }
 struct PushPreferences: Codable, Equatable, Sendable {
     var dm, reply, follower: Bool
+    var radar: Bool? = nil
     static let off = PushPreferences(dm: false, reply: false, follower: false)
-    var enabled: Bool { dm || reply || follower }
+    var enabled: Bool { dm || reply || follower || radar == true }
 }
 struct PushStatus: Decodable, Sendable { let available: Bool; let environment: String?; let preferences: PushPreferences }
 struct PushRegistration: Encodable {
     let memberId, environment: String
     let token: String?
     let dm, reply, follower: Bool
+    var radar: Bool? = nil
 }
 struct DMCount: Decodable { let unreadConversations: Int }
 struct DMEntry: Decodable, Identifiable {
@@ -567,6 +571,14 @@ private final class NoRedirects: NSObject, URLSessionTaskDelegate, Sendable {
         guard result.muted == muted else { throw URLError(.cannotDecodeContentData) }
         return result.muted
     }
+    func setRadar(_ handle: String, enabled: Bool) async throws {
+        try validateHandle(handle)
+        let generation = sessionGeneration
+        struct RadarResponse: Decodable { let radar: Bool }
+        let result: RadarResponse = try await write("/api/users/\(handle)/relate", ["action": enabled ? "radar-on" : "radar-off"])
+        guard generation == sessionGeneration else { throw CancellationError() }
+        guard result.radar == enabled else { throw URLError(.cannotDecodeContentData) }
+    }
     func follow(_ handle: String, follow: Bool = true) async throws -> String? {
         try validateHandle(handle)
         let result: FollowResponse = try await write("/api/users/\(handle)/relate", ["action": follow ? "follow" : "unfollow"])
@@ -639,15 +651,15 @@ private final class NoRedirects: NSObject, URLSessionTaskDelegate, Sendable {
     func pushStatus() async throws -> PushStatus { try await read("/api/push") }
     func setPushPreferences(_ preferences: PushPreferences, memberId: String, token: String?, environment: String) async throws {
         let _: Reply = try await write("/api/push", PushRegistration(memberId: memberId, environment: environment, token: token,
-            dm: preferences.dm, reply: preferences.reply, follower: preferences.follower))
+            dm: preferences.dm, reply: preferences.reply, follower: preferences.follower, radar: preferences.radar ?? false))
     }
-    func alerts() async throws -> AlertInbox { try await read("/api/notifications", query: [.init(name: "followers", value: "1")]) }
+    func alerts() async throws -> AlertInbox { try await read("/api/notifications", query: [.init(name: "followers", value: "1"), .init(name: "radar", value: "1")]) }
     func alertCount() async throws -> Int {
-        let count: AlertCount = try await read("/api/notifications", query: [.init(name: "unread", value: "1"), .init(name: "followers", value: "1")])
+        let count: AlertCount = try await read("/api/notifications", query: [.init(name: "unread", value: "1"), .init(name: "followers", value: "1"), .init(name: "radar", value: "1")])
         return count.unread
     }
     func markAlerts(_ through: String) async throws {
-        let _: Reply = try await write("/api/notifications", ["through": through], query: [.init(name: "followers", value: "1")])
+        let _: Reply = try await write("/api/notifications", ["through": through], query: [.init(name: "followers", value: "1"), .init(name: "radar", value: "1")])
     }
     func dmCount() async throws -> Int {
         let count: DMCount = try await read("/api/dm-unread")
