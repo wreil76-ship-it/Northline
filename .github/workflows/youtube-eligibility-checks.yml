@@ -1,0 +1,19 @@
+name: Giv’er YouTube eligibility (mock only)
+on:
+  pull_request:
+    paths:
+      - 'src/lib/youtube-eligibility.ts'
+      - 'src/lib/rate-limit.ts'
+      - 'src/app/api/youtube/**'
+      - 'scripts/verify-youtube-eligibility.mjs'
+      - '.github/workflows/youtube-eligibility-checks.yml'
+permissions:
+  contents: read
+jobs:
+  provider-mock:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - run: npm ci && npm run typecheck && npm run build
+      - run: node scripts/verify-youtube-eligibility.mjs
