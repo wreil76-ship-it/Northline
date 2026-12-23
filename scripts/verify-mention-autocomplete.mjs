@@ -43,7 +43,7 @@ try {
   await db.query("update users set mention_policy='following' where handle in ('targetfollowing','targetfollows')");
   await db.query("update users set search_indexable=false where handle='targethidden'");
   await db.query("update users set suspended=true where handle='targetsuspended'");
-  await db.query("update users set age_band='ineligible' where handle='targetyoung'");
+  await db.query("update users set age_band='ineligible', age_declared_at=now() where handle='targetyoung'");
   await db.query("insert into follows(follower_id,followee_id,status) values ($1,$2,'accepted'),($3,$1,'accepted')",
     [ids.viewer,ids.targetapproved,ids.targetfollows]);
   await db.query("insert into blocks(blocker_id,blocked_id) values($1,$2),($3,$1)",
