@@ -250,6 +250,11 @@ public final class MainActivity extends ComponentActivity {
             if(!own){LinearLayout buttons=row(content);
                 String follow=p.optString("followStatus");
                 action(buttons,"accepted".equals(follow)?"Following":"pending".equals(follow)?"Requested":"Follow",()->mutate(()->{api.relate(handle,("accepted".equals(follow)||"pending".equals(follow))?"unfollow":"follow");return new JSONObject();},refresh));
+                if("accepted".equals(follow)&&p.optBoolean("canView",false)&&!p.optBoolean("muted")&&!p.optBoolean("blocked")&&p.has("radar")&&!p.isNull("radar")){
+                    boolean enabled=p.optBoolean("radar");
+                    android.widget.Button radarButton=button(enabled?"◎ On my radar":"◎ Radar",()->mutate(()->{api.relate(handle,enabled?"radar-off":"radar-on");return new JSONObject();},refresh),enabled);
+                    radarButton.setContentDescription(enabled?"Turn off new post alerts":"Turn on new post alerts");add(content,radarButton);
+                }
                 action(buttons,"Report",()->report("profile",handle));
                 action(buttons,"Block",()->confirm("Block @"+handle+"?","Restrict interactions with this account.",()->mutate(()->{api.relate(handle,"block");return new JSONObject();},this::home)));
             }
@@ -275,15 +280,15 @@ public final class MainActivity extends ComponentActivity {
         add(content,heading("Suggested accounts"));people(content,r.optJSONArray("people"));});
     }
     private void alerts(){
-        screen("Notifications",true,false);authenticated(()->api.get("/api/notifications?followers=1"),r->{
+        screen("Notifications",true,false);authenticated(()->api.get("/api/notifications?followers=1&radar=1"),r->{
             JSONArray items=r.optJSONArray("items");if(items==null||items.length()==0){add(content,label("No notifications yet.",16,MUTED));return;}
             for(int i=0;i<items.length();i++){JSONObject n=items.optJSONObject(i);if(n==null)continue;LinearLayout box=card(content);JSONObject actor=Contract.alertActor(n);
                 if(actor!=null)add(box,button(actor.optString("displayName")+" @"+actor.optString("handle")+" • View profile",()->profile(actor.optString("handle"),actor),false));
                 else add(box,label("A member",16,MUTED));
-                String kind=n.optString("kind");String action=kind.equals("follower")?"followed you":kind.equals("reply")?"replied to your post":kind.equals("mention")?"mentioned you":kind.equals("boost")?"boosted your post":"reacted to your post";
+                String kind=n.optString("kind");String action=kind.equals("radar")?"posted · On my radar":kind.equals("follower")?"followed you":kind.equals("reply")?"replied to your post":kind.equals("mention")?"mentioned you":kind.equals("boost")?"boosted your post":"reacted to your post";
                 add(box,label((n.optBoolean("unread")?"● ":"")+action,16,TEXT));String post=n.optString("postId");if(!kind.equals("follower")&&Contract.validId(post))add(box,button("Open post",()->thread(post),false));
             }
-            String through=r.optString("through");if(!through.isEmpty())add(content,button("Mark notifications read",()->mutate(()->api.write("/api/notifications?followers=1",GiverApi.json("through",through)),this::alerts),false));
+            String through=r.optString("through");if(!through.isEmpty())add(content,button("Mark notifications read",()->mutate(()->api.write("/api/notifications?followers=1&radar=1",GiverApi.json("through",through)),this::alerts),false));
         });
     }
     private void messages(){

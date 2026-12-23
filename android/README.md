@@ -15,3 +15,5 @@ gradle testDebugUnitTest lintDebug assembleDebug bundleRelease
 Tests are synthetic transport and policy contracts and do not reach production. The debug APK is only for developer/emulator testing and the unsigned release bundle is not a Play upload. Emulator interaction, real-device login and hardware integration must be separately verified before any tester rollout.
 
 Official Google Play new personal account requirements: one-time US$25 developer registration, Android device verification, at least 12 testers continuously opted in for 14 days before applying for production access. No enrollment or charge authorized by this commit.
+
+Radar: supports private new-post alerts in the in-app Notifications tab and per-follow profile opt-in once the server supports it. Device push is not implemented and is a separate beta milestone.
