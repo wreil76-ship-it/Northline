@@ -48,7 +48,7 @@ export default function MediaReviewPage() {
     </nav>
     <section className="panel stack">
       <p>{queue?.enabled?"Uploads awaiting review are private.":"Before activation, this page shows counts only. Existing unreviewed attachments keep their current visibility."} Some may contain harmful material. Open only what you need to review. Do not download or use outside services, and do not approve your own uploads.</p>
-      {queue?.summary?<p>Pending legacy and new material: {queue.summary.pending} total ({queue.summary.photos} photos, {queue.summary.videos} clips, {queue.summary.avatars} profile photos); {queue.summary.legacy} unreviewed legacy files. {queue.summary.oldest? "Oldest: "+new Date(queue.summary.oldest).toLocaleString():"No eligible backlog."}</p>:null
+      {queue?.summary?<p>Pending legacy and new material: {queue.summary.pending} total ({queue.summary.photos} photos, {queue.summary.videos} clips, {queue.summary.avatars} profile photos); {queue.summary.legacy} unreviewed legacy files. {queue.summary.oldest? "Oldest: "+new Date(queue.summary.oldest).toLocaleString():"No eligible backlog."}</p>:null}
       {error?<p role="alert">{error}</p>:null}
       {!queue?<p>Loading…</p>:!queue.enabled?<p>Media review is not enabled.</p>:queue.items.length===0?<p>No pending attachments on this page.</p>:queue.items.map(item=>
         <article key={item.id} className="panel stack">
