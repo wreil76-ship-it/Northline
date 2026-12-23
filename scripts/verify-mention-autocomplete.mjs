@@ -125,9 +125,17 @@ try {
   await quote.fill("Quote for @targetapp");
   await page.getByRole("option",{name:/@targetapproved/}).tap();
   assert.equal(await quote.inputValue(),"Quote for @targetapproved ");
+  await quote.press("End");
+  await page.keyboard.insertText("👍🏽 🇨🇦 👨‍👩‍👧‍👦");
+  assert.equal(await quote.inputValue(),"Quote for @targetapproved 👍🏽 🇨🇦 👨‍👩‍👧‍👦");
   const quoteResponse = page.waitForResponse(r => r.url()===base+"/api/posts" && r.request().method()==="POST");
   await page.getByRole("button",{name:"Post quote",exact:true}).click();
-  assert.equal((await quoteResponse).status(),201);
+  const quoted = await quoteResponse;
+  assert.equal(quoted.status(),201);
+  const postedQuote = (await quoted.json()).post;
+  assert.equal(postedQuote.body, "Quote for @targetapproved 👍🏽 🇨🇦 👨‍👩‍👧‍👦");
+  assert.equal(postedQuote.quoteOfId, rootID);
+  await page.getByText("Quote for @targetapproved 👍🏽 🇨🇦 👨‍👩‍👧‍👦",{exact:false}).first().waitFor();
   assert.equal((await api("targetapproved","/api/notifications")).items.filter(n=>n.kind==="mention").length,1);
 
   await composer.fill("No tag email@targetpublic and https://example.com/?q=@targetpublic");
