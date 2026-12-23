@@ -68,7 +68,7 @@ async function call(jar, path, method="GET", body, expected=200, origin=base) {
   const r = await fetch(base+path,{method,headers,body:body&&JSON.stringify(body)});
   for(const c of r.headers.getSetCookie()){const pair=c.split(";")[0], i=pair.indexOf("=");jar.set(pair.slice(0,i),pair.slice(i+1));}
   const data = await r.json();
-  assert.equal(r.status,expected);
+  assert.equal(r.status,expected,`${method} ${path}: expected ${expected}, got ${r.status}`);
   assert.match(r.headers.get("cache-control"),/no-store/);
   return data;
 }
