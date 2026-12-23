@@ -4,7 +4,7 @@ import Link from "next/link";
 import { FounderBadge } from "@/components/FounderBadge";
 import { useParams } from "next/navigation";
 import { useEffect, useState } from "react";
-import { Avatar } from "@/components/Avatar";
+import { ProfilePhoto } from "@/components/ProfilePhoto";
 import { PostCard, addReplyCount, updatePostList, type Post } from "@/components/PostCard";
 import { useMe } from "@/components/AppFrame";
 import { api } from "@/lib/client";
@@ -125,7 +125,7 @@ function ProfileView({ handle }: { handle: string }) {
           <div className="profile-cover" aria-hidden="true" />
           <div className="profile-body">
             <div className="profile-actions">
-              <Avatar name={profile.displayName} color={profile.avatarColor} src={profile.avatarUrl} size={84} className="profile-avatar" />
+              <ProfilePhoto key={`${profile.handle}:${profile.avatarUrl}:${profile.canView}`} name={profile.displayName} handle={profile.handle} color={profile.avatarColor} src={profile.avatarUrl} canView={profile.canView} />
               {profile.isSelf ? (
                 <Link className="ghost profile-edit" href="/settings">Edit profile</Link>
               ) : (
