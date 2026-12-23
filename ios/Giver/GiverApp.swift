@@ -1790,7 +1790,12 @@ struct AlertsScreen: View {
         HStack(spacing: 5) {
             VStack(alignment: .leading, spacing: 4) {
                 Text(entry.action).font(.subheadline)
-                if let date = parsePostDate(entry.createdAt) { Text(date, style: .relative).font(.caption).foregroundStyle(GiverColors.muted) }
+                if let date = parsePostDate(entry.createdAt) {
+                    TimelineView(.everyMinute) { context in
+                        Text(alertTimestampLabel(date, now: context.date))
+                            .font(.caption).foregroundStyle(GiverColors.muted)
+                    }
+                }
             }
             Spacer(minLength: 3)
             if entry.unread { Circle().fill(GiverColors.accent).frame(width: 8, height: 8).accessibilityLabel("New") }

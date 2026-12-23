@@ -3,6 +3,18 @@ import XCTest
 @testable import GiverCore
 
 final class FollowerAlertContractTests: XCTestCase {
+    func testAlertTimestampUsesWholeMinutes() {
+        let now = Date(timeIntervalSince1970: 2_000_000)
+        XCTAssertEqual(alertTimestampLabel(now.addingTimeInterval(10), now: now), "Just now")
+        XCTAssertEqual(alertTimestampLabel(now.addingTimeInterval(-59), now: now), "Just now")
+        XCTAssertEqual(alertTimestampLabel(now.addingTimeInterval(-60), now: now), "1m ago")
+        XCTAssertEqual(alertTimestampLabel(now.addingTimeInterval(-179), now: now), "2m ago")
+        XCTAssertEqual(alertTimestampLabel(now.addingTimeInterval(-180), now: now), "3m ago")
+        XCTAssertEqual(alertTimestampLabel(now.addingTimeInterval(-3599), now: now), "59m ago")
+        XCTAssertEqual(alertTimestampLabel(now.addingTimeInterval(-3600), now: now), "1h ago")
+        XCTAssertEqual(alertTimestampLabel(now.addingTimeInterval(-86400), now: now), "1d ago")
+    }
+
     func testFollowAlertTargetsOnlyAuthorizedProfile() throws {
         let decoder = JSONDecoder()
         let raw = #"{"id":"00000000-0000-4000-8000-000000000009","kind":"follower","postId":null,"handle":"visibleactor","displayName":"Actor","createdAt":"now","unread":true,"actorProfile":{"id":"00000000-0000-4000-8000-000000000005","handle":"visibleactor","displayName":"Actor"}}"#

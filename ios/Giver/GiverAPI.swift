@@ -334,6 +334,15 @@ func parsePostDate(_ value: String?) -> Date? {
     f.formatOptions = [.withInternetDateTime]
     return f.date(from: value)
 }
+// Compact, whole-minute alert ages avoid the continuously updating relative timer.
+func alertTimestampLabel(_ date: Date, now: Date) -> String {
+    let minutes = Int(max(0, now.timeIntervalSince(date)) / 60)
+    if minutes == 0 { return "Just now" }
+    if minutes < 60 { return "\(minutes)m ago" }
+    let hours = minutes / 60
+    if hours < 24 { return "\(hours)h ago" }
+    return "\(hours / 24)d ago"
+}
 func orderCampfire(_ posts: [Post], seen: Set<String>, now: Date = Date()) -> [Post] {
     let threshold = now.addingTimeInterval(-604800)
     var fresh: [Post] = []; var rest: [Post] = []
