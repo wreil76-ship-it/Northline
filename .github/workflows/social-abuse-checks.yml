@@ -3,6 +3,7 @@ on:
   pull_request:
     branches: [main, dot/giver-safety-push-release]
     paths:
+      - 'src/lib/social.ts'
       - 'src/lib/rate-limit.ts'
       - 'src/lib/social-abuse.ts'
       - 'src/lib/native-push.ts'

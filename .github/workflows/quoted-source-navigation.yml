@@ -1,0 +1,53 @@
+name: Giv’er quoted original navigation
+on:
+  pull_request:
+    paths:
+      - 'src/components/PostCard.tsx'
+      - 'src/lib/social.ts'
+      - 'src/app/globals.css'
+      - 'scripts/verify-quoted-source-navigation.mjs'
+      - '.github/workflows/quoted-source-navigation.yml'
+permissions:
+  contents: read
+jobs:
+  original:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: release32-reproduction
+            source: dfcc07be6f429c70c1b59e35a5ce3018e7f8b5dd
+            historic: '1'
+          - name: repaired
+            source: fixed
+            historic: '0'
+    name: Quoted original mobile UI (${{ matrix.name }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    env:
+      SOURCE: ${{ matrix.source }}
+      EXPECT_ORIGINAL_LINK_BUG: ${{ matrix.historic }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Check out exact historical source separately
+        if: matrix.source != 'fixed'
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ matrix.source }}
+          path: source-under-test
+      - name: Compile exact source
+        run: |
+          if [ "$SOURCE" != fixed ]; then
+            cp scripts/verify-quoted-source-navigation.mjs source-under-test/scripts/
+            cd source-under-test
+          fi
+          npm ci && npm run typecheck && npm run build
+      - name: Install isolated browser driver
+        run: |
+          mkdir -p "$RUNNER_TEMP/giver-original-browser"
+          npm install --prefix "$RUNNER_TEMP/giver-original-browser" --no-save --package-lock=false playwright@1.64.1
+          "$RUNNER_TEMP/giver-original-browser/node_modules/.bin/playwright" install chromium --with-deps
+      - name: Verify real mobile quoted original navigation
+        run: |
+          if [ "$SOURCE" != fixed ]; then cd source-under-test; fi
+          PLAYWRIGHT_DRIVER_PATH="$RUNNER_TEMP/giver-original-browser" node scripts/verify-quoted-source-navigation.mjs

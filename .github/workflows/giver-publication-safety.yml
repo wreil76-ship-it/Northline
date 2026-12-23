@@ -2,6 +2,7 @@ name: Giv’er publication safety
 on:
   pull_request:
     paths:
+      - 'src/lib/social.ts'
       - 'src/lib/publication-safety.ts'
       - 'src/lib/auth.ts'
       - 'migrations/**'

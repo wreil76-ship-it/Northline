@@ -2,6 +2,8 @@ name: Giv’er First 100 founder checks
 on:
   pull_request:
     paths:
+      - 'src/components/PostCard.tsx'
+      - 'src/lib/social.ts'
       - 'migrations/017_founder_badges.sql'
       - 'src/lib/founder-badges.ts'
       - 'src/app/api/admin/founder-badges/**'

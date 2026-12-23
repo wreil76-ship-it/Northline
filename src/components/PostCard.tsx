@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { FounderBadge } from "@/components/FounderBadge";
-import { useId, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import { api } from "@/lib/client";
 import { REPORT_CATEGORIES } from "@/lib/report-categories";
 import { GiphyMedia } from "./GiphyMedia";
@@ -62,6 +62,7 @@ export type Post = {
     authorAvatarColor?: string;
     authorAvatarUrl?: string | null;
     removed: boolean;
+    hidden?: boolean;
     unavailable?: boolean;
     mediaId?: string | null;
     mediaKind?: "video" | "image" | null;
@@ -72,8 +73,9 @@ export type Post = {
 // Remove deleted items and redact any copies nested in visible quote cards.
 export function applyPostUpdate(post: Post, next: Post): Post {
   if (post.id === next.id) return { ...next, boostedBy: post.boostedBy };
-  if (next.removed && post.quote?.id === next.id) {
-    return { ...post, quote: { ...post.quote, body: "", removed: true, unavailable: true, authorFounderBadge: false,
+  if ((next.removed || next.hidden) && post.quote?.id === next.id) {
+    return { ...post, quote: { ...post.quote, body: "", removed: next.removed, hidden: true, unavailable: true,
+      authorName: "", authorHandle: "", authorAvatarUrl: null, authorFounderBadge: false,
       mediaId: null, mediaKind: null, giphyId: null } };
   }
   return post;
@@ -105,6 +107,9 @@ export function PostCard({
   replyInitiallyOpen?: boolean;
 }) {
   const { me } = useMe();
+  const cardRef = useRef<HTMLElement>(null);
+  const originalAnchor = useRef<HTMLAnchorElement>(null);
+  const accountId = me?.id;
   const { header, count } = usePostView(post.id, post.viewCount ?? 0, me?.id ?? null,
     Boolean(me && me.handle !== post.author.handle && !post.hidden && !post.removed));
   const [reporting, setReporting] = useState(false);
@@ -127,6 +132,44 @@ export function PostCard({
   const canDelete = me?.id === post.author.id && !post.removed;
 
   const canComposeInline = Boolean(me && !post.hidden && !post.removed && !deleting);
+
+  // Client-rendered feeds can be short while restoring browser history, so
+  // Next's default saved scroll offset may clamp to zero before posts arrive.
+  // Remember this specific history entry (not a global preference), and restore
+  // the quote button's visible position once its card is mounted on Back.
+  useEffect(() => {
+    if (!accountId || !cardRef.current) return;
+    const marker = window.history.state?.giverQuoteReturn;
+    if (!marker || marker.accountId !== accountId || marker.postId !== post.id ||
+        marker.boostedBy !== post.boostedBy || marker.location !== window.location.pathname + window.location.search ||
+        !Number.isFinite(marker.linkTop) || !Number.isFinite(marker.cardTop)) return;
+    const frame = window.requestAnimationFrame(() => {
+      const anchor = originalAnchor.current;
+      const target = anchor ?? cardRef.current;
+      if (!target) return;
+      const top = anchor ? marker.linkTop : marker.cardTop;
+      window.scrollTo({ top: Math.max(0, window.scrollY + target.getBoundingClientRect().top - top), behavior: "auto" });
+      const state = { ...window.history.state };
+      delete state.giverQuoteReturn;
+      window.history.replaceState(state, "");
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [accountId, post.id, post.boostedBy]);
+
+  function rememberQuoteReturn(event: MouseEvent<HTMLAnchorElement>) {
+    if (!accountId || event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey ||
+        event.shiftKey || event.altKey || !cardRef.current) return;
+    window.history.replaceState({
+      ...window.history.state,
+      giverQuoteReturn: {
+        accountId, postId: post.id, boostedBy: post.boostedBy,
+        location: window.location.pathname + window.location.search,
+        linkTop: event.currentTarget.getBoundingClientRect().top,
+        cardTop: cardRef.current.getBoundingClientRect().top,
+      },
+    }, "");
+  }
+
 
   function rememberDraft(state: { dirty: boolean; busy: boolean }) {
     draft.current = state;
@@ -208,7 +251,7 @@ export function PostCard({
   }
 
   return (
-    <article className="post">
+    <article className="post" ref={cardRef}>
       <Avatar
         name={post.author.displayName}
         color={post.author.avatarColor}
@@ -244,31 +287,39 @@ export function PostCard({
           </div>
         ) : null}
         {post.quote ? (
-          post.quote.unavailable ? (
-            <div className="quote">
+          post.quote.unavailable || post.quote.removed || post.quote.hidden ? (
+            <div className="quote quote-source" aria-label="Quoted post">
               <div>Quoted post unavailable.</div>
             </div>
           ) : (
-            <div className="quote">
-              <Link href={`/p/${post.quote.id}`} className="row">
-                <Avatar
-                  name={post.quote.authorName || post.quote.authorHandle}
-                  color={post.quote.authorAvatarColor || "#3d4a5c"}
-                  src={post.quote.authorAvatarUrl}
-                  size={28}
-                />
-                <div className="small muted">
-                  {post.quote.authorName} <FounderBadge earned={post.quote.authorFounderBadge} /> @{post.quote.authorHandle}
-                </div>
-              </Link>
-              <div className="quote-body">{post.quote.removed ? "Quoted post removed" : <RichText text={post.quote.body} />}</div>
-              {post.quote.giphyId && !post.quote.removed ? <GiphyMedia key={post.quote.giphyId} id={post.quote.giphyId} /> : null}
-              {post.quote.mediaId && !post.quote.removed ? (
+            <section className="quote quote-source" aria-label="Quoted post">
+              <div className="quote-source-header">
+                <Link href={`/u/${encodeURIComponent(post.quote.authorHandle)}`} className="row quote-author"
+                  aria-label={`View @${post.quote.authorHandle} profile`}>
+                  <Avatar
+                    name={post.quote.authorName || post.quote.authorHandle}
+                    color={post.quote.authorAvatarColor || "#3d4a5c"}
+                    src={post.quote.authorAvatarUrl}
+                    size={28}
+                  />
+                  <div className="small muted">
+                    {post.quote.authorName} <FounderBadge earned={post.quote.authorFounderBadge} /> @{post.quote.authorHandle}
+                  </div>
+                </Link>
+                <Link href={`/p/${encodeURIComponent(post.quote.id)}`} className="ghost quote-open" prefetch={false}
+                  ref={originalAnchor} onClick={rememberQuoteReturn}
+                  aria-label={`Open original post by @${post.quote.authorHandle}`}>
+                  Open original <span aria-hidden="true">›</span>
+                </Link>
+              </div>
+              <div className="quote-body"><RichText text={post.quote.body} /></div>
+              {post.quote.giphyId ? <GiphyMedia key={post.quote.giphyId} id={post.quote.giphyId} /> : null}
+              {post.quote.mediaId ? (
                 <div className="media">
                   <PostAttachment id={post.quote.mediaId} kind={post.quote.mediaKind} quoted />
                 </div>
               ) : null}
-            </div>
+            </section>
           )
         ) : null}
         {post.contextNote && !post.hidden && !post.removed ? <ContextNoteCard note={post.contextNote} /> : null}
