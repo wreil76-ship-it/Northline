@@ -22,6 +22,7 @@ export async function GET(request: Request, context: { params: Promise<{ handle:
     id: string;
     handle: string;
     display_name: string;
+    founder_badge: boolean;
     bio: string;
     province: string | null;
     role: string;
@@ -32,7 +33,7 @@ export async function GET(request: Request, context: { params: Promise<{ handle:
     created_at: string;
     suspended: boolean;
   }>(
-    `select id, handle, display_name, bio, province, role, avatar_color, avatar_id, visibility, hide_follow_lists, created_at, suspended
+    `select id, handle, display_name, founder_badge, bio, province, role, avatar_color, avatar_id, visibility, hide_follow_lists, created_at, suspended
      from users where handle = $1`,
     [handle],
   );
@@ -93,6 +94,7 @@ export async function GET(request: Request, context: { params: Promise<{ handle:
       id: user.id,
       handle: user.handle,
       displayName: user.display_name,
+      founderBadge: Boolean(user.founder_badge),
       bio: user.bio,
       province: user.province,
       role: user.role,

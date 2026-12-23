@@ -3,8 +3,8 @@ import { sql, sqlOne } from "./db";
 import { blockedEitherWay, isFollowing } from "./social";
 
 export type FollowDirection = "followers" | "following";
-type ListOwner = { id: string; handle: string; display_name: string; visibility: string; hide_follow_lists: boolean; suspended: boolean };
-type ListedMember = { id: string; handle: string; display_name: string; avatar_color: string; avatar_id: string | null };
+type ListOwner = { id: string; handle: string; display_name: string; founder_badge?: boolean; visibility: string; hide_follow_lists: boolean; suspended: boolean };
+type ListedMember = { id: string; handle: string; display_name: string; founder_badge?: boolean; avatar_color: string; avatar_id: string | null };
 
 export async function canViewFollowLists(viewer: SessionUser, owner: ListOwner): Promise<boolean> {
   if (owner.suspended || await blockedEitherWay(viewer.id, owner.id)) return false;
@@ -45,11 +45,11 @@ export const MAX_FOLLOW_PAGES = 1000;
 
 export async function followList(viewer: SessionUser, handle: string, direction: FollowDirection, page: number) {
   const owner = await sqlOne<ListOwner>(
-    "select id, handle, display_name, visibility, hide_follow_lists, suspended from users where handle = $1", [handle],
+    "select id, handle, display_name, founder_badge, visibility, hide_follow_lists, suspended from users where handle = $1", [handle],
   );
   if (!owner || !(await canViewFollowLists(viewer, owner))) return null;
   const rows = await sql<ListedMember>(
-    `select person.id, person.handle, person.display_name, person.avatar_color, person.avatar_id
+    `select person.id, person.handle, person.display_name, person.founder_badge, person.avatar_color, person.avatar_id
       ${visibleFollowRows(direction)}
       order by f.created_at desc, person.handle asc limit $3 offset $4`,
     [owner.id, viewer.id, FOLLOW_PAGE_SIZE + 1, (page - 1) * FOLLOW_PAGE_SIZE],

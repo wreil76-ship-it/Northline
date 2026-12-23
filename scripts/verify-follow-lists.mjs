@@ -79,7 +79,7 @@ assert.deepEqual(await counts(viewer, owner), { followers: 1, following: 1 });
 const nativeFollowers = await nativeList(owner, owner, "followers");
 assert.equal(nativeFollowers.status, 200);
 assert.deepEqual(nativeFollowers.data.members.map(m => m.handle), [follower.handle]);
-assert.deepEqual(Object.keys(nativeFollowers.data.members[0]).sort(), ["avatarColor","avatarUrl","displayName","handle","id"].sort());
+assert.deepEqual(Object.keys(nativeFollowers.data.members[0]).sort(), ["avatarColor","avatarUrl","displayName","founderBadge","handle","id"].sort());
 assert.deepEqual((await nativeList(owner, owner, "following")).data.members.map(m => m.handle), [followed.handle]);
 assert.deepEqual((await nativeList(owner, owner, "followers?page=2")).data, {members: [], page: 2, hasNext: false});
 assert.equal((await nativeList(owner, owner, "followers?page=0")).status, 404);

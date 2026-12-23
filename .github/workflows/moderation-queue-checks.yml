@@ -6,7 +6,8 @@ on:
       - 'src/app/moderation/**'
       - 'src/app/api/reports/**'
       - 'src/lib/report-categories.ts'
-      - 'migrations/016_moderation_categories.sql'
+      - 'migrations/**'
+      - 'src/lib/auth.ts'
       - 'scripts/verify-moderation-queue.mjs'
       - '.github/workflows/moderation-queue-checks.yml'
 permissions:

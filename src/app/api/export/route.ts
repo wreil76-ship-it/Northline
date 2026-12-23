@@ -6,7 +6,7 @@ export async function GET(request: Request) {
   if (isResponse(session)) return session;
   const userId = session.user.id;
   const [profile] = await sql(
-    `select handle, display_name, email, bio, province, visibility, hide_follow_lists, search_indexable,
+    `select handle, display_name, email, bio, province, visibility, hide_follow_lists, search_indexable, founder_badge,
             mention_policy, reply_policy, dm_policy, notifications_seen_at, created_at, avatar_id is not null as has_avatar
      from users where id = $1`,
     [userId],

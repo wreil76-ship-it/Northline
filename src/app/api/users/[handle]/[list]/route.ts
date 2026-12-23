@@ -16,7 +16,7 @@ export async function GET(request: Request, context: { params: Promise<{ handle:
   if (!result) return error("List not found.", 404);
   return json({
     members: result.members.map(member => ({
-      id: member.id, handle: member.handle, displayName: member.display_name,
+      id: member.id, handle: member.handle, displayName: member.display_name, founderBadge: Boolean(member.founder_badge),
       avatarColor: member.avatar_color, avatarUrl: avatarUrl(member.handle, member.avatar_id),
     })),
     page, hasNext: result.hasNext,
