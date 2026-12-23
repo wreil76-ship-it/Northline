@@ -35,7 +35,7 @@ final class GiverPushDelegate: NSObject, UIApplicationDelegate, UNUserNotificati
                                            withCompletionHandler completionHandler: @escaping () -> Void) {
         let kind = response.notification.request.content.userInfo["kind"] as? String
         Task { @MainActor in
-            if let kind, ["dm", "reply", "follower"].contains(kind) {
+            if let kind, ["dm", "reply", "follower", "radar"].contains(kind) {
                 NativePushCoordinator.shared.destination = kind
             }
         }
@@ -186,6 +186,7 @@ struct PushSettingsScreen: View {
                 Toggle("Direct messages", isOn: $preferences.dm)
                 Toggle("Replies to your posts", isOn: $preferences.reply)
                 Toggle("New followers", isOn: $preferences.follower)
+                Toggle("Radar posts", isOn: Binding(get: { preferences.radar == true }, set: { preferences.radar = $0 }))
                 Button("Save notification settings") {
                     success = false; errorText = nil
                     let choice = preferences
@@ -202,7 +203,7 @@ struct PushSettingsScreen: View {
                     Text("Push notifications aren’t available for this build yet. Your in-app activity still works.").foregroundStyle(.secondary)
                 }
             } footer: {
-                Text("Off by default. Choose your categories, then save. Alerts contain no member names, messages or post text. Settings apply to this signed-in device.")
+                Text("Off by default. Choose your categories, then save. Alerts contain no member names, messages or post text. Settings apply to this signed-in device. Radar sends alerts only for people you have explicitly placed on your radar.")
             }.disabled(loading || coordinator.busy)
             Section {
                 Button("Open iPhone notification settings") {

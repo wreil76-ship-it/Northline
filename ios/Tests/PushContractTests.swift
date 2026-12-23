@@ -14,6 +14,17 @@ final class PushContractTests: XCTestCase {
         XCTAssertTrue(enabled.enabled)
         XCTAssertFalse(enabled.reply)
     }
+    func testRadarIndependentAndBackwardCompatible() throws {
+        let old = try JSONDecoder().decode(PushPreferences.self, from: Data(#"{"dm":false,"reply":false,"follower":false}"#.utf8))
+        XCTAssertFalse(old.enabled)
+        XCTAssertNil(old.radar)
+        let radar = PushPreferences(dm: false, reply: false, follower: false, radar: true)
+        XCTAssertTrue(radar.enabled)
+        let request = PushRegistration(memberId: "synthetic", environment: "sandbox", token: "synthetic-token", dm: false, reply: false, follower: false, radar: true)
+        let payload = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(request)) as? [String:Any])
+        XCTAssertEqual(payload["radar"] as? Bool, true)
+        XCTAssertEqual(payload["reply"] as? Bool, false)
+    }
     func testSessionBoundRegistrationAndOptOutPayload() throws {
         let registration = PushRegistration(memberId: "synthetic-member", environment: "sandbox", token: "synthetic-token", dm: true, reply: false, follower: false)
         let encoded = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(registration)) as? [String: Any])
