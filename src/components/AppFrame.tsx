@@ -50,8 +50,9 @@ export function AppFrame({ children }: { children: React.ReactNode }) {
   const [ready, setReady] = useState(false);
   const [theme, setTheme] = useState<"dark" | "light">("dark");
   const [query, setQuery] = useState("");
-  const [tags, setTags] = useState<Array<{ tag: string; uses: number }>>([]);
+  const [trendingState, setTrendingState] = useState<{ accountId: string; tags: Array<{ tag: string; uses: number }> } | null>(null);
   const accountId = me?.id;
+  const tags = trendingState?.accountId === accountId ? trendingState?.tags ?? [] : [];
   const [dmUnread, setDmUnread] = useState<{ accountId: string; count: number } | null>(null);
   const unreadCount = dmUnread && dmUnread.accountId === accountId ? dmUnread.count : 0;
   const [notificationUnread, setNotificationUnread] = useState<{ accountId: string; count: number } | null>(null);
@@ -78,11 +79,13 @@ export function AppFrame({ children }: { children: React.ReactNode }) {
   }, []);
 
   useEffect(() => {
-    if (!me) return;
-    api<{ tags: Array<{ tag: string; uses: number }> }>("/api/trending")
-      .then((data) => setTags(data.tags))
+    if (!accountId) { setTrendingState(null); return; }
+    const controller = new AbortController();
+    api<{ tags: Array<{ tag: string; uses: number }> }>("/api/trending", { signal: controller.signal })
+      .then((data) => { if (!controller.signal.aborted) setTrendingState({ accountId, tags: data.tags }); })
       .catch(() => undefined);
-  }, [me, pathname]);
+    return () => controller.abort();
+  }, [accountId, pathname]);
 
   useEffect(() => {
     if (!accountId) return;
@@ -293,14 +296,14 @@ export function AppFrame({ children }: { children: React.ReactNode }) {
             </form>
           </div>
           <div className="card">
-            <h2>Trending topics</h2>
-            {tags.length === 0 ? <p className="muted small">No topics yet.</p> : null}
+            <h2>Trending in Canada 🇨🇦</h2>
+            {tags.length === 0 ? <p className="muted small">The Campfire is still warming up.</p> : null}
             {tags.map((tag) => (
-              <Link key={tag.tag} href={`/search?q=${encodeURIComponent("#" + tag.tag)}`} className="trend">
+              <Link key={tag.tag} href={`/search?topic=${encodeURIComponent(tag.tag)}`} className="trend">
                 <b>#{tag.tag}</b>
-                <span>{tag.uses}</span>
               </Link>
             ))}
+            <Link href="/search" className="small">Explore Canadian accounts</Link>
           </div>
           <div className="card">
             <h2>Location</h2>
