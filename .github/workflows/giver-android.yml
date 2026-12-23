@@ -40,12 +40,18 @@ jobs:
           set -euo pipefail
           test -c /dev/kvm
           sudo chmod 666 /dev/kvm
-          sdkmanager "system-images;android-36;google_apis;x86_64"
-          echo no | avdmanager create avd --force -n giver_ci -k "system-images;android-36;google_apis;x86_64"
+          sdk="$(find "$ANDROID_HOME/cmdline-tools" -type f -path "*/bin/sdkmanager" | sort -V | tail -n 1)"
+          test -x "$sdk"
+          "$sdk" "emulator" "platform-tools" "system-images;android-36;google_apis;x86_64"
+          echo no | "$(dirname "$sdk")/avdmanager" create avd --force -n giver_ci -k "system-images;android-36;google_apis;x86_64"
           "$ANDROID_HOME/emulator/emulator" -avd giver_ci -no-window -noaudio -no-boot-anim -gpu swiftshader_indirect -no-snapshot -wipe-data > "$RUNNER_TEMP/giver-emulator.log" 2>&1 &
+          export PATH="$ANDROID_HOME/platform-tools:$PATH"
           timeout 240 adb wait-for-device
           timeout 240 bash -c 'until [ "$(adb shell getprop sys.boot_completed | tr -d "\r")" = "1" ]; do sleep 2; done'
           adb shell input keyevent 82
+      - name: Print emulator diagnostics on failure
+        if: failure()
+        run: test ! -f "$RUNNER_TEMP/giver-emulator.log" || tail -100 "$RUNNER_TEMP/giver-emulator.log"
       - name: Native UI flows with synthetic transport only
         working-directory: android
         run: gradle --no-daemon connectedDebugAndroidTest
