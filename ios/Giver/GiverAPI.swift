@@ -75,6 +75,21 @@ struct Cabin: Decodable, Identifiable {
 struct CabinDirectoryResponse: Decodable { let cabins: [Cabin] }
 struct CabinFeedResponse: Decodable { let cabin: Cabin; let posts: [Post] }
 struct CabinMembershipResponse: Decodable { let cabin: Cabin }
+struct JukeboxTrack: Decodable, Identifiable {
+    let title, artist, link, provider, startsAt, endsAt: String
+    let post: Post
+    var id: String { post.id }
+    static func authorizedLink(_ link: String) -> URL? {
+        guard let parts = URLComponents(string:link), parts.scheme == "https",
+              parts.user == nil, parts.password == nil, parts.port == nil,
+              let host = parts.host?.lowercased(), let url = parts.url else { return nil }
+        let providers = ["www.youtube.com","open.spotify.com","soundcloud.com","music.apple.com"]
+        guard providers.contains(host) || host.range(of:"^[a-z0-9-]+\\.bandcamp\\.com$",options:.regularExpression) != nil else { return nil }
+        return url
+    }
+    var externalURL: URL? { Self.authorizedLink(link) }
+}
+struct JukeboxResponse: Decodable { let cabin: Cabin; let tracks: [JukeboxTrack]; let serverTime: String }
 enum MediaReviewState: Equatable {
     case ordinary, pending, rejected, unavailable
     init(_ status: String?) {
@@ -568,6 +583,23 @@ private final class NoRedirects: NSObject, URLSessionTaskDelegate, Sendable {
         if canadaOnly { query.append(URLQueryItem(name: "scope", value: "canada")) }
         let result: Feed = try await read("/api/feed", query: query)
         return result.posts
+    }
+    func jukebox() async throws -> JukeboxResponse {
+        let generation = sessionGeneration
+        let result: JukeboxResponse = try await read("/api/jukebox")
+        guard generation == sessionGeneration, !Task.isCancelled else { throw CancellationError() }
+        guard result.cabin.id == "music" else { throw URLError(.cannotDecodeContentData) }
+        return result
+    }
+    func queueSong(title:String,artist:String,link:String,comment:String) async throws {
+        // The server validates approved track paths, canonical identity and schedule.
+        // This endpoint has no fallback to normal posting or playback.
+        if csrf == nil { _ = try await viewer() }
+        let generation = sessionGeneration
+        struct Input: Encodable { let title,artist,link,comment: String }
+        let result: PostResponse = try await write("/api/jukebox",Input(title:title,artist:artist,link:link,comment:comment))
+        guard generation == sessionGeneration, !Task.isCancelled else { throw CancellationError() }
+        guard result.post.cabinId == "music" else { throw URLError(.cannotDecodeContentData) }
     }
     func cabins() async throws -> [Cabin] {
         let generation = sessionGeneration

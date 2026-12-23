@@ -1549,6 +1549,9 @@ struct CabinsScreen: View {
     var body: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 12) {
+                NavigationLink { AnyView(JukeboxScreen(model:model,member:member)) } label: {
+                    GiverPill(title:"🎵 The Jukebox",selected:false)
+                }.buttonStyle(.plain)
                 Text("Find your people. Join the Cabins that interest you and visit their dedicated feeds. Your memberships are private.")
                     .font(.footnote).foregroundStyle(GiverColors.muted)
                 if let error { Text(error).foregroundStyle(GiverColors.warning); Button("Retry") { Task { await load() } } }
@@ -1613,6 +1616,10 @@ struct CabinScreen: View {
                     VStack(alignment: .leading, spacing: 10) {
                         Text(cabin.icon + " " + cabin.name).font(.title2.bold())
                         Text(cabin.description)
+                        if cabin.id == "music" {
+                            NavigationLink { AnyView(JukeboxScreen(model:model,member:member)) } label: { GiverPill(title:"🎵 The Jukebox",selected:false) }
+                                .buttonStyle(.plain)
+                        }
                         Text("Posts follow your Giv’er privacy settings and may also appear elsewhere on Giv’er. Membership is private. The Charter applies here.").font(.caption).foregroundStyle(GiverColors.muted)
                         HStack {
                             Button { Task { await membership() } } label: { GiverPill(title: cabin.joined ? "Leave Cabin" : "Join Cabin", selected: !cabin.joined) }
@@ -1671,6 +1678,123 @@ struct CabinScreen: View {
             guard model.member?.id == member.id, !Task.isCancelled else { return }
             if (error as? APIError)?.status == 401 { model.present(error) }
             else { issue = error.localizedDescription }
+        }
+    }
+}
+struct JukeboxScreen: View {
+    @ObservedObject var model: AppModel
+    let member: Member
+    @Environment(\.scenePhase) private var phase
+    @State private var data: JukeboxResponse?
+    @State private var issue: String?
+    @State private var busy = false
+    @State private var requestID = UUID()
+    @State private var hiddenAuthors = Set<String>()
+    @State private var title = ""
+    @State private var artist = ""
+    @State private var link = ""
+    @State private var comment = ""
+    @State private var status: String?
+    private var tracks: [JukeboxTrack] {
+        (data?.tracks ?? []).filter { !model.deletedPostIDs.contains($0.post.id) && !hiddenAuthors.contains($0.post.author.id) }
+    }
+    private var serverTime: Date { parsePostDate(data?.serverTime) ?? Date() }
+    var body: some View {
+        ScrollView {
+            LazyVStack(alignment:.leading,spacing:12) {
+                Text("Share a song, discover an artist, take turns and talk music. Open a song on its own music service. Giv’er doesn't stream or store audio.").font(.footnote).foregroundStyle(GiverColors.muted)
+                Text("Five-minute feature slots · One turn per member · No repeats for three hours").font(.caption).foregroundStyle(GiverColors.muted)
+                if let issue { Text(issue).foregroundStyle(GiverColors.warning) }
+                if let status { Text(status).foregroundStyle(GiverColors.accent) }
+                if let data {
+                    let current = tracks.filter { (parsePostDate($0.startsAt) ?? .distantFuture) <= serverTime && (parsePostDate($0.endsAt) ?? .distantPast) > serverTime }
+                    let upcoming = tracks.filter { (parsePostDate($0.startsAt) ?? .distantPast) > serverTime }
+                    let past = tracks.filter { (parsePostDate($0.endsAt) ?? .distantFuture) <= serverTime }
+                    Text("Featured now").font(.headline)
+                    if current.isEmpty { Text("The Jukebox is quiet.").foregroundStyle(GiverColors.muted) }
+                    ForEach(current) { card($0) }
+                    Text("Up next").font(.headline)
+                    if upcoming.isEmpty { Text("No songs waiting.").foregroundStyle(GiverColors.muted) }
+                    ForEach(upcoming) { card($0) }
+                    if data.cabin.joined { composer }
+                    else {
+                        Button("Join Music Cabin to add a song") { Task { await join() } }.disabled(busy)
+                    }
+                    Text("Recently featured").font(.headline)
+                    ForEach(past) { card($0) }
+                } else if issue == nil { ProgressView("Loading the Jukebox…") }
+                Button("Refresh") { Task { await load() } }.disabled(busy)
+            }.padding(16)
+        }.background(GiverColors.bg).navigationTitle("🎵 The Jukebox").navigationBarTitleDisplayMode(.inline)
+            .toolbar(.visible,for:.navigationBar)
+            .task(id:phase) {
+                guard phase == .active else { return }
+                await load()
+                while !Task.isCancelled {
+                    do { try await Task.sleep(for:.seconds(30)) } catch { return }
+                    guard !Task.isCancelled else { return }
+                    await load()
+                }
+            }
+            .refreshable { await load() }
+            .onChange(of:model.muteRevision) { _,_ in data=nil; Task { await load() } }
+    }
+    private var composer: some View {
+        VStack(alignment:.leading,spacing:10) {
+            Text("Add a song").font(.headline)
+            TextField("Song title",text:$title).textFieldStyle(.roundedBorder)
+            TextField("Artist or band",text:$artist).textFieldStyle(.roundedBorder)
+            TextField("Official music link",text:$link).textFieldStyle(.roundedBorder)
+                .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
+            Text("Use an authorized YouTube, Spotify, SoundCloud, Bandcamp or Apple Music track link.").font(.caption).foregroundStyle(GiverColors.muted)
+            TextField("Why this song?",text:$comment,axis:.vertical).textFieldStyle(.roundedBorder).lineLimit(2...5)
+            Button("Add to queue") { Task { await submit() } }.buttonStyle(.borderedProminent)
+                .disabled(busy || title.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty || artist.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty || link.isEmpty || title.count>100 || artist.count>100 || link.count>500 || comment.count>500)
+        }.padding(12).background(GiverColors.panel,in:RoundedRectangle(cornerRadius:12))
+    }
+    private func card(_ track:JukeboxTrack) -> some View {
+        VStack(alignment:.leading,spacing:8) {
+            Text(track.title).font(.headline)
+            Text(track.artist + " · Added by @" + track.post.author.handle).font(.caption).foregroundStyle(GiverColors.muted)
+            if let start = parsePostDate(track.startsAt) { Text(start,style:.time).font(.caption).foregroundStyle(GiverColors.muted) }
+            if let url = track.externalURL {
+                Link("Listen on " + track.provider + " ↗",destination:url).font(.subheadline.bold())
+                    .accessibilityHint("Opens the music service")
+            }
+            PostTile(model:model,member:member,post:track.post,didBlock:{author in
+                hiddenAuthors.insert(author.id); Task { await load() }
+            })
+        }.padding(12).background(GiverColors.panel,in:RoundedRectangle(cornerRadius:12))
+    }
+    private func load() async {
+        let request=UUID();requestID=request
+        do {
+            let r=try await model.api.jukebox()
+            guard !Task.isCancelled,requestID==request,model.member?.id==member.id else{return}
+            data=r;issue=nil
+        } catch {
+            guard !Task.isCancelled,requestID==request,model.member?.id==member.id else{return}
+            data=nil
+            if (error as? APIError)?.status==401 { model.present(error) }
+            else { issue="The Jukebox is unavailable right now. Try Refresh." }
+        }
+    }
+    private func join() async {
+        guard !busy else{return};busy=true;issue=nil;defer{busy=false}
+        do {_ = try await model.api.setCabinMembership("music",joined:true);await load()}
+        catch { if !Task.isCancelled{issue=error.localizedDescription} }
+    }
+    private func submit() async {
+        guard !busy else{return};busy=true;issue=nil;status=nil;defer{busy=false}
+        do {
+            try await model.api.queueSong(title:title,artist:artist,link:link,comment:comment)
+            guard model.member?.id==member.id,!Task.isCancelled else{return}
+            title="";artist="";link="";comment="";status="Song queued!";await load()
+        } catch {
+            if !Task.isCancelled,model.member?.id==member.id {
+                if (error as? APIError)?.status==401 { model.present(error) }
+                else{issue=error.localizedDescription}
+            }
         }
     }
 }
