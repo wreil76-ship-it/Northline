@@ -1201,7 +1201,16 @@ struct ComposeScreen: View {
                 }.interactiveDismissDisabled(waiting)
             }
         }
-        .task { replyControl = model.member?.replyPolicy ?? "everyone" }
+        .task {
+            replyControl = model.member?.replyPolicy ?? "everyone"
+            #if DEBUG
+            if replyToId != nil, ProcessInfo.processInfo.arguments.contains("--giver-preview-inline-reply"),
+               ProcessInfo.processInfo.arguments.contains("--giver-preview-mentions"), bodyText.isEmpty {
+                bodyText = "Hello @may"
+                mentionSelection = NSRange(location: (bodyText as NSString).length, length: 0)
+            }
+            #endif
+        }
         .sheet(isPresented: $gifPicker) {
             NativeGIFPicker(api: model.api) { gif in
                 photoItem = nil; photo = nil; photoData = nil; videoData = nil; uploaded = nil; preparingMedia = false
@@ -1642,14 +1651,21 @@ struct AlertsScreen: View {
                                 }.buttonStyle(.plain)
                                     .accessibilityLabel("Open profile for @" + actor.handle)
                             } else { actorLabel(entry) }
-                            if let id = entry.conversationID {
+                            if let follower = entry.followerDestination {
+                                NavigationLink {
+                                    AlertActorProfileScreen(model: model, actor: follower)
+                                } label: {
+                                    activityLabel(entry, navigable: true)
+                                }.buttonStyle(.plain)
+                                    .accessibilityLabel("Open follower profile for @" + follower.handle)
+                            } else if let id = entry.conversationID {
                                 NavigationLink {
                                     ThreadScreen(model: model, member: member, id: id)
                                 } label: {
-                                    activityLabel(entry)
+                                    activityLabel(entry, navigable: true)
                                 }.buttonStyle(.plain)
                                     .accessibilityLabel("Open conversation: " + entry.action)
-                            } else { activityLabel(entry) }
+                            } else { activityLabel(entry, navigable: false) }
                         }.padding(16).frame(maxWidth: .infinity, alignment: .leading)
                         Divider()
                     }
@@ -1668,7 +1684,7 @@ struct AlertsScreen: View {
             }
         }.frame(minHeight: 44, alignment: .leading).contentShape(Rectangle())
     }
-    private func activityLabel(_ entry: AlertEntry) -> some View {
+    private func activityLabel(_ entry: AlertEntry, navigable: Bool) -> some View {
         HStack(spacing: 5) {
             VStack(alignment: .leading, spacing: 4) {
                 Text(entry.action).font(.subheadline)
@@ -1676,7 +1692,7 @@ struct AlertsScreen: View {
             }
             Spacer(minLength: 3)
             if entry.unread { Circle().fill(GiverColors.accent).frame(width: 8, height: 8).accessibilityLabel("New") }
-            Image(systemName: "chevron.right").font(.caption).foregroundStyle(GiverColors.muted)
+            if navigable { Image(systemName: "chevron.right").font(.caption).foregroundStyle(GiverColors.muted) }
         }.frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(Rectangle())
     }
     private func load() async {
@@ -2793,10 +2809,12 @@ final class GiverPreviewProtocol: URLProtocol, @unchecked Sendable {
             data = url.query?.hasPrefix("topic=") == true
                 ? ["posts":[first]]
                 : ["tags":[["tag":"Canada"],["tag":"Hockey"]], "people":[maya]]
+        case "/api/mentions":
+            data = ["people": [["handle":"mayar","displayName":"Maya R."]]]
         case "/api/dm-unread": data = ["unreadConversations":2]
         case "/api/notifications":
             if request.httpMethod == "POST" { data = ["ok":true] }
-            else if url.query == "unread=1" { data = ["unread":3] }
+            else if URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.contains(URLQueryItem(name: "unread",value: "1")) == true { data = ["unread":3] }
             else { data = ["items":[alert], "through":"2026-12-22T07:00:00.000000Z"] }
         case "/api/messages": data = ["conversations":[
             ["handle":"mayar","displayName":"Maya R.","avatarColor":"#417d68","updatedAt":now,"unread":true],

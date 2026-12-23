@@ -89,6 +89,10 @@ jobs:
           sleep 5
           xcrun simctl io "$device" screenshot "$RUNNER_TEMP/GiverPreview/InlineReply.png"
           xcrun simctl terminate "$device" ca.joingiver.app
+          xcrun simctl launch "$device" ca.joingiver.app --giver-preview --giver-preview-inline-reply --giver-preview-mentions
+          sleep 5
+          xcrun simctl io "$device" screenshot "$RUNNER_TEMP/GiverPreview/MentionSuggestions.png"
+          xcrun simctl terminate "$device" ca.joingiver.app
           xcrun simctl launch "$device" ca.joingiver.app --giver-preview --giver-preview-search
           sleep 5
           xcrun simctl io "$device" screenshot "$RUNNER_TEMP/GiverPreview/CanadaDiscovery.png"
