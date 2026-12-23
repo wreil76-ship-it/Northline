@@ -164,10 +164,11 @@ struct SignInScreen: View {
                     Text("Sign in or join the Giv’er community.").foregroundStyle(.secondary)
                 }
                 Section("Sign in") {
-                    TextField("Handle or email", text: $login)
+                    TextField("Email or @username", text: $login)
                         .textContentType(.username)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
+                    Text("Your username works with or without @.").font(.caption).foregroundStyle(.secondary)
                     SecureField("Password", text: $password).textContentType(.password)
                     Button(waiting ? "Signing in…" : "Sign in") {
                         waiting = true
@@ -284,8 +285,8 @@ struct ResetPasswordScreen: View {
                 }
             } else {
                 Section("Recover your account") {
-                    Text("Enter your handle or email and one unused recovery code.")
-                    TextField("Handle or email", text: $login)
+                    Text("Enter your email or username (with or without @) and one unused recovery code.")
+                    TextField("Email or @username", text: $login)
                         .textContentType(.username).textInputAutocapitalization(.never).autocorrectionDisabled()
                     SecureField("Recovery code", text: $recoveryCode).textContentType(.oneTimeCode)
                     SecureField("New password", text: $password).textContentType(.newPassword)
