@@ -30,6 +30,7 @@ export type FeedPost = {
     id: string;
     handle: string;
     displayName: string;
+    founderBadge: boolean;
     avatarColor: string;
     avatarId: string | null;
     avatarUrl: string | null;
@@ -52,6 +53,7 @@ export type FeedPost = {
     body: string;
     authorHandle: string;
     authorName: string;
+    authorFounderBadge: boolean;
     authorAvatarColor: string;
     authorAvatarUrl: string | null;
     hidden: boolean;
@@ -85,6 +87,7 @@ type PostRow = {
   author_id: string;
   handle: string;
   display_name: string;
+  founder_badge: boolean;
   avatar_color: string;
   avatar_id: string | null;
   author_province: string | null;
@@ -100,6 +103,7 @@ type PostRow = {
   quote_body: string | null;
   quote_handle: string | null;
   quote_name: string | null;
+  quote_founder_badge: boolean | null;
   quote_avatar_color: string | null;
   quote_avatar_id: string | null;
   quote_hidden: boolean | null;
@@ -119,7 +123,7 @@ const POST_SELECT = `
   context_note.id as context_note_id, context_note.body as context_note_body, context_note.source_url as context_note_source,
   (p.author_id <> $1 and ${NOTE_ELIGIBLE}) as can_suggest_note,
   p.reply_to_id, p.quote_of_id, p.media_id, m.mime as media_mime, p.giphy_id, m.metadata_stripped,
-  u.id as author_id, u.handle, u.display_name, u.avatar_color, u.avatar_id, u.province as author_province, u.role,
+  u.id as author_id, u.handle, u.display_name, u.founder_badge, u.avatar_color, u.avatar_id, u.province as author_province, u.role,
   (select f.status from follows f where f.follower_id = $1 and f.followee_id = p.author_id) as author_follow_status,
   reaction_summary.total::text as like_count,
   reaction_summary.counts as reaction_counts,
@@ -129,7 +133,7 @@ const POST_SELECT = `
   (select count(*) from post_views v where v.post_id = p.id)::text as view_count,
   exists(select 1 from boosts b where b.post_id = p.id and b.user_id = $1) as boosted,
   exists(select 1 from bookmarks bm where bm.post_id = p.id and bm.user_id = $1) as bookmarked,
-  qp.body as quote_body, qu.handle as quote_handle, qu.display_name as quote_name,
+  qp.body as quote_body, qu.handle as quote_handle, qu.display_name as quote_name, qu.founder_badge as quote_founder_badge,
   qu.avatar_color as quote_avatar_color, qu.avatar_id as quote_avatar_id,
   qp.hidden as quote_hidden, qp.removed as quote_removed, qp.media_id as quote_media_id, qm.mime as quote_media_mime, qp.giphy_id as quote_giphy_id,
   qp.author_id as quote_author_id, qu.visibility as quote_visibility, qu.suspended as quote_suspended
@@ -184,6 +188,7 @@ export function mapPost(row: PostRow, boostedBy: string | null = null): FeedPost
       id: row.author_id,
       handle: row.handle,
       displayName: row.display_name,
+      founderBadge: Boolean(row.founder_badge),
       avatarColor: row.avatar_color,
       avatarId: row.avatar_id,
       avatarUrl: avatarUrl(row.handle, row.avatar_id),
@@ -207,6 +212,7 @@ export function mapPost(row: PostRow, boostedBy: string | null = null): FeedPost
           body: row.quote_removed ? "" : (row.quote_body ?? ""),
           authorHandle: row.quote_handle ?? "",
           authorName: row.quote_name ?? "",
+          authorFounderBadge: Boolean(row.quote_founder_badge),
           authorAvatarColor: row.quote_avatar_color ?? "#3d4a5c",
           authorAvatarUrl: avatarUrl(row.quote_handle ?? "", row.quote_avatar_id),
           hidden: Boolean(row.quote_hidden),
@@ -224,6 +230,7 @@ const UNAVAILABLE_QUOTE = {
   body: "Quoted post unavailable.",
   authorHandle: "",
   authorName: "",
+  authorFounderBadge: false,
   authorAvatarColor: "#3d4a5c",
   authorAvatarUrl: null,
   hidden: true,
@@ -525,7 +532,10 @@ export async function createPost(opts: {
 
   if (opts.quoteOfId) {
     const quoted = await getPost(opts.author, opts.quoteOfId);
-    if (!quoted) return { error: "That post cannot be quoted.", status: 404 };
+    if (!quoted || quoted.hidden || quoted.removed ||
+        !(await sqlOne("select 1 from users where id = $1 and not suspended", [quoted.author.id]))) {
+      return { error: "That post cannot be quoted.", status: 404 };
+    }
   }
 
   const mentionHandles = extractMentions(body);
@@ -633,12 +643,13 @@ export async function searchAll(viewer: SessionUser, query: string) {
     id: string;
     handle: string;
     display_name: string;
+    founder_badge: boolean;
     bio: string;
     province: string | null;
     avatar_color: string;
     avatar_id: string | null;
   }>(
-    `select u.id, u.handle, u.display_name, u.bio, u.province, u.avatar_color, u.avatar_id
+    `select u.id, u.handle, u.display_name, u.founder_badge, u.bio, u.province, u.avatar_color, u.avatar_id
      from users u
      where u.suspended = false
        and u.search_indexable = true
@@ -669,6 +680,7 @@ export async function searchAll(viewer: SessionUser, query: string) {
       id: p.id,
       handle: p.handle,
       displayName: p.display_name,
+      founderBadge: Boolean(p.founder_badge),
       bio: p.bio,
       province: p.province,
       avatarColor: p.avatar_color,
@@ -717,8 +729,8 @@ export async function trending(viewer: SessionUser) {
 
 export async function canadianDiscovery(viewer: SessionUser) {
   const tags = await trending(viewer);
-  const people = await sql<{ id: string; handle: string; display_name: string; avatar_color: string; avatar_id: string | null }>(
-    `select u.id, u.handle, u.display_name, u.avatar_color, u.avatar_id
+  const people = await sql<{ id: string; handle: string; display_name: string; founder_badge: boolean; avatar_color: string; avatar_id: string | null }>(
+    `select u.id, u.handle, u.display_name, u.founder_badge, u.avatar_color, u.avatar_id
      from users u
      where u.id <> $1
        and not exists (select 1 from follows f where f.follower_id = $1 and f.followee_id = u.id)
@@ -733,6 +745,7 @@ export async function canadianDiscovery(viewer: SessionUser) {
       id: p.id,
       handle: p.handle,
       displayName: p.display_name,
+      founderBadge: Boolean(p.founder_badge),
       avatarColor: p.avatar_color,
       avatarUrl: avatarUrl(p.handle, p.avatar_id),
     })),

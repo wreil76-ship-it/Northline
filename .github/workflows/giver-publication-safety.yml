@@ -3,6 +3,8 @@ on:
   pull_request:
     paths:
       - 'src/lib/publication-safety.ts'
+      - 'src/lib/auth.ts'
+      - 'migrations/**'
       - 'src/app/api/posts/**'
       - 'scripts/verify-publication-safety.mjs'
       - '.github/workflows/giver-publication-safety.yml'

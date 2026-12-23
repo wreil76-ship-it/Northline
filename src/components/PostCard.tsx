@@ -1,7 +1,8 @@
 "use client";
 
 import Link from "next/link";
-import { useRef, useState, type ReactNode } from "react";
+import { FounderBadge } from "@/components/FounderBadge";
+import { useId, useRef, useState, type ReactNode } from "react";
 import { api } from "@/lib/client";
 import { REPORT_CATEGORIES } from "@/lib/report-categories";
 import { GiphyMedia } from "./GiphyMedia";
@@ -13,6 +14,7 @@ import { ReactionButton } from "./ReactionButton";
 import { PostPhoto } from "./PostPhoto";
 import { RichText, timeAgo } from "./RichText";
 import { ContextNoteCard, SuggestContextNote } from "./ContextNote";
+import { Composer } from "./Composer";
 import type { PublicContextNote } from "@/lib/context-note-policy";
 
 export type Post = {
@@ -35,6 +37,7 @@ export type Post = {
     id: string;
     handle: string;
     displayName: string;
+    founderBadge?: boolean;
     followStatus?: "accepted" | "pending" | null;
     avatarColor: string;
     avatarUrl?: string | null;
@@ -55,6 +58,7 @@ export type Post = {
     body: string;
     authorHandle: string;
     authorName: string;
+    authorFounderBadge?: boolean;
     authorAvatarColor?: string;
     authorAvatarUrl?: string | null;
     removed: boolean;
@@ -69,7 +73,7 @@ export type Post = {
 export function applyPostUpdate(post: Post, next: Post): Post {
   if (post.id === next.id) return { ...next, boostedBy: post.boostedBy };
   if (next.removed && post.quote?.id === next.id) {
-    return { ...post, quote: { ...post.quote, body: "", removed: true, unavailable: true,
+    return { ...post, quote: { ...post.quote, body: "", removed: true, unavailable: true, authorFounderBadge: false,
       mediaId: null, mediaKind: null, giphyId: null } };
   }
   return post;
@@ -79,23 +83,41 @@ export function updatePostList(posts: Post[], next: Post): Post[] {
   return posts.map((post) => applyPostUpdate(post, next)).filter((post) => !post.removed);
 }
 
+export function addReplyCount(post: Post, parentId: string): Post {
+  return post.id === parentId && !post.removed ? { ...post, replyCount: post.replyCount + 1 } : post;
+}
+
 export function PostCard({
   post,
   onChange,
-  onQuote,
+  onQuotePosted,
   authorAction,
   trackCampfire,
+  onReplyPosted,
+  replyInitiallyOpen = false,
 }: {
   post: Post;
   onChange?: (post: Post) => void;
-  onQuote?: (post: Post) => void;
+  onQuotePosted?: (quote: Post) => void;
   authorAction?: ReactNode;
   trackCampfire?: boolean;
+  onReplyPosted?: (reply: Post) => void;
+  replyInitiallyOpen?: boolean;
 }) {
   const { me } = useMe();
   const { header, count } = usePostView(post.id, post.viewCount ?? 0, me?.id ?? null,
     Boolean(me && me.handle !== post.author.handle && !post.hidden && !post.removed));
   const [reporting, setReporting] = useState(false);
+  const [composeMode, setComposeMode] = useState<"reply" | "quote" | null>(replyInitiallyOpen ? "reply" : null);
+  const [focusComposer, setFocusComposer] = useState(false);
+  const [composeStatus, setComposeStatus] = useState("");
+  const [quoteLink, setQuoteLink] = useState<string | null>(null);
+  const draft = useRef({ dirty: false, busy: false });
+  const [composerBusy, setComposerBusy] = useState(false);
+  const replyButton = useRef<HTMLButtonElement>(null);
+  const quoteButton = useRef<HTMLButtonElement>(null);
+  const composeSection = useRef<HTMLElement>(null);
+  const composeId = useId();
   const [category, setCategory] = useState("doxxing");
   const [details, setDetails] = useState("");
   const [message, setMessage] = useState("");
@@ -104,8 +126,52 @@ export function PostCard({
   const deleteLock = useRef(false);
   const canDelete = me?.id === post.author.id && !post.removed;
 
+  const canComposeInline = Boolean(me && !post.hidden && !post.removed && !deleting);
+
+  function rememberDraft(state: { dirty: boolean; busy: boolean }) {
+    draft.current = state;
+    setComposerBusy(state.busy);
+  }
+
+  function startCompose(mode: "reply" | "quote") {
+    if (!canComposeInline || draft.current.busy) return;
+    if (composeMode === mode) {
+      composeSection.current?.querySelector("textarea")?.focus({ preventScroll: true });
+      return;
+    }
+    if (composeMode && draft.current.dirty &&
+        !window.confirm("Discard this draft before switching?")) return;
+    rememberDraft({ dirty: false, busy: false });
+    setComposeStatus("");
+    setQuoteLink(null);
+    setFocusComposer(true);
+    setComposeMode(mode);
+  }
+
+  function closeComposer() {
+    const button = composeMode === "quote" ? quoteButton : replyButton;
+    rememberDraft({ dirty: false, busy: false });
+    setComposeMode(null);
+    setFocusComposer(false);
+    window.requestAnimationFrame(() => button.current?.focus({ preventScroll: true }));
+  }
+
+  function posted(result: Post) {
+    if (composeMode === "quote") {
+      onQuotePosted?.(result);
+      closeComposer();
+      setQuoteLink(result.id);
+      setComposeStatus("Quote posted.");
+    } else if (result.replyToId === post.id) {
+      onReplyPosted?.(result);
+      if (!onReplyPosted) onChange?.(addReplyCount(post, post.id));
+      closeComposer();
+      setComposeStatus("Reply posted.");
+    }
+  }
+
   async function deletePost() {
-    if (!canDelete || deleteLock.current || !window.confirm("Delete this post? It will no longer be visible to other members.")) return;
+    if (!canDelete || draft.current.busy || deleteLock.current || !window.confirm("Delete this post? It will no longer be visible to other members.")) return;
     deleteLock.current = true;
     setDeleting(true);
     setDeleteError("");
@@ -154,7 +220,7 @@ export function PostCard({
           <div data-campfire-post={trackCampfire ? post.id : undefined}>
             <div className="post-author-line">
               <Link href={`/u/${post.author.handle}`}>
-                <h2>{post.author.displayName}</h2>
+                <h2>{post.author.displayName} <FounderBadge earned={post.author.founderBadge} /></h2>
               </Link>
               {authorAction}
             </div>
@@ -192,7 +258,7 @@ export function PostCard({
                   size={28}
                 />
                 <div className="small muted">
-                  {post.quote.authorName} @{post.quote.authorHandle}
+                  {post.quote.authorName} <FounderBadge earned={post.quote.authorFounderBadge} /> @{post.quote.authorHandle}
                 </div>
               </Link>
               <div className="quote-body">{post.quote.removed ? "Quoted post removed" : <RichText text={post.quote.body} />}</div>
@@ -218,15 +284,19 @@ export function PostCard({
           <button className={post.boosted ? "on" : ""} onClick={() => react("boost")}>
             Boost {post.boostCount}
           </button>
-          <Link href={`/p/${post.id}`}>
-            <button>Reply {post.replyCount}</button>
-          </Link>
-          <button onClick={() => onQuote?.(post)}>Quote</button>
+          {canComposeInline ? <>
+            <button type="button" ref={replyButton} aria-expanded={composeMode === "reply"} disabled={composerBusy}
+              aria-controls={composeMode === "reply" ? composeId : undefined} onClick={() => startCompose("reply")}>
+              Reply {post.replyCount}
+            </button>
+            <button type="button" ref={quoteButton} aria-expanded={composeMode === "quote"} disabled={composerBusy}
+              aria-controls={composeMode === "quote" ? composeId : undefined} onClick={() => startCompose("quote")}>Quote</button>
+          </> : null}
           <button className={post.bookmarked ? "on" : ""} onClick={() => react("bookmark")}>
             Bookmark
           </button>
           <button onClick={() => setReporting((v) => !v)}>Report</button>
-          {canDelete ? <button type="button" className="post-delete" disabled={deleting}
+          {canDelete ? <button type="button" className="post-delete" disabled={deleting || composerBusy}
             onClick={() => void deletePost()}>{deleting ? "Deleting…" : "Delete post"}</button> : null}
           {!post.removed && !post.hidden ? <span className="small muted post-view-count" title="One view per signed-in account, excluding the author">
             {count.toLocaleString()} {count === 1 ? "view" : "views"}
@@ -250,7 +320,23 @@ export function PostCard({
         ) : null}
         {deleteError ? <p className="small error" role="alert">{deleteError}</p> : null}
         {message ? <p className="small ok">{message}</p> : null}
+        {composeStatus ? <p className="small ok" role="status">{composeStatus}{quoteLink ? <> <Link href={`/p/${quoteLink}`}>Open your quote</Link></> : null}</p> : null}
       </div>
+      {composeMode && canComposeInline && me ? (
+        <section id={composeId} ref={composeSection} className="inline-reply"
+          aria-label={`${composeMode === "reply" ? "Reply to" : "Quote"} @${post.author.handle}`}>
+          {composeMode === "reply" ? <>
+            <p className="small inline-reply-to">Replying to <b>@{post.author.handle}</b></p>
+            {post.replyControl !== "everyone" ? <p className="small muted inline-reply-hint">The author limits who can reply.</p> : null}
+          </> : null}
+          <Composer key={`${me.id}:${post.id}:${composeMode}`}
+            replyToId={composeMode === "reply" ? post.id : undefined}
+            quote={composeMode === "quote" ? post : undefined}
+            defaultReplyControl={me.replyPolicy}
+            focusOnMount={focusComposer} onDraftStateChange={rememberDraft}
+            onCancel={closeComposer} onPosted={posted} />
+        </section>
+      ) : null}
     </article>
   );
 }

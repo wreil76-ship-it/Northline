@@ -2,8 +2,7 @@
 
 import { useParams } from "next/navigation";
 import { useEffect, useState } from "react";
-import { Composer } from "@/components/Composer";
-import { PostCard, applyPostUpdate, updatePostList, type Post } from "@/components/PostCard";
+import { PostCard, addReplyCount, applyPostUpdate, updatePostList, type Post } from "@/components/PostCard";
 import { useMe } from "@/components/AppFrame";
 import { api } from "@/lib/client";
 
@@ -11,10 +10,10 @@ export default function ThreadPage() {
   const { me } = useMe();
   const id = useParams<{ id: string }>()?.id;
   if (!me || !id) return null;
-  return <ThreadContent key={me.id + ":" + id} id={id} replyPolicy={me.replyPolicy} />;
+  return <ThreadContent key={me.id + ":" + id} id={id} />;
 }
 
-function ThreadContent({ id, replyPolicy }: { id: string; replyPolicy: string }) {
+function ThreadContent({ id }: { id: string }) {
   const [post, setPost] = useState<Post | null>(null);
   const [parent, setParent] = useState<Post | null>(null);
   const [replies, setReplies] = useState<Post[]>([]);
@@ -49,6 +48,20 @@ function ThreadContent({ id, replyPolicy }: { id: string; replyPolicy: string })
     setReplies((current) => updatePostList(current, next));
   }
 
+  function onReplyPosted(reply: Post) {
+    const parentId = reply.replyToId;
+    if (!parentId) return;
+    setPost((current) => current ? addReplyCount(current, parentId) : current);
+    setParent((current) => current ? addReplyCount(current, parentId) : current);
+    setReplies((current) => {
+      // A nested reply belongs to the clicked reply's own thread. Never place
+      // it among the original post's direct replies.
+      const updated = current.map((item) => addReplyCount(item, parentId));
+      if (parentId !== id || updated.some((item) => item.id === reply.id)) return updated;
+      return [...updated, reply];
+    });
+  }
+
   return (
     <>
       <div className="topbar"><h1>Thread</h1></div>
@@ -57,7 +70,7 @@ function ThreadContent({ id, replyPolicy }: { id: string; replyPolicy: string })
         parent ? (
           <section aria-label="Original post">
             <div className="panel small muted">Original post</div>
-            <PostCard post={parent} onChange={onChange} />
+            <PostCard post={parent} onChange={onChange} onReplyPosted={onReplyPosted} />
             <div className="panel small muted">Reply</div>
           </section>
         ) : <div className="panel small muted">Original post unavailable</div>
@@ -66,16 +79,8 @@ function ThreadContent({ id, replyPolicy }: { id: string; replyPolicy: string })
         <PostCard
           post={post}
           onChange={onChange}
-        />
-      ) : null}
-      {post && !post.removed ? (
-        <Composer
-          replyToId={post.id}
-          defaultReplyControl={replyPolicy}
-          onPosted={(reply) => {
-            setReplies((current) => [...current, reply]);
-            setPost((current) => (current ? { ...current, replyCount: current.replyCount + 1 } : current));
-          }}
+          onReplyPosted={onReplyPosted}
+          replyInitiallyOpen
         />
       ) : null}
       {replies.map((reply) => (
@@ -83,6 +88,7 @@ function ThreadContent({ id, replyPolicy }: { id: string; replyPolicy: string })
           key={reply.id}
           post={reply}
           onChange={onChange}
+          onReplyPosted={onReplyPosted}
         />
       ))}
     </>

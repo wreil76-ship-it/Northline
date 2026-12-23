@@ -107,7 +107,7 @@ try {
   assert.match(d.cache,/private, no-store/);
   assert.deepEqual(d.data.tags,[{tag:"maple"}]);
   assert.deepEqual(d.data.people.map(p=>p.handle).sort(),["alpha","bravo"]);
-  for (const p of d.data.people) assert.deepEqual(Object.keys(p).sort(),["id","handle","displayName","avatarColor","avatarUrl"].sort());
+  for (const p of d.data.people) assert.deepEqual(Object.keys(p).sort(),["id","handle","displayName","founderBadge","avatarColor","avatarUrl"].sort());
   assert.deepEqual((await call("/api/trending")).data.tags,[{tag:"maple",uses:3}]);
   const topic=await call("/api/discovery?topic=maple");
   assert.equal(topic.status,200);

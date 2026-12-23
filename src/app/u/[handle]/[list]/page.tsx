@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { FounderBadge } from "@/components/FounderBadge";
 import { notFound, unauthorized } from "next/navigation";
 import { Avatar } from "@/components/Avatar";
 import { getSessionFromCookies } from "@/lib/auth";
@@ -29,7 +30,7 @@ export default async function FollowListPage({ params, searchParams }: {
         <div className="profile-topbar">
           <Link href={root} className="ghost profile-back" aria-label="Back to profile">←</Link>
           <div>
-            <h1>{result.owner.display_name}</h1>
+            <h1>{result.owner.display_name} <FounderBadge earned={result.owner.founder_badge} /></h1>
             <div className="small muted">@{result.owner.handle}</div>
           </div>
         </div>
@@ -49,7 +50,7 @@ export default async function FollowListPage({ params, searchParams }: {
             <li key={member.handle}>
               <Link href={`/u/${encodeURIComponent(member.handle)}`} className="follow-list-person">
                 <Avatar name={member.display_name} color={member.avatar_color} src={avatarUrl(member.handle, member.avatar_id)} />
-                <span><strong>{member.display_name}</strong><span className="small muted">@{member.handle}</span></span>
+                <span><strong>{member.display_name}</strong> <FounderBadge earned={member.founder_badge} /><span className="small muted">@{member.handle}</span></span>
               </Link>
             </li>
           ))}

@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { FounderBadge } from "@/components/FounderBadge";
 import { canReviewContext, mobileModeratorLink } from "@/lib/staff-navigation";
 import { usePathname, useRouter } from "next/navigation";
 import { createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
@@ -17,6 +18,7 @@ export type Me = {
   id: string;
   handle: string;
   displayName: string;
+  founderBadge?: boolean;
   email: string;
   bio: string;
   province: string | null;
@@ -268,7 +270,7 @@ export function AppFrame({ children }: { children: React.ReactNode }) {
             <Link href={`/u/${me.handle}`} className="mechip">
               <Avatar name={me.displayName} color={me.avatarColor} src={me.avatarUrl} />
               <div>
-                <b>{me.displayName}</b>
+                <b>{me.displayName}</b> <FounderBadge earned={me.founderBadge} />
                 <small>@{me.handle}</small>
               </div>
             </Link>

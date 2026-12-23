@@ -46,7 +46,7 @@ const CANDIDATES = `
   ),
   visible as (
     select e.kind, e.actor_id, e.post_id, e.created_at, e.reaction,
-           a.handle, a.display_name, a.avatar_color, a.avatar_id
+           a.handle, a.display_name, a.founder_badge, a.avatar_color, a.avatar_id
     from events e join users a on a.id = e.actor_id
       join posts p on p.id = e.post_id join users u on u.id = p.author_id
     where e.actor_id <> $1 and not a.suspended and ${notBlockedOrMuted("a.id")}
@@ -70,6 +70,7 @@ type Row = {
   reaction: Notification["reaction"];
   handle: string;
   display_name: string;
+  founder_badge: boolean;
   avatar_color: string;
   avatar_id: string | null;
   created_at: string;
@@ -93,6 +94,7 @@ export async function notificationInbox(userId: string): Promise<NotificationInb
       reaction: row.reaction,
       handle: row.handle,
       displayName: row.display_name,
+      founderBadge: Boolean(row.founder_badge),
       avatarColor: row.avatar_color,
       avatarUrl: avatarUrl(row.handle, row.avatar_id),
       createdAt: new Date(row.created_at).toISOString(),

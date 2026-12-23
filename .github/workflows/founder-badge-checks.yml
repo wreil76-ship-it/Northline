@@ -1,0 +1,48 @@
+name: Giv’er First 100 founder checks
+on:
+  pull_request:
+    paths:
+      - 'migrations/017_founder_badges.sql'
+      - 'src/lib/founder-badges.ts'
+      - 'src/app/api/admin/founder-badges/**'
+      - 'src/components/FounderBadge.tsx'
+      - 'src/components/FounderCohortAdmin.tsx'
+      - 'scripts/verify-founder-badges.mjs'
+      - '.github/workflows/founder-badge-checks.yml'
+permissions:
+  contents: read
+jobs:
+  founder:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Install and compile
+        run: |
+          npm ci
+          npm run typecheck
+          npm run build
+      - name: Verify legacy cohort ordering and simultaneous future claims
+        shell: bash
+        run: |
+          export ADMIN_HANDLES=founderowner
+          unset DATABASE_URL
+          for scenario in full partial; do
+            export PORT=$([ "$scenario" = full ] && echo 3121 || echo 3122)
+            export BASE_URL="http://127.0.0.1:$PORT"
+            export DATA_DIR="$(mktemp -d)"
+            node scripts/verify-founder-badges.mjs prepare "$scenario"
+            node node_modules/next/dist/bin/next start --port "$PORT" --hostname 127.0.0.1 > /tmp/giver-founder-server.log 2>&1 &
+            server=$!
+            trap 'status=$?; if [ "$status" -ne 0 ]; then tail -n 60 /tmp/giver-founder-server.log; fi; kill "$server" 2>/dev/null || true; rm -rf "$DATA_DIR"; exit "$status"' EXIT
+            for attempt in $(seq 1 60); do
+              if curl --connect-timeout 2 --max-time 5 --fail --silent "$BASE_URL/api/health" > /dev/null; then break; fi
+              sleep 1
+            done
+            curl --connect-timeout 2 --max-time 5 --fail --silent "$BASE_URL/api/health" > /dev/null
+            node scripts/verify-founder-badges.mjs "$scenario"
+            kill "$server" 2>/dev/null || true
+            wait "$server" 2>/dev/null || true
+            rm -rf "$DATA_DIR"
+            trap - EXIT
+          done
