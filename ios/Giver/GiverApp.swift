@@ -757,6 +757,17 @@ struct PhotoAttachment: View {
         }
     }
 }
+struct PhotoGallery: View {
+    let api: GiverAPI
+    let ids: [String]
+    var body: some View {
+        LazyVGrid(columns: [GridItem(.flexible(), spacing: 4), GridItem(.flexible(), spacing: 4)], spacing: 4) {
+            ForEach(Array(ids.prefix(4)), id: \.self) { id in
+                PhotoAttachment(api: api, id: id).frame(maxWidth: .infinity, maxHeight: 180)
+            }
+        }
+    }
+}
 struct VideoAttachment: View {
     let api: GiverAPI
     let id: String
@@ -1013,7 +1024,10 @@ struct PostTile: View {
                     if !(post.piiFlags ?? []).isEmpty { Text("Personal-info safeguard flagged this post").font(.caption).foregroundStyle(GiverColors.warning) }
                     if post.hidden != true {
                         MediaReviewNotice(state: post.mediaReviewState, privatePreview: post.mediaReviewState.isHeld && post.permittedMediaID(viewerID: member.id) != nil)
-                        if let id = post.permittedMediaID(viewerID: member.id) {
+                        if let ids = post.photoIds, !ids.isEmpty {
+                            if ids.count == 1 { PhotoAttachment(api: model.api, id: ids[0]) }
+                            else { PhotoGallery(api: model.api, ids: ids) }
+                        } else if let id = post.permittedMediaID(viewerID: member.id) {
                             if post.mediaKind == "video" { VideoAttachment(api: model.api, id: id) }
                             else { PhotoAttachment(api: model.api, id: id) }
                         }
@@ -1038,7 +1052,10 @@ struct PostTile: View {
                                     if post.hidden != true, quoted.originalNavigationID != nil {
                                         let previewID = quoted.permittedPrivatePreviewID(viewerHandle: member.handle)
                                         MediaReviewNotice(state: quoted.mediaReviewState, privatePreview: previewID != nil)
-                                        if let id = previewID {
+                                        if let ids = quoted.photoIds, !ids.isEmpty {
+                                            if ids.count == 1 { PhotoAttachment(api: model.api, id: ids[0]) }
+                                            else { PhotoGallery(api: model.api, ids: ids) }
+                                        } else if let id = previewID {
                                             if quoted.mediaKind == "video" { VideoAttachment(api: model.api, id: id) }
                                             else { PhotoAttachment(api: model.api, id: id) }
                                         }
@@ -1216,9 +1233,11 @@ struct ComposeScreen: View {
     private var mentionQuery: String { mentionKey == dismissedMention ? "" : (mentionDraft?.query ?? "") }
     @State private var waiting = false
     @State private var errorText: String?
-    @State private var photoItem: PhotosPickerItem?
-    @State private var photo: UIImage?
-    @State private var photoData: Data?
+    @State private var photoItems: [PhotosPickerItem] = []
+    @State private var videoItem: PhotosPickerItem?
+    @State private var photos: [UIImage] = []
+    @State private var photoData: [Data] = []
+    @State private var uploadedPhotos: [String] = []
     @State private var videoData: Data?
     @State private var preparingMedia = false
     @State private var selectedGIF: GiphyItem?
@@ -1250,11 +1269,12 @@ struct ComposeScreen: View {
         }
         .sheet(isPresented: $gifPicker) {
             NativeGIFPicker(api: model.api) { gif in
-                photoItem = nil; photo = nil; photoData = nil; videoData = nil; uploaded = nil; preparingMedia = false
+                photoItems = []; videoItem = nil; photos = []; photoData = []; uploadedPhotos = []; videoData = nil; uploaded = nil; preparingMedia = false
                 selectedGIF = gif
             }
         }
-        .task(id: photoItem) { await prepareAttachment() }
+        .task(id: photoItems) { await preparePhotos() }
+        .task(id: videoItem) { await prepareVideo() }
         .task(id: mentionQuery) {
             let query = mentionQuery
             mentionPeople = []; mentionResultQuery = ""
@@ -1320,8 +1340,18 @@ struct ComposeScreen: View {
                         .accessibilityLabel("Add emoji")
                         .disabled(waiting)
                     }
-                    if let photo {
-                        Image(uiImage: photo).resizable().scaledToFit().frame(maxHeight: 220)
+                    if !photos.isEmpty {
+                        LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())]) {
+                            ForEach(photos.indices, id: \.self) { index in
+                                VStack {
+                                    Image(uiImage: photos[index]).resizable().scaledToFill().frame(height: 120).clipped()
+                                    Button("Remove photo \(index+1)") {
+                                        if photoItems.indices.contains(index) { photoItems.remove(at:index) }
+                                    }.font(.caption)
+                                }.clipShape(RoundedRectangle(cornerRadius: 8))
+                            }
+                        }
+                        Text("\(photos.count)/4 photos").font(.caption).foregroundStyle(GiverColors.muted)
                     }
                     if let videoData { Label("Video selected (\(videoData.count / 1024 / 1024) MB)", systemImage: "video") }
                     if let selectedGIF {
@@ -1329,15 +1359,18 @@ struct ComposeScreen: View {
                         NativeGiphyAttribution(gif: selectedGIF)
                         NativeGiphyCredit()
                     }
-                    if photoData != nil || videoData != nil || selectedGIF != nil {
+                    if !photoData.isEmpty || videoData != nil || selectedGIF != nil {
                         Button("Remove attachment") {
-                            photoItem = nil; photo = nil; photoData = nil; videoData = nil; uploaded = nil; preparingMedia = false; selectedGIF = nil
+                            photoItems = []; videoItem = nil; photos = []; photoData = []; uploadedPhotos = []; videoData = nil; uploaded = nil; preparingMedia = false; selectedGIF = nil
                         }
                     }
-                    PhotosPicker(selection: $photoItem, matching: .any(of: [.images, .videos])) { Label("Add a photo or video", systemImage: "photo.on.rectangle") }
-                    Button { gifPicker = true } label: { Label("Add GIF", systemImage: "photo.stack") }.disabled(preparingMedia)
+                    PhotosPicker(selection: $photoItems, maxSelectionCount: 4, selectionBehavior: .ordered, matching: .images) { Label("Add up to four photos", systemImage: "photo.on.rectangle") }
+                        .disabled(preparingMedia || videoItem != nil || selectedGIF != nil)
+                    PhotosPicker(selection: $videoItem, matching: .videos) { Label("Add video", systemImage: "video") }
+                        .disabled(preparingMedia || !photoItems.isEmpty || selectedGIF != nil)
+                    Button { gifPicker = true } label: { Label("Add GIF", systemImage: "photo.stack") }.disabled(preparingMedia || !photoItems.isEmpty || videoItem != nil)
                     if preparingMedia { ProgressView("Preparing attachment…") }
-                    Text("Photos up to 4 MB; videos up to 30 seconds, 20 MB and 1080p. Metadata is stripped on upload.").font(.caption).foregroundStyle(GiverColors.muted)
+                    Text("Up to four photos, 4 MB each; videos up to 30 seconds, 20 MB and 1080p. Metadata is stripped on upload.").font(.caption).foregroundStyle(GiverColors.muted)
                     Picker("Replies", selection: $replyControl) {
                         Text("Everyone").tag("everyone")
                         Text("People I follow").tag("following")
@@ -1347,35 +1380,44 @@ struct ComposeScreen: View {
                         .font(.caption).foregroundStyle(GiverColors.muted)
                     if let errorText { Text(errorText).foregroundStyle(.red) }
                     Button { submit() } label: { GiverPill(title: waiting ? "Posting…" : "Full Send", selected: true).frame(maxWidth: .infinity, alignment: .trailing) }
-                        .disabled(waiting || preparingMedia || (bodyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && photoData == nil && videoData == nil && selectedGIF == nil && quoteOfId == nil) || bodyText.utf16.count > 2000)
+                        .disabled(waiting || preparingMedia || (bodyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && photoData.isEmpty && videoData == nil && selectedGIF == nil && quoteOfId == nil) || bodyText.utf16.count > 2000)
         }.padding(inlineCancel == nil ? 18 : 10).disabled(waiting)
             .background(GiverColors.bg, in: RoundedRectangle(cornerRadius: 12))
     }
-    private func prepareAttachment() async {
-                guard let photoItem else { return }
-                errorText = nil; uploaded = nil; photo = nil; photoData = nil; videoData = nil; selectedGIF = nil
-                preparingMedia = true
-                defer { if !Task.isCancelled { preparingMedia = false } }
-                if photoItem.supportedContentTypes.contains(where: { $0.conforms(to: .movie) }) {
-                    do {
-                        guard let selected = try await photoItem.loadTransferable(type: SelectedVideo.self), !Task.isCancelled else { return }
-                        videoData = selected.data
-                    } catch { if !Task.isCancelled { errorText = error.localizedDescription } }
-                    return
-                }
-                guard let data = try? await photoItem.loadTransferable(type: Data.self),
-                      !Task.isCancelled, let image = UIImage(data: data) else {
-                    if !Task.isCancelled { errorText = "Could not open this photo." }; return
-                }
-                let scale = min(1, 1600 / max(image.size.width, image.size.height))
-                let size = CGSize(width: image.size.width * scale, height: image.size.height * scale)
-                let format = UIGraphicsImageRendererFormat(); format.scale = 1; format.opaque = true
-                let renderer = UIGraphicsImageRenderer(size: size, format: format)
-                let resized = renderer.image { _ in image.draw(in: CGRect(origin: .zero, size: size)) }
-                guard let jpg = resized.jpegData(compressionQuality: 0.8), jpg.count <= 4 * 1024 * 1024 else {
-                    errorText = "Photo is too large."; return
-                }
-                photo = resized; photoData = jpg
+    private func preparePhotos() async {
+        let items = photoItems
+        photos = []; photoData = []; uploadedPhotos = []
+        guard !items.isEmpty else { preparingMedia = false; return }
+        errorText = nil; preparingMedia = true
+        defer { if !Task.isCancelled { preparingMedia = false } }
+        var prepared: [UIImage] = []
+        var bytes: [Data] = []
+        for item in items.prefix(4) {
+            guard let data = try? await item.loadTransferable(type: Data.self), !Task.isCancelled,
+                  let image = UIImage(data: data), image.size.width > 0, image.size.height > 0 else {
+                if !Task.isCancelled { errorText = "Could not open a selected photo. Please select the photos again." }
+                return
+            }
+            let scale = min(1, 1600 / max(image.size.width, image.size.height))
+            let size = CGSize(width: image.size.width * scale, height: image.size.height * scale)
+            let format = UIGraphicsImageRendererFormat(); format.scale = 1; format.opaque = true
+            let resized = UIGraphicsImageRenderer(size: size, format: format).image { _ in image.draw(in: CGRect(origin: .zero, size: size)) }
+            guard let jpg = resized.jpegData(compressionQuality: 0.8), jpg.count <= 4 * 1024 * 1024 else {
+                errorText = "Photo is too large."; return
+            }
+            prepared.append(resized); bytes.append(jpg)
+        }
+        guard !Task.isCancelled, items == photoItems else { return }
+        photos = prepared; photoData = bytes
+    }
+    private func prepareVideo() async {
+        guard let videoItem else { return }
+        errorText = nil; uploaded = nil; videoData = nil; preparingMedia = true
+        defer { if !Task.isCancelled { preparingMedia = false } }
+        do {
+            guard let selected = try await videoItem.loadTransferable(type: SelectedVideo.self), !Task.isCancelled else { return }
+            videoData = selected.data
+        } catch { if !Task.isCancelled { errorText = error.localizedDescription } }
     }
     private func submit() {
         guard !waiting else { return }
@@ -1384,9 +1426,13 @@ struct ComposeScreen: View {
         Task {
             defer { waiting = false }
             do {
-                if let photoData, uploaded == nil { uploaded = try await model.api.uploadPhoto(photoData) }
+                if !photoItems.isEmpty && photoData.count != photoItems.count { errorText = "Please select the photos again."; return }
+                if videoItem != nil && videoData == nil { errorText = "Please select the video again."; return }
+                while uploadedPhotos.count < photoData.count {
+                    uploadedPhotos.append(try await model.api.uploadPhoto(photoData[uploadedPhotos.count]))
+                }
                 if let videoData, uploaded == nil { uploaded = try await model.api.uploadVideo(videoData) }
-                try await model.api.publish(bodyText, replyControl: replyControl, mediaId: uploaded, replyToId: replyToId, quoteOfId: quoteOfId, giphyId: selectedGIF?.id)
+                try await model.api.publish(bodyText, replyControl: replyControl, mediaId: uploadedPhotos.count == 1 ? uploadedPhotos[0] : uploaded, replyToId: replyToId, quoteOfId: quoteOfId, giphyId: selectedGIF?.id, photoIds: uploadedPhotos.count > 1 ? uploadedPhotos : nil)
                 didPublish(); if inlineCancel == nil { dismiss() }
             } catch {
                 if (error as? APIError)?.status == 401 { if let inlineCancel { inlineCancel() } else { dismiss() }; model.present(error) }
@@ -2178,6 +2224,11 @@ struct ModReportRow: View {
             if let mediaID = report.media_id, report.post_removed != true {
                 if report.media_mime == "video/mp4" { VideoAttachment(api:model.api, id:mediaID, reportID:report.id) }
                 else { PhotoAttachment(api:model.api, id:mediaID, reportID:report.id) }
+            }
+            if report.post_removed != true {
+                ForEach(report.extra_photo_ids ?? [], id: \.self) { id in
+                    PhotoAttachment(api: model.api, id: id, reportID: report.id)
+                }
             }
             if let flags = report.pii_flags, !flags.isEmpty { Text("PII flags: "+flags.joined(separator:", ")).font(.caption).foregroundStyle(.orange) }
             if !report.details.isEmpty { Text("Details: "+report.details).font(.subheadline) }

@@ -3,6 +3,15 @@ import XCTest
 @testable import GiverCore
 
 final class ContractTests: XCTestCase {
+    func testGalleryOrderedAndLegacyOptional() throws {
+        let raw = #"{"id":"post","body":"","author":{"id":"one","handle":"tester","displayName":"Test"},"likeCount":0,"replyCount":0,"photoIds":["a","b","c","d"]}"#
+        let post = try JSONDecoder().decode(Post.self, from: Data(raw.utf8))
+        XCTAssertEqual(post.photoIds, ["a","b","c","d"])
+        let legacy = raw.replacingOccurrences(of: #","photoIds":["a","b","c","d"]"#, with: "")
+        XCTAssertNil(try JSONDecoder().decode(Post.self, from: Data(legacy.utf8)).photoIds)
+        XCTAssertNotEqual(post.mediaAccessFingerprint, try JSONDecoder().decode(Post.self, from: Data(legacy.utf8)).mediaAccessFingerprint)
+    }
+
     func testFeedDecodesWebPayload() throws {
         let data = Data("""
         {"posts":[{"id":"post1","body":"Hi","author":{"id":"one","handle":"tester","displayName":"Test"},
@@ -402,7 +411,7 @@ private final class InlineReplyProtocol: URLProtocol {
         var status = 200
         var payload = #"{"ok":true}"#
         if url.path == "/api/me" {
-            payload = #"{"csrf":"fixture-only","user":{"id":"viewer","handle":"viewer","displayName":"Viewer"}}"#
+            payload = #"{"csrf":"fixture-only","photoGallery":true,"user":{"id":"viewer","handle":"viewer","displayName":"Viewer"}}"#
         } else if url.path == "/api/posts" && request.httpMethod == "POST" {
             var body = request.httpBody
             if body == nil, let stream = request.httpBodyStream {
@@ -415,7 +424,8 @@ private final class InlineReplyProtocol: URLProtocol {
                 }
                 body = data
             }
-            let fields = body.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: String] } ?? [:]
+            let object = body.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] } ?? [:]
+            let fields = object.compactMapValues { $0 as? String }
             let valid = fields["replyToId"] == "clicked-post" && fields["quoteOfId"] == nil &&
                 fields["replyControl"] == "everyone" &&
                 request.value(forHTTPHeaderField: "X-CSRF-Token") == "fixture-only"
@@ -424,6 +434,7 @@ private final class InlineReplyProtocol: URLProtocol {
             else if fields["body"] == "text" && fields["giphyId"] == nil && fields["mediaId"] == nil {}
             else if fields["body"] == "" && fields["giphyId"] == "Abc123" && fields["mediaId"] == nil {}
             else if fields["body"] == "" && fields["mediaId"] == "uploaded-media" && fields["giphyId"] == nil {}
+            else if fields["body"] == "gallery", fields["mediaId"] == nil, fields["giphyId"] == nil, let photos = object["photoIds"] as? [String], photos == ["00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002", "00000000-0000-4000-8000-000000000003", "00000000-0000-4000-8000-000000000004"] {}
             else { status = 400; payload = #"{"error":"Wrong attachment fields"}"# }
         } else {
             status = 404; payload = #"{"error":"Unexpected endpoint"}"#
@@ -442,6 +453,7 @@ extension ContractTests {
         config.protocolClasses = [InlineReplyProtocol.self]
         let api = GiverAPI(base: URL(string: "https://inline-reply.example.invalid")!, configuration: config)
         try await api.publish("text", replyControl: "everyone", replyToId: "clicked-post")
+        try await api.publish("gallery", replyControl: "everyone", replyToId: "clicked-post", photoIds: ["00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002", "00000000-0000-4000-8000-000000000003", "00000000-0000-4000-8000-000000000004"])
         try await api.publish("", replyControl: "everyone", replyToId: "clicked-post", giphyId: "Abc123")
         try await api.publish("", replyControl: "everyone", mediaId: "uploaded-media", replyToId: "clicked-post")
         do {
