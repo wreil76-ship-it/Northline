@@ -18,6 +18,7 @@ function detail(item: Notification) {
     case "reply": return "replied to your post";
     case "mention": return "tagged you in a post";
     case "boost": return "boosted your post";
+    case "follower": return "followed you";
   }
 }
 
@@ -32,7 +33,7 @@ function Inbox() {
 
   useEffect(() => {
     const controller = new AbortController();
-    void api<NotificationInbox>("/api/notifications", { signal: controller.signal, cache: "no-store" })
+    void api<NotificationInbox>("/api/notifications?followers=1", { signal: controller.signal, cache: "no-store" })
       .then((inbox) => { if (!controller.signal.aborted) setData(inbox); })
       .catch((err: Error) => { if (!controller.signal.aborted) setError(err.message); })
       .finally(() => { if (!controller.signal.aborted) setLoading(false); });
@@ -50,7 +51,7 @@ function Inbox() {
     setError("");
     setMarking(true);
     try {
-      await api("/api/notifications", { method: "POST", body: JSON.stringify({ through: data.through }) });
+      await api("/api/notifications?followers=1", { method: "POST", body: JSON.stringify({ through: data.through }) });
       setData({ ...data, items: data.items.map((item) => ({ ...item, unread: false })) });
       setStatus("Notifications marked as read.");
       window.dispatchEvent(new Event(NOTIFICATIONS_READ_EVENT));
@@ -73,19 +74,29 @@ function Inbox() {
           </button>
         </div>
       </div>
-      <p className="panel small muted">Recent likes, reactions, replies, tags and boosts. Messages have their own inbox.</p>
+      <p className="panel small muted">Recent likes, reactions, replies, tags, boosts and new followers. Messages have their own inbox.</p>
       <div className="sr-only" role="status">{status}</div>
       {error ? <p className="panel error" role="alert">{error}</p> : null}
       {loading && !data ? <p className="empty" role="status">Loading notifications…</p> : null}
       {!loading && !error && !data?.items.length ? <p className="empty">No notifications yet.</p> : null}
       {data?.items.length ? (
         <ul className="notifications-list" aria-label="Recent activity">
-          {data.items.map((item) => (
+          {data.items.map((item) => {
+            const handle = item.actorProfile && item.actorProfile.handle === item.handle && /^[a-z0-9._]{3,20}$/.test(item.actorProfile.handle) ? item.actorProfile.handle : null;
+            const profilePath = handle ? `/u/${encodeURIComponent(handle)}` : null;
+            const activityPath = item.kind === "follower" ? profilePath : item.postId ? `/p/${item.postId}` : null;
+            const label = item.kind === "follower" ? `Open follower profile for @${handle}` : `Open conversation: ${detail(item)}`;
+            const activity = <>
+              <span>{detail(item)}</span>
+              <span className="small muted"><time dateTime={item.createdAt}>{timeAgo(item.createdAt)}</time></span>
+              {item.unread ? <span className="badge notification-unread">New</span> : null}
+            </>;
+            return (
             <li key={item.id} data-unread={item.unread}>
               <div className="notification-row">
-                {item.actorProfile && item.actorProfile.handle === item.handle && /^[a-z0-9._]{3,20}$/.test(item.actorProfile.handle) ? (
-                  <Link href={`/u/${encodeURIComponent(item.actorProfile.handle)}`} prefetch={false}
-                    className="notification-actor" aria-label={`Open profile for @${item.actorProfile.handle}`}>
+                {profilePath ? (
+                  <Link href={profilePath} prefetch={false}
+                    className="notification-actor" aria-label={`Open profile for @${handle}`}>
                     <Avatar name={item.displayName} color={item.avatarColor} src={item.avatarUrl} />
                     <span><b>{item.displayName}</b> <FounderBadge earned={item.founderBadge} />
                       <span className="small muted">@{item.handle}</span></span>
@@ -97,15 +108,17 @@ function Inbox() {
                       {item.handle ? <span className="small muted">@{item.handle}</span> : null}</span>
                   </div>
                 )}
-                <Link className="notification-description" href={`/p/${item.postId}`} prefetch={false}
-                  aria-label={`Open conversation: ${detail(item)}`}>
-                  <span>{detail(item)}</span>
-                  <span className="small muted"><time dateTime={item.createdAt}>{timeAgo(item.createdAt)}</time></span>
-                  {item.unread ? <span className="badge notification-unread">New</span> : null}
-                </Link>
+                {activityPath ? (
+                  <Link className="notification-description" href={activityPath} prefetch={false} aria-label={label}>
+                    {activity}
+                  </Link>
+                ) : (
+                  <div className="notification-description">{activity}</div>
+                )}
               </div>
             </li>
-          ))}
+            );
+          })}
         </ul>
       ) : null}
     </>

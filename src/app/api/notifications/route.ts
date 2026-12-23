@@ -5,9 +5,13 @@ import { markNotificationsRead, notificationInbox, notificationUnreadCount } fro
 export async function GET(request: Request) {
   const session = await requireUser(request);
   if (isResponse(session)) return session;
-  return new URL(request.url).searchParams.get("unread") === "1"
-    ? json({ unread: await notificationUnreadCount(session.user.id) })
-    : json(await notificationInbox(session.user.id));
+  const params = new URL(request.url).searchParams;
+  // Older iPhone builds require every notification to carry a post ID.
+  // They keep the follower read cursor untouched until a compatible client reads it.
+  const includeFollowers = params.get("followers") === "1";
+  return params.get("unread") === "1"
+    ? json({ unread: await notificationUnreadCount(session.user.id, includeFollowers) })
+    : json(await notificationInbox(session.user.id, includeFollowers));
 }
 
 export async function POST(request: Request) {
@@ -21,6 +25,6 @@ export async function POST(request: Request) {
   if (!Number.isFinite(instant.getTime()) || instant.toISOString().slice(0, 23) !== through.slice(0, 23)) {
     return error("Refresh notifications and try again.", 400);
   }
-  await markNotificationsRead(session.user.id, through);
+  await markNotificationsRead(session.user.id, through, new URL(request.url).searchParams.get("followers") === "1");
   return json({ ok: true });
 }

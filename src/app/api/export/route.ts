@@ -9,7 +9,7 @@ export async function GET(request: Request) {
   const restricted = ageRestricted(session.user);
   const [profile] = await sql(
     `select handle, display_name, email, bio, province, visibility, hide_follow_lists, search_indexable, founder_badge,
-            mention_policy, reply_policy, dm_policy, notifications_seen_at, created_at, avatar_id is not null as has_avatar,
+            mention_policy, reply_policy, dm_policy, notifications_seen_at, follower_notifications_seen_at, created_at, avatar_id is not null as has_avatar,
             age_band, age_declared_at
      from users where id = $1`,
     [userId],
@@ -25,7 +25,7 @@ export async function GET(request: Request) {
     [userId],
   );
   const followers = await sql(
-    `select case when ${restricted ? "false" : publicAgeSql("u")} then u.handle else null end as handle, f.status, f.created_at from follows f join users u on u.id = f.follower_id where f.followee_id = $1`,
+    `select case when ${restricted ? "false" : publicAgeSql("u")} then u.handle else null end as handle, f.status, f.created_at, f.alerted_at from follows f join users u on u.id = f.follower_id where f.followee_id = $1`,
     [userId],
   );
   const blocks = await sql(

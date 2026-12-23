@@ -124,7 +124,7 @@ export function AppFrame({ children }: { children: React.ReactNode }) {
           .then(({ unreadConversations }) => {
             if (!request.signal.aborted) setDmUnread({ accountId: id, count: unreadConversations });
           }),
-        api<{ unread: number }>("/api/notifications?unread=1", options)
+        api<{ unread: number }>("/api/notifications?unread=1&followers=1", options)
           .then(({ unread }) => {
             if (!request.signal.aborted) setNotificationUnread({ accountId: id, count: unread });
           }),

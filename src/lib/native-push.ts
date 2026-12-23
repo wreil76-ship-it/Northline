@@ -85,7 +85,7 @@ export async function setPushPreferences(sessionId: string, memberId: string, to
   }).catch(() => false);
 }
 
-type Event = { kind: "dm" | "reply"; id: string } | { kind: "follower"; actorId: string; recipientId: string };
+type Event = { kind: "dm" | "reply"; id: string } | { kind: "follower"; actorId: string; recipientId: string; alert: string };
 type Device = { session_id: string; token: string };
 const notBlockedOrMuted = (viewer: string, actor: string) => `
   not exists (select 1 from blocks b where (b.blocker_id = ${viewer} and b.blocked_id = ${actor}) or (b.blocked_id = ${viewer} and b.blocker_id = ${actor}))
@@ -114,8 +114,10 @@ export async function eligibleRecipient(event: Event): Promise<string | null> {
     result = await sqlOne<{ recipient: string }>(`select f.followee_id as recipient from follows f
       join users recipient on recipient.id = f.followee_id join users actor on actor.id = f.follower_id
       where f.follower_id = $1 and f.followee_id = $2 and f.status = 'accepted'
+      and f.alerted_at = $3::timestamptz and f.alerted_at > now() - interval '1 minute'
+      and f.alerted_at > recipient.follower_notifications_seen_at
       and not recipient.suspended and not actor.suspended and ${adultContactSql("recipient")} and ${adultContactSql("actor")}
-      and ${notBlockedOrMuted("recipient.id", "actor.id")}`, [event.actorId, event.recipientId]);
+      and ${notBlockedOrMuted("recipient.id", "actor.id")}`, [event.actorId, event.recipientId, event.alert]);
   } else {
     result = await sqlOne<{ recipient: string }>(`select parent.author_id as recipient
       from posts reply join posts parent on parent.id = reply.reply_to_id
