@@ -50,14 +50,14 @@ export default async function media(request: NextApiRequest, response: NextApiRe
       if (typeof report !== "string" || !UUID.test(report) ||
           (session.user.role !== "moderator" && !(await isAdminUser(session.user)))) return deny(response, 404);
       const evidence = await sqlOne(
-        "select 1 from reports r join posts p on p.id=r.target_post_id where r.id=$1 and p.media_id=$2",
+        "select 1 from reports r join posts p on p.id=r.target_post_id where r.id=$1 and (p.media_id=$2 or exists(select 1 from post_photos pp where pp.post_id=p.id and pp.media_id=$2))",
         [report,id]);
       if (!evidence) return deny(response, 404);
     }
     const post = await sqlOne<{ id: string; author_id: string; hidden: boolean; removed: boolean; visibility: string; suspended: boolean }>(
       `select p.id, p.author_id, p.hidden, p.removed, u.visibility, u.suspended
        from posts p join users u on u.id = p.author_id
-       where p.media_id = $1 order by p.created_at desc limit 1`, [id],
+       where p.author_id=$2 and (p.media_id = $1 or exists(select 1 from post_photos pp where pp.post_id=p.id and pp.media_id=$1)) order by p.created_at desc limit 1`, [id,attachment.owner_id],
     );
     if (!post || post.removed) return deny(response, 404);
     if (await blockedEitherWay(session.user.id, post.author_id)) return deny(response, 404);

@@ -123,7 +123,7 @@ try {
   await page.goto(base+"/");
   const homeChips=page.locator(".chips").filter({has:page.getByRole("button",{name:"🇨🇦 Canada only",exact:true})});
   await homeChips.getByRole("button",{name:"Trending",exact:true}).waitFor({timeout:30000});
-  assert.deepEqual(await homeChips.getByRole("button").allTextContents(),["Anywhere","🇨🇦 Canada only","Trending"]);
+  assert.deepEqual(await homeChips.getByRole("button").allTextContents(),["Anywhere","🇨🇦 Canada only","Trending","🛖 Cabins"]);
   await homeChips.getByRole("button",{name:"Trending",exact:true}).click();
   await page.waitForURL("**/search");
   await page.getByRole("heading",{name:"Discover Canada 🇨🇦"}).waitFor({timeout:30000});

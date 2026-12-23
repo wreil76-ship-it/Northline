@@ -24,7 +24,7 @@ export async function mediaStorageWouldExceed(extraBytes: number, replacingId?: 
 
 export async function removeStoredMedia(id: string | null | undefined): Promise<void> {
   if (!id) return;
-  const attached = await sqlOne("select 1 from posts where media_id = $1", [id]);
+  const attached = await sqlOne("select 1 from posts where media_id = $1 union all select 1 from post_photos where media_id = $1 limit 1", [id]);
   if (attached) return;
   await sql("delete from media where id = $1", [id]);
   await deleteUpload(id);

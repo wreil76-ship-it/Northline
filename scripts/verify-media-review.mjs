@@ -181,6 +181,38 @@ try{
   await decide(mod,adultPhoto,"approve");
   assert.equal((await req(owner,media(adultPhoto))).status,200);
   assert.equal((await req(minor,media(adultPhoto))).status,403);
+  // Four photos: all attachments must be owned images, and each is separately reviewed.
+  const photos=[];
+  for(let i=0;i<4;i++)photos.push(await upload(bob));
+  await json(bob,"/api/posts","POST",{body:"Too many",photoIds:[...photos,adultPhoto]},400);
+  await json(bob,"/api/posts","POST",{body:"Duplicate",photoIds:[photos[0],photos[0]]},400);
+  await json(owner,"/api/posts","POST",{body:"Not mine",photoIds:[photos[1]]},400);
+  await json(bob,"/api/posts","POST",{body:"Mixed",photoIds:photos,mediaId:adultPhoto},400);
+  assert.equal((await req(owner,media(photos[3]))).status,404);
+  const gallery=await post(bob,{body:"Four photo gallery",photoIds:photos});
+  assert.deepEqual(gallery.photoIds,photos);
+  assert.equal(gallery.mediaId,photos[0]);
+  const hiddenGallery=(await json(owner,"/api/posts/"+gallery.id)).post;
+  assert.deepEqual(hiddenGallery.photoIds,[]);
+  assert.equal(hiddenGallery.mediaId,null);
+  const queueItems=(await json(mod,queue)).items;
+  for(const id of photos){assert.ok(queueItems.some(x=>x.id===id));assert.equal((await req(owner,media(id))).status,404);assert.equal((await req(mod,media(id)+"?review=1")).status,200);}
+  await decide(mod,photos[2],"approve");
+  assert.deepEqual((await json(owner,"/api/posts/"+gallery.id)).post.photoIds,[photos[2]]);
+  assert.equal((await req(owner,media(photos[2]))).status,200);
+  assert.equal((await req(owner,media(photos[3]))).status,404);
+  for(const id of [photos[0],photos[1],photos[3]])await decide(mod,id,"approve");
+  assert.deepEqual((await json(owner,"/api/posts/"+gallery.id)).post.photoIds,photos);
+  const quotedGallery=await post(owner,{body:"Quoted gallery",quoteOfId:gallery.id});
+  assert.deepEqual(quotedGallery.quote.photoIds,photos);
+  await json(bob,"/api/me","PATCH",{visibility:"approved"});
+  assert.equal((await req(owner,media(photos[3]))).status,404);
+  assert.equal((await json(owner,"/api/posts/"+quotedGallery.id)).post.quote.photoIds,undefined);
+  await json(bob,"/api/me","PATCH",{visibility:"public"});
+  await json(bob,"/api/posts/"+gallery.id,"DELETE");
+  assert.equal((await req(owner,media(photos[3]))).status,404);
+  assert.equal((await json(owner,"/api/posts/"+quotedGallery.id)).post.quote.photoIds,undefined);
+  console.log("Passed four-photo limits, order, review, quote, ownership, privacy and deletion.");
   console.log("Passed flag off/on, aggregate-only preflight, legacy and new image/video holding, queue rights, report/quote/reply/feed/search/profile serialization, approval race, avatar, private/blocked, deletion, GIF/link regression, and both age/media gates jointly.");
 
 }finally{await stop();await rm(temp,{recursive:true,force:true});}
