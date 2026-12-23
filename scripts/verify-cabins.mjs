@@ -1,0 +1,149 @@
+// Real local API and mobile browser, synthetic accounts only.
+import assert from "node:assert/strict";
+import { PGlite } from "@electric-sql/pglite";
+import { randomUUID, randomBytes, createHash } from "node:crypto";
+import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { spawn } from "node:child_process";
+import { createServer } from "node:net";
+import { createRequire } from "node:module";
+
+const dir = await mkdtemp(join(tmpdir(), "giver-follower-alerts-"));
+const db = new PGlite(join(dir, "db"));
+const ids = {}, tokens = {};
+const handles = ["viewer", "publicactor", "legacyactor", "privateactor", "newactor", "deniedactor", "mutedactor", "blockedactor", "suspendedactor", "ineligibleactor", "otheractor", "deletedactor"];
+try {
+  await db.exec("create table schema_migrations (name text primary key)");
+  for (const name of (await readdir("migrations")).filter(n=>n.endsWith(".sql")).sort()) {
+    await db.exec(await readFile(join("migrations",name),"utf8"));
+    await db.query("insert into schema_migrations(name) values($1)",[name]);
+  }
+  for (const handle of handles) {
+    ids[handle] = randomUUID();
+    tokens[handle] = randomBytes(32).toString("base64url");
+    await db.query("insert into users(id,handle,display_name,email,password_hash,visibility,suspended,created_at,age_band,age_declared_at,notifications_seen_at,follower_notifications_seen_at) values($1,$2,$3,$4,'fixture-only',$5,$6,now()-interval '48 hours',$7,now()-interval '2 days',now()-interval '1 day',now()-interval '1 day')",
+      [ids[handle],handle,handle.toUpperCase(),handle+"@fixture.invalid",handle==="privateactor"?"approved":"public",
+       handle==="suspendedactor",handle==="ineligibleactor"?"ineligible":"adult"]);
+    await db.query("insert into sessions(user_id,token_hash) values($1,$2)",[ids[handle],createHash("sha256").update(tokens[handle]).digest("hex")]);
+  }
+  await db.query("insert into follows(follower_id,followee_id,status) values($1,$2,'accepted')",[ids.legacyactor,ids.viewer]);
+  for (const handle of ["blockedactor","suspendedactor","ineligibleactor","deletedactor"]) {
+    await db.query("insert into follows(follower_id,followee_id,status,alert_id,alerted_at) values($1,$2,'accepted',$3,now())",
+      [ids[handle],ids.viewer,randomUUID()]);
+  }
+  await db.query("insert into blocks(blocker_id,blocked_id) values($1,$2)",[ids.viewer,ids.blockedactor]);
+  await db.query("delete from users where id = $1",[ids.deletedactor]);
+  await db.query("insert into mutes(muter_id,muted_id) values($1,$2)",[ids.viewer,ids.mutedactor]);
+  await db.query("insert into muted_keywords(user_id,phrase) values($1,'hidefixture')",[ids.viewer]);
+  for (const handle of ["blockedactor","suspendedactor","ineligibleactor","mutedactor"]) {
+    await db.query("insert into posts(author_id,body,cabin_id) values($1,$2,'hockey')",[ids[handle],handle+" fixture"]);
+  }
+  await db.query("insert into posts(author_id,body,cabin_id,hidden) values($1,'hidden fixture','hockey',true)",[ids.publicactor]);
+  await db.query("insert into posts(author_id,body,cabin_id,removed) values($1,'removed fixture','hockey',true)",[ids.publicactor]);
+  await db.query("insert into posts(author_id,body,cabin_id) values($1,'hidefixture phrase','hockey')",[ids.publicactor]);
+} finally { await db.close(); }
+const socket = createServer();
+await new Promise(done=>socket.listen(0,"127.0.0.1",done));
+const port=socket.address().port;
+await new Promise(done=>socket.close(done));
+const base="http://127.0.0.1:"+port;
+const env={...process.env, DATA_DIR:dir, PORT:String(port), NEXT_TELEMETRY_DISABLED:"1", GIVER_APNS_ENABLED:"0",
+  GIVER_ADULT_ELIGIBILITY:"0", PASSWORD_EMAIL_RECOVERY_ENABLED:"0"};
+for(const key of ["DATABASE_URL","FLY_APP_NAME","CURSOR_APP_ID","RESEND_API_KEY","GIVER_APNS_PRIVATE_KEY","GIPHY_WEB_KEY"])delete env[key];
+const app=spawn(process.execPath,[resolve("node_modules/next/dist/bin/next"),"start","--port",String(port),"--hostname","127.0.0.1"],{env,stdio:["ignore","pipe","pipe"]});
+let log="";app.stdout.on("data",x=>log+=x);app.stderr.on("data",x=>log+=x);
+const delay=ms=>new Promise(done=>setTimeout(done,ms));
+const csrf = randomBytes(32).toString("base64url");
+async function req(actor,path,method="GET",body,expected=200) {
+  const headers={origin:base,"sec-fetch-site":"same-origin"};
+  if (actor) headers.cookie="nl_session="+tokens[actor]+"; nl_csrf="+csrf;
+  if (method!=="GET") headers["x-csrf-token"]=csrf;
+  if (body) headers["content-type"]="application/json";
+  const res=await fetch(base+path,{method,headers,body:body&&JSON.stringify(body)});
+  const json=await res.json();
+  assert.equal(res.status,expected,method+" "+path+": "+JSON.stringify(json));
+  assert.match(res.headers.get("cache-control"),/no-store/);
+  return json;
+}
+
+let browser;
+try {
+  let healthy=false;
+  for(let n=0;n<150;n++){try{healthy=(await fetch(base+"/api/health")).ok;if(healthy)break;}catch{}await delay(200);}
+  assert.ok(healthy);
+  const listing=who=>req(who,"/api/cabins");
+  const cabin=(who,id="hockey")=>req(who,"/api/cabins/"+id);
+  const membership=(who,id,action="POST",expected=200)=>req(who,"/api/cabins/"+id,action,undefined,expected);
+  const post=async(who,body,extra={},expected=201)=>req(who,"/api/posts","POST",{body,...extra},expected);
+  await req(null,"/api/cabins","GET",undefined,401);
+  await req(null,"/api/cabins/hockey","GET",undefined,401);
+  await req(null,"/api/cabins/hockey","POST",undefined,403);
+  await req("ineligibleactor","/api/cabins","GET",undefined,403);
+  await req("viewer","/api/cabins/unknown","GET",undefined,404);
+  await membership("viewer","unknown","POST",404);
+  assert.equal((await listing("viewer")).cabins.length,5);
+  assert.ok((await listing("viewer")).cabins.every(c=>!c.joined));
+  await post("viewer","Not joined",{cabinId:"hockey"},403);
+  await post("viewer","Invalid cabin",{cabinId:42},400);
+  await post("viewer","Unknown cabin",{cabinId:"unknown"},404);
+  assert.equal((await membership("publicactor","hockey")).cabin.joined,true);
+  assert.equal((await membership("publicactor","hockey")).cabin.joined,true);
+  assert.equal((await listing("publicactor")).cabins[0].id,"hockey");
+  assert.equal((await cabin("viewer")).cabin.joined,false);
+  assert.equal((await listing("viewer")).cabins.find(c=>c.id==="hockey").joined,false);
+  const visible=(await post("publicactor","Hockey fixture",{cabinId:"hockey"})).post;
+  assert.equal(visible.cabinId,"hockey");assert.equal(visible.cabinName,"Hockey");
+  await membership("privateactor","hockey");
+  const privatePost=(await post("privateactor","Private hockey fixture",{cabinId:"hockey"})).post;
+  const plain=(await post("viewer","General fixture")).post;
+  assert.equal(plain.cabinId,null);
+  const reply=(await post("viewer","A reply",{replyToId:visible.id})).post;
+  assert.equal(reply.cabinId,"hockey");
+  await post("viewer","Cross-cabin reply",{replyToId:visible.id,cabinId:"gaming"},400);
+  let result=await cabin("viewer");
+  assert.deepEqual(result.posts.map(p=>p.id),[visible.id]);
+  assert.ok(!result.posts.some(p=>p.id===privatePost.id||p.id===reply.id||p.id===plain.id));
+  assert.ok(!(await cabin("viewer","gaming")).posts.length);
+  await membership("publicactor","hockey","DELETE");
+  assert.equal((await cabin("publicactor")).cabin.joined,false);
+  await post("publicactor","After leaving",{cabinId:"hockey"},403);
+  assert.ok((await cabin("viewer")).posts.some(p=>p.id===visible.id));
+  await req("publicactor","/api/posts/"+visible.id,"DELETE");
+  assert.equal((await cabin("viewer")).posts.length,0);
+  const csrfResult=await fetch(base+"/api/cabins/hockey",{method:"POST",headers:{origin:base,cookie:"nl_session="+tokens.viewer+"; nl_csrf="+csrf}});
+  assert.equal(csrfResult.status,403);
+
+  if(process.env.PLAYWRIGHT_DRIVER_PATH) {
+    const {chromium}=createRequire(resolve(process.env.PLAYWRIGHT_DRIVER_PATH,"package.json"))("playwright");
+    browser=await chromium.launch({headless:true,args:["--no-sandbox"],executablePath:process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE});
+    const context=await browser.newContext({viewport:{width:390,height:844},isMobile:true,hasTouch:true});
+    await context.addCookies([{name:"nl_session",value:tokens.viewer,url:base},{name:"nl_csrf",value:csrf,url:base}]);
+    await context.route("**/*",r=>new URL(r.request().url()).origin===base?r.continue():r.abort());
+    const page=await context.newPage();await page.goto(base+"/");
+    await page.getByRole("button",{name:/Cabins/}).click();
+    await page.getByRole("link",{name:/Cooking/}).click();
+    await page.getByRole("button",{name:"Join Cabin"}).click();
+    await page.getByRole("button",{name:"Leave Cabin"}).waitFor();
+    await page.getByRole("textbox",{name:"Write a post"}).fill("Mobile recipe fixture");
+    await page.getByRole("button",{name:"Full Send"}).click();
+    await page.getByText("Mobile recipe fixture",{exact:true}).waitFor();
+    await page.getByRole("button",{name:"Leave Cabin"}).click();
+    await page.getByRole("button",{name:"Join Cabin"}).waitFor();
+    await page.getByRole("link",{name:"← Cabins"}).click();
+    await page.getByRole("heading",{name:/Cabins/}).first().waitFor();
+    await context.close();
+    assert.equal((await cabin("viewer","cooking")).cabin.joined,false);
+    assert.equal((await cabin("viewer","cooking")).posts[0].body,"Mobile recipe fixture");
+    assert.ok(!(await cabin("viewer","gaming")).posts.length);
+  }
+  console.log("Cabins checks passed: private memberships, auth, CSRF, join/leave, post scope, privacy, blocks/mutes, removal, mobile UI.");
+} catch(error) {
+  console.error(log.split("\n").slice(-30).join("\n"));
+  throw error;
+} finally {
+  if(browser) await browser.close();
+  app.kill("SIGTERM");await Promise.race([new Promise(r=>app.once("exit",r)),delay(2000)]);
+  if(app.exitCode===null) app.kill("SIGKILL");
+  await rm(dir,{recursive:true,force:true});
+}

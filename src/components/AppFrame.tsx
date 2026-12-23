@@ -227,6 +227,7 @@ export function AppFrame({ children }: { children: React.ReactNode }) {
   const links = [
     ["/", "Home"],
     ["/search", "Search"],
+    ["/cabins", "Cabins"],
     ["/messages", "Messages"],
     ["/notifications", "Notifications"],
     ["/bookmarks", "Bookmarks"],

@@ -1,0 +1,35 @@
+name: Giv’er Cabins checks
+on:
+  pull_request:
+    paths:
+      - 'src/app/cabins/**'
+      - 'src/app/api/cabins/**'
+      - 'src/app/api/posts/**'
+      - 'src/components/Composer.tsx'
+      - 'src/components/PostCard.tsx'
+      - 'src/components/HomeFeed.tsx'
+      - 'src/lib/cabins.ts'
+      - 'src/lib/social.ts'
+      - 'migrations/**'
+      - 'scripts/verify-cabins.mjs'
+      - '.github/workflows/cabins-checks.yml'
+permissions:
+  contents: read
+jobs:
+  cabins:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Build
+        run: |
+          npm ci
+          npm run typecheck
+          npm run build
+      - name: Install isolated browser driver
+        run: |
+          mkdir -p "$RUNNER_TEMP/giver-cabins-browser"
+          npm install --prefix "$RUNNER_TEMP/giver-cabins-browser" --no-save --package-lock=false playwright@1.64.1
+          "$RUNNER_TEMP/giver-cabins-browser/node_modules/.bin/playwright" install chromium --with-deps
+      - name: Exercise real Cabins API and mobile joining and posting
+        run: PLAYWRIGHT_DRIVER_PATH="$RUNNER_TEMP/giver-cabins-browser" node scripts/verify-cabins.mjs

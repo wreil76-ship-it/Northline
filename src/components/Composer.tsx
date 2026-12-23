@@ -11,6 +11,7 @@ import { MAX_VIDEO_BYTES, VIDEO_ACCEPT } from "@/lib/video-limits";
 
 export function Composer({
   replyToId,
+  cabinId,
   quote,
   defaultReplyControl,
   onPosted,
@@ -19,6 +20,7 @@ export function Composer({
   onDraftStateChange,
 }: {
   replyToId?: string;
+  cabinId?: string;
   quote?: Post | null;
   defaultReplyControl?: string;
   onPosted: (post: Post) => void;
@@ -129,6 +131,7 @@ export function Composer({
         body: JSON.stringify({
           body,
           replyToId,
+          cabinId,
           quoteOfId: quote?.id,
           replyControl,
           mediaId: selected[0]?.video ? ids[0] : null,

@@ -32,6 +32,7 @@ export async function POST(request: Request) {
     quoteOfId: typeof body.quoteOfId === "string" ? body.quoteOfId : null,
     replyControl,
     photoIds: body.photoIds,
+    cabinId: body.cabinId,
     mediaId: typeof body.mediaId === "string" ? body.mediaId : null,
     giphyId: body.giphyId,
     confirmPii: body.confirmPii === true,
