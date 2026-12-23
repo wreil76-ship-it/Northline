@@ -1,0 +1,45 @@
+name: Giv’er Live no-spend rehearsal checks
+on:
+  pull_request:
+    branches: [main]
+    paths: ['src/app/live/**','src/app/api/live/**','src/lib/live-rehearsal.ts','migrations/015_live_rehearsal.sql','scripts/verify-live-rehearsal.mjs','.github/workflows/live-rehearsal-checks.yml']
+permissions:
+  contents: read
+jobs:
+  live-rehearsal:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      matrix:
+        mode: [disabled, simulation]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Compile and build
+        run: |
+          npm ci
+          npm run typecheck
+          npm run build
+      - name: Verify isolated rehearsal API
+        shell: bash
+        env:
+          GIVER_LIVE_MODE: ${{ matrix.mode }}
+          GIVER_LIVE_MAX_VIEWERS: 1
+          GIVER_LIVE_DAILY_MINUTES: 2
+          GIVER_LIVE_MONTHLY_MINUTES: 2
+          GIVER_LIVE_MONTHLY_RECORDING_MINUTES: 2
+          ADMIN_HANDLES: liveowner
+        run: |
+          export DATA_DIR="$(mktemp -d)"
+          export PORT=3124
+          export BASE_URL=http://127.0.0.1:3124
+          unset DATABASE_URL FLY_APP_NAME CURSOR_APP_ID
+          if [ "$GIVER_LIVE_MODE" = disabled ]; then export VERIFY_LIVE_DISABLED=1; fi
+          npm start > /tmp/giver-live-test.log 2>&1 &
+          server=$!
+          trap 'status=$?; if [ "$status" -ne 0 ]; then tail -n 45 /tmp/giver-live-test.log; fi; kill "$server" 2>/dev/null || true; rm -rf "$DATA_DIR"; exit "$status"' EXIT
+          for attempt in $(seq 1 60); do
+            if curl --connect-timeout 2 --max-time 5 --fail --silent "$BASE_URL/api/health" > /dev/null; then break; fi
+            sleep 1
+          done
+          curl --connect-timeout 2 --max-time 5 --fail --silent "$BASE_URL/api/health" > /dev/null
+          node scripts/verify-live-rehearsal.mjs
