@@ -1,0 +1,46 @@
+name: Giv’er social abuse checks
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'src/lib/rate-limit.ts'
+      - 'src/lib/social-abuse.ts'
+      - 'src/app/api/posts/**'
+      - 'src/app/api/messages/**'
+      - 'src/app/api/users/**'
+      - 'migrations/**'
+      - 'scripts/verify-abuse-controls.mjs'
+      - '.github/workflows/social-abuse-checks.yml'
+permissions:
+  contents: read
+jobs:
+  abuse-controls:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Install and compile
+        run: |
+          node -v
+          npm ci
+          npm run typecheck
+          npm run build
+      - name: Verify shared APIs on an isolated database
+        shell: bash
+        run: |
+          export DATA_DIR="$(mktemp -d)"
+          export PORT=3000
+          unset DATABASE_URL
+          npm start > /tmp/giver-abuse-server.log 2>&1 &
+          server=$!
+          trap 'kill "$server" 2>/dev/null || true; rm -rf "$DATA_DIR"' EXIT
+          for attempt in $(seq 1 60); do
+            if curl --fail --silent http://127.0.0.1:3000/api/health > /dev/null; then
+              break
+            fi
+            sleep 1
+          done
+          curl --fail --silent http://127.0.0.1:3000/api/health > /dev/null
+          node scripts/verify-abuse-controls.mjs
+          node scripts/verify-security.mjs
+          node scripts/verify-recovery.mjs

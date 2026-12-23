@@ -3,6 +3,7 @@ import { sql, sqlOne, withTransaction } from "@/lib/db";
 import { error, json, readJson } from "@/lib/http";
 import { normalizeHandle } from "@/lib/text";
 import { blockedEitherWay } from "@/lib/social";
+import { socialRateResponse } from "@/lib/social-abuse";
 
 export async function POST(request: Request, context: { params: Promise<{ handle: string }> }) {
   const session = await requireUser(request, { mutate: true });
@@ -19,6 +20,8 @@ export async function POST(request: Request, context: { params: Promise<{ handle
 
   if (action === "follow") {
     if (await blockedEitherWay(session.user.id, target.id)) return error("Account not found.", 404);
+    const limited = await socialRateResponse(session.user, "follow", target.id);
+    if (limited) return limited;
     const status = target.visibility === "approved" ? "pending" : "accepted";
     const result = await sqlOne<{ status: "accepted" | "pending" }>(
       `insert into follows (follower_id, followee_id, status) values ($1, $2, $3)
