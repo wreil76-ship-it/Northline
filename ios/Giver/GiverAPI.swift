@@ -585,6 +585,7 @@ private final class NoRedirects: NSObject, URLSessionTaskDelegate, Sendable {
     }
     func setCabinMembership(_ id: String, joined: Bool) async throws -> Cabin {
         guard Cabin.validID(id) else { throw APIError(status: 400, message: "Invalid Cabin.") }
+        if csrf == nil { _ = try await viewer() }
         let generation = sessionGeneration
         let result: CabinMembershipResponse = try await write("/api/cabins/\(id)", [String: String](), method: joined ? "POST" : "DELETE")
         guard generation == sessionGeneration, !Task.isCancelled else { throw CancellationError() }
@@ -614,7 +615,10 @@ private final class NoRedirects: NSObject, URLSessionTaskDelegate, Sendable {
         let payload = Input(body: body, replyControl: replyControl, mediaId: mediaId, replyToId: replyToId, quoteOfId: quoteOfId, giphyId: giphyId, photoIds: photoIds)
         if let cabinId {
             // No fallback to the regular composer if the server is older.
+            if csrf == nil { _ = try await viewer() }
+            let generation = sessionGeneration
             let result: PostResponse = try await write("/api/cabins/\(cabinId)/posts", payload)
+            guard generation == sessionGeneration, !Task.isCancelled else { throw CancellationError() }
             guard result.post.cabinId == cabinId else { throw URLError(.cannotDecodeContentData) }
         } else {
             let _: Reply = try await write("/api/posts", payload)
