@@ -351,7 +351,7 @@ private final class FollowListContractProtocol: URLProtocol {
         if request.httpMethod != "GET" || request.value(forHTTPHeaderField: "Accept") != "application/json" {
             status = 400; payload = #"{"error":"Expected JSON GET"}"#
         } else if url.path == "/api/users/tester/following" && url.query == "page=2" {
-            payload = #"{"members":[{"id":"demo-one","handle":"memberone","displayName":"Member One","avatarColor":"#123456","avatarUrl":"/api/avatars/memberone"}],"page":2,"hasNext":true}"#
+            payload = ##"{"members":[{"id":"demo-one","handle":"memberone","displayName":"Member One","avatarColor":"#123456","avatarUrl":"/api/avatars/memberone"}],"page":2,"hasNext":true}"##
         } else if url.path == "/api/users/tester/followers" && url.query == "page=1" {
             payload = #"{"members":[],"page":1,"hasNext":false}"#
         } else {
