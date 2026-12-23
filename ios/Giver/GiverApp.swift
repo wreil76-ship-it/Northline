@@ -2687,6 +2687,25 @@ struct ProfileScreen: View {
                     if data.posts.isEmpty { Text("Nothing here yet.").padding(16).foregroundStyle(GiverColors.muted) }
                     if let viewer = model.member {
                         ForEach(data.posts.filter { !model.deletedPostIDs.contains($0.id) }) { post in
+                            if mode == "posts" && post.replyToId == nil && post.hidden != true && post.removed != true {
+                                let pinned = data.profile.pinnedPostId == post.id
+                                if pinned || (data.profile.pinning == true && post.author.id == viewer.id && viewer.id == member.id) {
+                                    HStack {
+                                        if pinned { Label("Pinned post", systemImage: "pin.fill").font(.caption.bold()).foregroundStyle(GiverColors.muted) }
+                                        Spacer()
+                                        if data.profile.pinning == true && post.author.id == viewer.id && viewer.id == member.id {
+                                            Button(pinned ? "Unpin from profile" : "Pin to profile") {
+                                                busy = true
+                                                Task {
+                                                    defer { busy = false }
+                                                    do { try await model.api.setPinnedPost(post.id, pinned: !pinned); await load() }
+                                                    catch { model.present(error) }
+                                                }
+                                            }.font(.subheadline).disabled(busy)
+                                        }
+                                    }.padding(.horizontal, 16).padding(.vertical, 6)
+                                }
+                            }
                             PostTile(model: model, member: viewer, post: post, didBlock: { _ in Task { await load() } })
                             Divider()
                         }
