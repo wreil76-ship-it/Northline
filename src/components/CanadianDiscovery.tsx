@@ -1,11 +1,12 @@
 "use client";
 
 import Link from "next/link";
+import { FounderBadge } from "@/components/FounderBadge";
 import { useEffect, useState } from "react";
 import { Avatar } from "@/components/Avatar";
 import { api } from "@/lib/client";
 
-type Person = { id: string; handle: string; displayName: string; avatarColor: string; avatarUrl: string | null };
+type Person = { id: string; handle: string; displayName: string; founderBadge?: boolean; avatarColor: string; avatarUrl: string | null };
 type Discovery = { tags: Array<{ tag: string }>; people: Person[] };
 
 export function CanadianDiscovery({ accountId }: { accountId: string }) {
@@ -38,7 +39,7 @@ export function CanadianDiscovery({ accountId }: { accountId: string }) {
         {data.people.length === 0 ? <p className="small muted">No suggestions yet. Check back as Giv’er grows.</p> :
           data.people.map((person) => <Link key={person.id} href={`/u/${person.handle}`} className="row" style={{ padding: "8px 0" }}>
             <Avatar name={person.displayName} color={person.avatarColor} src={person.avatarUrl} />
-            <div style={{ minWidth: 0, overflowWrap: "anywhere" }}><b>{person.displayName}</b><div className="small muted">@{person.handle}</div></div>
+            <div style={{ minWidth: 0, overflowWrap: "anywhere" }}><b>{person.displayName}</b> <FounderBadge earned={person.founderBadge} /><div className="small muted">@{person.handle}</div></div>
           </Link>)}
         <p className="small muted">Suggestions rotate daily. Tap an account to view its profile and choose whether to follow.</p>
       </>}

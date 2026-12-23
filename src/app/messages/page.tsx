@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { FounderBadge } from "@/components/FounderBadge";
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { Avatar } from "@/components/Avatar";
@@ -59,7 +60,7 @@ export default function MessagesPage() {
       {entries?.length ? <nav aria-label="Recent conversations">
         {entries.map((person) => <Link className="follow-list-person" key={person.handle} href={`/messages/${encodeURIComponent(person.handle)}`}>
           <Avatar name={person.displayName} color={person.avatarColor} src={person.avatarUrl} />
-          <span className="dm-name"><b>{person.displayName}</b> <span className="small muted">@{person.handle}</span>{person.unread ? <span className="dm-badge">New</span> : null}</span>
+          <span className="dm-name"><b>{person.displayName}</b> <FounderBadge earned={person.founderBadge} /> <span className="small muted">@{person.handle}</span>{person.unread ? <span className="dm-badge">New</span> : null}</span>
           <time className="small muted dm-time" dateTime={person.updatedAt}>{new Date(person.updatedAt).toLocaleDateString()}</time>
         </Link>)}
       </nav> : null}

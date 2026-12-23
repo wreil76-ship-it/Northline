@@ -1,5 +1,6 @@
 import { isResponse, requireUser } from "@/lib/guard";
-import { sql } from "@/lib/db";
+import { sql, withTransaction } from "@/lib/db";
+import { lockFounderState } from "@/lib/founder-badges";
 import { clearSessionCookie, error, json, readJson } from "@/lib/http";
 import { deleteUpload } from "@/lib/uploads";
 
@@ -11,7 +12,10 @@ export async function DELETE(request: Request) {
     return error("Type your handle to confirm deletion.", 400);
   }
   const owned = await sql<{ id: string }>("select id from media where owner_id = $1", [session.user.id]);
-  await sql("delete from users where id = $1", [session.user.id]);
+  await withTransaction(async (query) => {
+    await lockFounderState(query);
+    await query("delete from users where id = $1", [session.user.id]);
+  });
   for (const row of owned) await deleteUpload(row.id);
   const response = json({ ok: true });
   clearSessionCookie(response, request);
