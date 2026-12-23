@@ -25,6 +25,17 @@ final class PushContractTests: XCTestCase {
         XCTAssertEqual(payload["radar"] as? Bool, true)
         XCTAssertEqual(payload["reply"] as? Bool, false)
     }
+    func testProfilePinBackwardCompatibility() throws {
+        let legacy = try JSONDecoder().decode(Profile.self, from: Data(#"{"displayName":"Member","handle":"member","bio":"","canView":true}"#.utf8))
+        XCTAssertNil(legacy.pinning)
+        XCTAssertNil(legacy.pinnedPostId)
+        let profile = try JSONDecoder().decode(Profile.self, from: Data(#"{"displayName":"Member","handle":"member","bio":"","canView":true,"pinning":true,"pinnedPostId":"00000000-0000-4000-8000-000000000007"}"#.utf8))
+        XCTAssertEqual(profile.pinning, true)
+        XCTAssertEqual(profile.pinnedPostId, "00000000-0000-4000-8000-000000000007")
+        let restricted = try JSONDecoder().decode(Profile.self, from: Data(#"{"displayName":"Member","handle":"member","bio":"","canView":false,"pinning":true,"pinnedPostId":null}"#.utf8))
+        XCTAssertNil(restricted.pinnedPostId)
+        XCTAssertFalse(restricted.canView)
+    }
     func testSessionBoundRegistrationAndOptOutPayload() throws {
         let registration = PushRegistration(memberId: "synthetic-member", environment: "sandbox", token: "synthetic-token", dm: true, reply: false, follower: false)
         let encoded = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(registration)) as? [String: Any])
