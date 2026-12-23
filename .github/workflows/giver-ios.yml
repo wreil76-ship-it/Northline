@@ -66,6 +66,18 @@ jobs:
           sleep 5
           xcrun simctl io "$device" screenshot "$RUNNER_TEMP/GiverPreview/Admin.png"
           xcrun simctl terminate "$device" ca.joingiver.app
+          xcrun simctl launch "$device" ca.joingiver.app --giver-preview --giver-preview-welcome
+          sleep 5
+          xcrun simctl io "$device" screenshot "$RUNNER_TEMP/GiverPreview/Welcome.png"
+          xcrun simctl terminate "$device" ca.joingiver.app
+          xcrun simctl launch "$device" ca.joingiver.app --giver-preview --giver-preview-recovery
+          sleep 5
+          xcrun simctl io "$device" screenshot "$RUNNER_TEMP/GiverPreview/ForgotPassword.png"
+          xcrun simctl terminate "$device" ca.joingiver.app
+          xcrun simctl launch "$device" ca.joingiver.app --giver-preview --giver-preview-feedback
+          sleep 5
+          xcrun simctl io "$device" screenshot "$RUNNER_TEMP/GiverPreview/Feedback.png"
+          xcrun simctl terminate "$device" ca.joingiver.app
       - name: Upload synthetic preview screenshots
         if: steps.preview.outcome == 'success'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02

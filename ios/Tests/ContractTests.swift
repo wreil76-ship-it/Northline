@@ -254,3 +254,88 @@ extension ContractTests {
         XCTAssertNil(missing.attribution)
     }
 }
+
+
+extension ContractTests {
+    func testWelcomeChoicesOnlySelectFeedAndSharedLocationFilter() {
+        XCTAssertEqual(WelcomeDiscoveryChoice.canadianCampfire.feedTab, .campfire)
+        XCTAssertTrue(WelcomeDiscoveryChoice.canadianCampfire.canadaOnly)
+        XCTAssertEqual(WelcomeDiscoveryChoice.anywhere.feedTab, .latest)
+        XCTAssertFalse(WelcomeDiscoveryChoice.anywhere.canadaOnly)
+    }
+    func testFeedbackDraftOnlyIncludesTypedTextAndOptionalVersion() {
+        let draft = GiverFeedbackDraft(category: .bug, details: "  Tap is slow.  ", appVersion: nil)
+        XCTAssertTrue(draft.isValid)
+        XCTAssertEqual(draft.body, "Tap is slow.")
+        XCTAssertEqual(draft.subject, "Giv’er iPhone feedback: Report a bug")
+        XCTAssertTrue(draft.copyText.hasPrefix("To: " + GiverFeedbackDraft.recipient))
+        let detailed = GiverFeedbackDraft(category: .idea, details: "Feature", appVersion: "0.1.0 (test)")
+        XCTAssertEqual(detailed.body, "Feature\n\nApp version: 0.1.0 (test)")
+        XCTAssertFalse(GiverFeedbackDraft(category: .other, details: " ", appVersion: nil).isValid)
+        XCTAssertFalse(GiverFeedbackDraft(category: .other, details: String(repeating: "x", count: 2001), appVersion: nil).isValid)
+    }
+    func testEmailRecoveryOnlyEncodesAddressAndAcceptsGenericResponse() throws {
+        let input = EmailRecoveryInput(email: "test@example.invalid")
+        let body = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(input)) as? [String: String])
+        XCTAssertEqual(body, ["email": "test@example.invalid"])
+        let result = try JSONDecoder().decode(EmailRecoveryResult.self, from: Data(#"{"ok":true,"message":"If an eligible account uses that address, a link will arrive shortly."}"#.utf8))
+        XCTAssertTrue(result.ok)
+        XCTAssertTrue(result.message.hasPrefix("If"))
+        XCTAssertFalse(try JSONDecoder().decode(EmailRecoveryAvailability.self, from: Data(#"{"available":false}"#.utf8)).available)
+    }
+}
+
+
+private final class EmailRecoveryContractProtocol: URLProtocol {
+    private static let lock = NSLock()
+    private static var requests: [(String, String, String?, Data?)] = []
+    static func reset() { lock.lock(); defer { lock.unlock() }; requests = [] }
+    static func captured() -> [(String, String, String?, Data?)] { lock.lock(); defer { lock.unlock() }; return requests }
+    override class func canInit(with request: URLRequest) -> Bool { request.url?.host == "recovery.example.invalid" }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        guard let url = request.url else { return }
+        var body = request.httpBody
+        if body == nil, let stream = request.httpBodyStream {
+            stream.open(); defer { stream.close() }
+            var bytes = [UInt8](repeating: 0, count: 1024)
+            var read = Data()
+            while stream.hasBytesAvailable {
+                let n = stream.read(&bytes, maxLength: bytes.count)
+                if n <= 0 { break }
+                read.append(contentsOf: bytes.prefix(n))
+            }
+            body = read
+        }
+        Self.lock.lock()
+        Self.requests.append((request.httpMethod ?? "", url.path, request.value(forHTTPHeaderField: "Origin"), body))
+        Self.lock.unlock()
+        let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!
+        let payload = request.httpMethod == "POST" ? #"{"ok":true,"message":"If an eligible account uses that address, a link will arrive shortly."}"# : #"{"available":true}"#
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data(payload.utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+    override func stopLoading() {}
+}
+
+extension ContractTests {
+    @MainActor func testEmailRecoveryEntryMakesOnlyExpectedAnonymousRequests() async throws {
+        EmailRecoveryContractProtocol.reset()
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [EmailRecoveryContractProtocol.self]
+        let api = GiverAPI(base: URL(string: "https://recovery.example.invalid")!, configuration: configuration)
+        let available = try await api.emailRecoveryAvailable()
+        XCTAssertTrue(available)
+        let notice = try await api.requestEmailReset(email: "  synthetic@example.invalid ")
+        XCTAssertEqual(notice, "If an eligible account uses that address, a link will arrive shortly.")
+        let requests = EmailRecoveryContractProtocol.captured()
+        XCTAssertEqual(requests.count, 2)
+        XCTAssertEqual(requests.map { $0.0 }, ["GET", "POST"])
+        XCTAssertEqual(requests.map { $0.1 }, ["/api/auth/forgot", "/api/auth/forgot"])
+        XCTAssertEqual(requests[1].2, "https://recovery.example.invalid")
+        let body = try XCTUnwrap(requests[1].3)
+        let payload = try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [String: String])
+        XCTAssertEqual(payload, ["email": "synthetic@example.invalid"])
+    }
+}
