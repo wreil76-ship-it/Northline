@@ -2,6 +2,7 @@ import { isResponse, requireUser } from "@/lib/guard";
 import { error, json, readJson } from "@/lib/http";
 import { hitRateLimit } from "@/lib/rate-limit";
 import { createPost } from "@/lib/social";
+import { scheduleNativePush } from "@/lib/native-push";
 import { cleanText } from "@/lib/text";
 
 export async function POST(request: Request) {
@@ -27,5 +28,6 @@ export async function POST(request: Request) {
     confirmPii: body.confirmPii === true,
   });
   if (result.error) return json({ error: result.error, piiFlags: result.piiFlags ?? [] }, result.status);
+  if (result.post?.replyToId) scheduleNativePush({ kind: "reply", id: result.post.id });
   return json({ post: result.post }, 201);
 }

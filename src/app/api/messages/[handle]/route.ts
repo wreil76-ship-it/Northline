@@ -5,6 +5,7 @@ import { DM_MAX, type DirectMessage } from "@/lib/dm-types";
 import { isResponse, requireUser } from "@/lib/guard";
 import { error, json, readJson } from "@/lib/http";
 import { hitRateLimit } from "@/lib/rate-limit";
+import { scheduleNativePush } from "@/lib/native-push";
 import { cleanText } from "@/lib/text";
 
 type Context = { params: Promise<{ handle: string }> };
@@ -78,5 +79,6 @@ export async function POST(request: Request, context: Context) {
     );
     return rows[0];
   });
+  if (message) scheduleNativePush({ kind: "dm", id: message.id });
   return message ? json({ message }, 201) : error("This account isn’t accepting messages from you.", 403);
 }
