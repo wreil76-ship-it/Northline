@@ -4,17 +4,19 @@ import { sqlOne } from "@/lib/db";
 import { blockedEitherWay } from "@/lib/social";
 import { normalizeHandle } from "@/lib/text";
 import { readUpload } from "@/lib/uploads";
+import { ageRestricted, publicAgeSql } from "@/lib/age-policy";
 
 export async function GET(request: Request, context: { params: Promise<{ handle: string }> }) {
   const session = await getSession(request);
   if (!session) return new Response("Sign in required", { status: 401 });
+  if (ageRestricted(session.user)) return new Response("Unavailable", { status: 403 });
 
   const handle = normalizeHandle((await context.params).handle);
   const user = await sqlOne<{
     id: string;
     avatar_id: string | null;
     suspended: boolean;
-  }>("select id, avatar_id, suspended from users where handle = $1", [handle]);
+  }>(`select id, avatar_id, suspended from users u where handle = $1 and (${publicAgeSql("u")} or id=$2)`, [handle, session.user.id]);
   if (!user?.avatar_id) return new Response("Not found", { status: 404 });
 
   const admin = await isAdminUser(session.user);

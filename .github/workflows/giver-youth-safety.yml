@@ -1,0 +1,71 @@
+name: Giv’er age eligibility and protected feed
+on:
+  pull_request:
+    paths:
+      - 'src/**'
+      - 'migrations/023_youth_eligibility.sql'
+      - 'scripts/verify-youth-safety.mjs'
+      - 'scripts/verify-age-boundaries.mjs'
+      - 'scripts/verify-youth-browser.mjs'
+      - '.github/workflows/giver-youth-safety.yml'
+permissions:
+  contents: read
+jobs:
+  youth-gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - run: npm ci && npm run typecheck && npm run build
+      - name: Exact age boundary and rollback policy unit tests
+        run: node --experimental-strip-types scripts/verify-age-boundaries.mjs
+      - name: Check disabled default and restricted pilot
+        run: |
+          export DATA_DIR="$(mktemp -d)" PORT=3000 BASE_URL=http://127.0.0.1:3000 ADMIN_HANDLES='youthowner,unusedowner'
+          export VERIFY_YOUTH_SECRET="$(node -e 'process.stdout.write(require("crypto").randomBytes(18).toString("base64url")+"Aa1")')"
+          unset DATABASE_URL FLY_APP_NAME CURSOR_APP_ID
+          launch() {
+            node scripts/start.mjs > /tmp/giver-youth-check.log 2>&1 &
+            server=$!
+            for attempt in $(seq 1 60); do
+              if curl --fail --silent --connect-timeout 2 --max-time 5 "$BASE_URL/api/health" >/dev/null; then break; fi
+              sleep 1
+            done
+            curl --fail --silent --connect-timeout 2 --max-time 5 "$BASE_URL/api/health" >/dev/null
+          }
+          trap 'status=$?; if [ "$status" -ne 0 ]; then tail -n 35 /tmp/giver-youth-check.log; fi; kill "$server" 2>/dev/null || true; rm -rf "$DATA_DIR"; exit "$status"' EXIT
+          unset GIVER_YOUTH_SAFETY
+          node scripts/seed-isolated-owner.mjs youthowner
+          launch
+          node scripts/verify-youth-safety.mjs seed
+          kill "$server" 
+          wait "$server" || true
+          export GIVER_YOUTH_SAFETY=1
+          launch
+          node scripts/verify-youth-safety.mjs enabled
+          kill "$server"
+          wait "$server" || true
+          unset GIVER_YOUTH_SAFETY
+          launch
+          node scripts/verify-youth-safety.mjs rollback
+
+      - name: Install isolated mobile browser driver
+        run: |
+          mkdir -p "$RUNNER_TEMP/giver-youth-browser"
+          npm install --prefix "$RUNNER_TEMP/giver-youth-browser" --no-save --package-lock=false playwright@1.64.1
+          "$RUNNER_TEMP/giver-youth-browser/node_modules/.bin/playwright" install chromium --with-deps
+      - name: Check actual protected mobile website UI
+        shell: bash
+        run: |
+          export DATA_DIR="$(mktemp -d)" PORT=3118 BASE_URL=http://127.0.0.1:3118 ADMIN_HANDLES=uiowner GIVER_YOUTH_SAFETY=1
+          unset DATABASE_URL FLY_APP_NAME CURSOR_APP_ID
+          node scripts/seed-isolated-owner.mjs uiowner
+          node scripts/start.mjs > /tmp/giver-youth-browser.log 2>&1 &
+          server=$!
+          trap 'status=$?; if [ "$status" -ne 0 ]; then tail -n 30 /tmp/giver-youth-browser.log; fi; kill "$server" 2>/dev/null || true; rm -rf "$DATA_DIR"; exit "$status"' EXIT
+          for attempt in $(seq 1 60); do
+            if curl --fail --silent --connect-timeout 2 --max-time 5 "$BASE_URL/api/health" >/dev/null; then break; fi
+            sleep 1
+          done
+          curl --fail --silent --connect-timeout 2 --max-time 5 "$BASE_URL/api/health" >/dev/null
+          PLAYWRIGHT_DRIVER_PATH="$RUNNER_TEMP/giver-youth-browser" node scripts/verify-youth-browser.mjs

@@ -2,6 +2,7 @@ import { isResponse, requireUser } from "@/lib/guard";
 import { sql } from "@/lib/db";
 import { json } from "@/lib/http";
 import { avatarUrl } from "@/lib/avatar-url";
+import { publicAgeSql } from "@/lib/age-policy";
 
 export async function GET(request: Request) {
   const session = await requireUser(request);
@@ -15,7 +16,7 @@ export async function GET(request: Request) {
   }>(
     `select u.handle, u.display_name, u.avatar_color, u.avatar_id, f.created_at
      from follows f join users u on u.id = f.follower_id
-     where f.followee_id = $1 and f.status = 'pending'
+     where f.followee_id = $1 and f.status = 'pending' and not u.suspended and ${publicAgeSql("u")}
      order by f.created_at desc`,
     [session.user.id],
   );
