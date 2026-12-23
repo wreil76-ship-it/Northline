@@ -1,0 +1,113 @@
+import SwiftUI
+import UIKit
+
+// UITextView exposes selection and marked text on iOS 17, where SwiftUI
+// TextEditor does not yet expose a caret range.
+struct MentionTextEditor: UIViewRepresentable {
+    @Binding var text: String
+    @Binding var selection: NSRange
+    let label: String
+    var enabled: Bool
+
+    func makeUIView(context: Context) -> UITextView {
+        let view = UITextView()
+        view.backgroundColor = .clear
+        view.font = .preferredFont(forTextStyle: .body)
+        view.adjustsFontForContentSizeCategory = true
+        view.textColor = .label
+        view.accessibilityLabel = label
+        view.text = text
+        view.selectedRange = selection
+        view.delegate = context.coordinator
+        return view
+    }
+
+    func updateUIView(_ view: UITextView, context: Context) {
+        context.coordinator.parent = self
+        view.isEditable = enabled
+        guard view.markedTextRange == nil else { return }
+        context.coordinator.setting = true
+        defer { context.coordinator.setting = false }
+        if view.text != text {
+            view.text = text
+            if NSMaxRange(selection) <= (text as NSString).length { view.selectedRange = selection }
+        }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    final class Coordinator: NSObject, UITextViewDelegate {
+        var parent: MentionTextEditor
+        var setting = false
+        init(_ parent: MentionTextEditor) { self.parent = parent }
+        func textViewDidChange(_ textView: UITextView) {
+            guard !setting else { return }
+            parent.text = textView.text ?? ""
+            parent.selection = textView.markedTextRange == nil ? textView.selectedRange : NSRange(location: 0, length: 0)
+        }
+        func textViewDidChangeSelection(_ textView: UITextView) {
+            guard !setting, textView.markedTextRange == nil else { return }
+            parent.selection = textView.selectedRange
+        }
+    }
+}
+
+private struct MentionProfileTarget: Identifiable {
+    let handle: String
+    var id: String { handle }
+}
+
+struct MentionPostText: View {
+    @ObservedObject var model: AppModel
+    let value: String
+    @State private var target: MentionProfileTarget?
+    var body: some View {
+        Text(linkified(value, mentions: true))
+            .environment(\.openURL, OpenURLAction { url in
+                if let handle = mentionProfileHandle(url) {
+                    target = MentionProfileTarget(handle: handle)
+                    return .handled
+                }
+                if ["https", "http"].contains(url.scheme?.lowercased() ?? "") { return .systemAction }
+                return .discarded
+            })
+            .sheet(item: $target) { person in
+                NavigationStack {
+                    MentionProfileScreen(model: model, handle: person.handle)
+                }
+            }
+    }
+}
+
+private struct MentionProfileScreen: View {
+    @ObservedObject var model: AppModel
+    let handle: String
+    @Environment(\.dismiss) private var dismiss
+    @State private var profileMember: Member?
+    @State private var finished = false
+
+    var body: some View {
+        Group {
+            if let profileMember { AnyView(ProfileScreen(model: model, member: profileMember)) }
+            else if finished { Text("This profile is unavailable.").padding() }
+            else { ProgressView("Opening profile…").padding() }
+        }
+        .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Close") { dismiss() } } }
+        .task(id: handle) {
+            profileMember = nil; finished = false
+            let viewer = model.member?.id
+            defer { if !Task.isCancelled { finished = true } }
+            do {
+                let profile = try await model.api.profile(handle).profile
+                guard !Task.isCancelled, viewer != nil, model.member?.id == viewer,
+                      profile.canView, profile.handle == handle, let id = profile.id, UUID(uuidString: id) != nil else { return }
+                profileMember = Member(id: id, handle: profile.handle, displayName: profile.displayName,
+                    avatarColor: profile.avatarColor, avatarUrl: profile.avatarUrl, followStatus: profile.followStatus,
+                    province: profile.province, replyPolicy: nil, dmPolicy: nil, warningNote: nil, role: nil,
+                    isAdmin: nil, founderBadge: profile.founderBadge, agePolicy: nil)
+            } catch {
+                if (error as? APIError)?.status == 401 { model.present(error) }
+            }
+        }
+    }
+}

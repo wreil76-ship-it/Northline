@@ -154,7 +154,8 @@ struct CanadianDiscoveryResponse: Decodable {
     let people: [Member]
 }
 struct AlertEntry: Decodable, Identifiable {
-    let id, kind, postId, handle, displayName, createdAt: String
+    let id, kind, handle, displayName, createdAt: String
+    let postId: String?
     let avatarUrl, avatarColor, reaction: String?
     let unread: Bool
     let founderBadge: Bool?
@@ -166,7 +167,7 @@ struct AlertEntry: Decodable, Identifiable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decode(String.self, forKey: .id)
         kind = try c.decode(String.self, forKey: .kind)
-        postId = try c.decode(String.self, forKey: .postId)
+        postId = try c.decodeIfPresent(String.self, forKey: .postId)
         createdAt = try c.decode(String.self, forKey: .createdAt)
         unread = try c.decodeIfPresent(Bool.self, forKey: .unread) ?? false
         handle = try c.decodeIfPresent(String.self, forKey: .handle) ?? ""
@@ -183,12 +184,17 @@ struct AlertEntry: Decodable, Identifiable {
               UUID(uuidString: actorProfile.id) != nil else { return nil }
         return actorProfile
     }
-    var conversationID: String? { UUID(uuidString: postId) == nil ? nil : postId }
+    var conversationID: String? {
+        guard kind != "follower", let postId, UUID(uuidString: postId) != nil else { return nil }
+        return postId
+    }
+    var followerDestination: Member? { kind == "follower" ? authorizedActor : nil }
     var action: String {
         switch kind {
         case "reply": return "replied to your post"
         case "mention": return "mentioned you"
         case "boost": return "boosted your post"
+        case "follower": return "followed you"
         case "reaction": return reaction == "like" ? "liked your post" : "reacted to your post"
         default: return "reacted to your post"
         }
@@ -607,6 +613,13 @@ private final class NoRedirects: NSObject, URLSessionTaskDelegate, Sendable {
     func search(_ q: String) async throws -> SearchResponse {
         try await read("/api/search", query: [.init(name: "q", value: q)])
     }
+    func mentionSuggestions(_ query: String) async throws -> [MentionSuggestion] {
+        guard query.range(of: "^[a-z0-9._]{1,20}$", options: [.regularExpression, .caseInsensitive]) != nil else { return [] }
+        let generation = sessionGeneration
+        let response: MentionResponse = try await read("/api/mentions", query: [.init(name: "q", value: query.lowercased())])
+        guard generation == sessionGeneration, !Task.isCancelled else { throw CancellationError() }
+        return Array(response.people.filter(\.valid).prefix(8))
+    }
     func canadianDiscovery() async throws -> CanadianDiscoveryResponse {
         let generation = sessionGeneration
         let response: CanadianDiscoveryResponse = try await read("/api/discovery")
@@ -628,13 +641,13 @@ private final class NoRedirects: NSObject, URLSessionTaskDelegate, Sendable {
         let _: Reply = try await write("/api/push", PushRegistration(memberId: memberId, environment: environment, token: token,
             dm: preferences.dm, reply: preferences.reply, follower: preferences.follower))
     }
-    func alerts() async throws -> AlertInbox { try await read("/api/notifications") }
+    func alerts() async throws -> AlertInbox { try await read("/api/notifications", query: [.init(name: "followers", value: "1")]) }
     func alertCount() async throws -> Int {
-        let count: AlertCount = try await read("/api/notifications", query: [.init(name: "unread", value: "1")])
+        let count: AlertCount = try await read("/api/notifications", query: [.init(name: "unread", value: "1"), .init(name: "followers", value: "1")])
         return count.unread
     }
     func markAlerts(_ through: String) async throws {
-        let _: Reply = try await write("/api/notifications", ["through": through])
+        let _: Reply = try await write("/api/notifications", ["through": through], query: [.init(name: "followers", value: "1")])
     }
     func dmCount() async throws -> Int {
         let count: DMCount = try await read("/api/dm-unread")
@@ -837,9 +850,9 @@ private final class NoRedirects: NSObject, URLSessionTaskDelegate, Sendable {
     private func read<T: Decodable & Sendable>(_ path: String, query: [URLQueryItem] = []) async throws -> T {
         try await send(path, query: query)
     }
-    private func write<T: Decodable & Sendable, Payload: Encodable>(_ path: String, _ payload: Payload, protected: Bool = true, method: String = "POST") async throws -> T {
+    private func write<T: Decodable & Sendable, Payload: Encodable>(_ path: String, _ payload: Payload, protected: Bool = true, method: String = "POST", query: [URLQueryItem] = []) async throws -> T {
         if protected && csrf == nil { _ = try await viewer() }
-        return try await send(path, body: JSONEncoder().encode(payload), protected: protected, method: method)
+        return try await send(path, query: query, body: JSONEncoder().encode(payload), protected: protected, method: method)
     }
     private func send<T: Decodable & Sendable>(_ path: String, query: [URLQueryItem] = [], body: Data? = nil,
                                      protected: Bool = false, method: String = "GET") async throws -> T {
