@@ -78,7 +78,7 @@ async function signup(handle) {
   const {user}=await call(jar,"/api/me");
   return {jar,handle,id:user.id,recoveryCodes};
 }
-const token="ab".repeat(32), off={dm:false,reply:false,follower:false};
+const token="ab".repeat(32), off={dm:false,reply:false,follower:false,radar:false};
 const prefs=(member,flags,options={})=>({ ...flags, memberId:member.id, environment:"sandbox",token,...options });
 const push=(member,flags,expected=200,options={})=>call(member.jar,"/api/push","POST",prefs(member,flags,options),expected);
 const relate=(member,peer,action,expected=200)=>call(member.jar,"/api/users/"+peer.handle+"/relate","POST",{action},expected);
@@ -131,6 +131,23 @@ try {
     await relate(sender,receiver,"unfollow");
     await relate(sender,receiver,"follow");
     await sleep(300);assert.equal((await sent()).length,3); // rapid re-follow does not produce another push
+    await push(receiver,off);
+    await push(receiver,{...off,radar:true});
+    await relate(receiver,sender,"radar-on",403); // not following
+    await relate(receiver,sender,"follow");
+    await call(sender.jar,"/api/posts","POST",{body:"Before radar"},201);
+    await sleep(400);assert.equal((await sent()).length,3);
+    await relate(receiver,sender,"radar-on");
+    await call(sender.jar,"/api/posts","POST",{body:"PRIVATE_RADAR_EXAMPLE"},201);
+    assert.deepEqual((await waitFor(4)).body,{aps:{alert:{title:"Giv’er",body:"Someone on your radar has posted."}},kind:"radar"});
+    await push(receiver,off);await push(receiver,{...off,radar:true});
+    await relate(receiver,sender,"radar-off");
+    await call(sender.jar,"/api/posts","POST",{body:"After radar turned off"},201);
+    await sleep(400);assert.equal((await sent()).length,4);
+    await relate(receiver,sender,"radar-on");
+    await relate(receiver,sender,"mute");
+    await call(sender.jar,"/api/posts","POST",{body:"After mute"},201);
+    await sleep(400);assert.equal((await sent()).length,4);
     await call(receiver.jar,"/api/auth/logout","POST",{});
     await call(receiver.jar,"/api/push","GET",undefined,401);
     await push(sender,{...off,dm:true}); // revoked token can now be rebound
@@ -144,7 +161,7 @@ try {
   }
   console.log("Native push checks passed: isolated mock; opt-in, same-origin, ownership, environment, preferences, content privacy, throttling, mute, dedup, logout and reset.");
 }catch(e){
-  console.error(e.message);console.error(logs.split("\n").filter(l=>/error|failed|ready/i.test(l) && !/BEGIN PRIVATE KEY|PRIVATE_EXAMPLE_CONTENT|giver\.test/.test(l)).slice(-15).join("\n"));process.exitCode=1;
+  console.error(e.stack);console.error(logs.split("\n").filter(l=>/error|failed|ready/i.test(l) && !/BEGIN PRIVATE KEY|PRIVATE_EXAMPLE_CONTENT|giver\.test/.test(l)).slice(-15).join("\n"));process.exitCode=1;
 }finally{
   next.kill("SIGTERM");await Promise.race([new Promise(done=>next.once("exit",done)),sleep(2500)]);if(next.exitCode===null)next.kill("SIGKILL");await rm(dir,{recursive:true,force:true});
 }

@@ -19,6 +19,7 @@ function detail(item: Notification) {
     case "mention": return "tagged you in a post";
     case "boost": return "boosted your post";
     case "follower": return "followed you";
+    case "radar": return "posted · On my radar";
   }
 }
 
@@ -33,7 +34,7 @@ function Inbox() {
 
   useEffect(() => {
     const controller = new AbortController();
-    void api<NotificationInbox>("/api/notifications?followers=1", { signal: controller.signal, cache: "no-store" })
+    void api<NotificationInbox>("/api/notifications?followers=1&radar=1", { signal: controller.signal, cache: "no-store" })
       .then((inbox) => { if (!controller.signal.aborted) setData(inbox); })
       .catch((err: Error) => { if (!controller.signal.aborted) setError(err.message); })
       .finally(() => { if (!controller.signal.aborted) setLoading(false); });
@@ -51,7 +52,7 @@ function Inbox() {
     setError("");
     setMarking(true);
     try {
-      await api("/api/notifications?followers=1", { method: "POST", body: JSON.stringify({ through: data.through }) });
+      await api("/api/notifications?followers=1&radar=1", { method: "POST", body: JSON.stringify({ through: data.through }) });
       setData({ ...data, items: data.items.map((item) => ({ ...item, unread: false })) });
       setStatus("Notifications marked as read.");
       window.dispatchEvent(new Event(NOTIFICATIONS_READ_EVENT));
@@ -74,7 +75,7 @@ function Inbox() {
           </button>
         </div>
       </div>
-      <p className="panel small muted">Recent likes, reactions, replies, tags, boosts and new followers. Messages have their own inbox.</p>
+      <p className="panel small muted">Recent likes, reactions, replies, tags, boosts, new followers and Radar posts. Messages have their own inbox.</p>
       <div className="sr-only" role="status">{status}</div>
       {error ? <p className="panel error" role="alert">{error}</p> : null}
       {loading && !data ? <p className="empty" role="status">Loading notifications…</p> : null}

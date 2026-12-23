@@ -10,6 +10,8 @@ on:
       - 'src/app/notifications/**'
       - 'src/components/AppFrame.tsx'
       - 'migrations/025_follower_alerts.sql'
+      - 'migrations/100_radar_alerts.sql'
+      - 'scripts/verify-radar-alerts.mjs'
       - 'scripts/verify-follower-alerts.mjs'
       - 'scripts/verify-native-push.mjs'
       - '.github/workflows/follower-alerts.yml'
@@ -30,5 +32,7 @@ jobs:
           "$RUNNER_TEMP/giver-follower-browser/node_modules/.bin/playwright" install chromium --with-deps
       - name: Verify follower activity, privacy and navigation
         run: PLAYWRIGHT_DRIVER_PATH="$RUNNER_TEMP/giver-follower-browser" node scripts/verify-follower-alerts.mjs
+      - name: Verify individual Radar alerts and mobile toggle
+        run: PLAYWRIGHT_DRIVER_PATH="$RUNNER_TEMP/giver-follower-browser" node scripts/verify-radar-alerts.mjs
       - name: Verify existing opt-in mock push and follower spam prevention
         run: node scripts/verify-native-push.mjs

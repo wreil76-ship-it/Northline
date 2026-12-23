@@ -2,7 +2,7 @@ import { isResponse, requireUser } from "@/lib/guard";
 import { error, json, readJson } from "@/lib/http";
 import { isNewAccount, socialRateResponse } from "@/lib/social-abuse";
 import { createPost } from "@/lib/social";
-import { scheduleNativePush } from "@/lib/native-push";
+import { scheduleNativePush, scheduleRadarPush } from "@/lib/native-push";
 import { publicationSafetyProblem } from "@/lib/publication-safety";
 import { cleanText, extractMentions } from "@/lib/text";
 
@@ -37,5 +37,6 @@ export async function POST(request: Request) {
   });
   if (result.error) return json({ error: result.error, piiFlags: result.piiFlags ?? [] }, result.status);
   if (result.post?.replyToId) scheduleNativePush({ kind: "reply", id: result.post.id });
+  else if (result.post && !result.post.hidden && !result.post.removed) scheduleRadarPush(result.post.id);
   return json({ post: result.post }, 201);
 }

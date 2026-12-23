@@ -48,6 +48,7 @@ export default async function CharterPage() {
       </ul>
       <h2>Notifications</h2>
       <p>Your private Notifications tab shows recent activity on your posts and tags you can see. It respects blocks and mutes. Giv’er saves when you last marked notifications as read so your unread count stays in sync across devices.</p>
+      <p>Radar is optional and private. When you place a person you follow on your radar, Giv’er saves that preference to show alerts for their new visible posts. It does not tell the person you selected them. Turning Radar off, muting, blocking or unfollowing clears that preference. You can export your own settings. Phone alerts require both Radar and optional device notification permission and may be limited during bursts of activity.</p>
       <p>Optional iPhone push notifications are off until you choose categories and permit them in iOS. To deliver an alert, Giv’er shares your device’s push token and a generic activity category with Apple’s notification service, not the person’s name, message, post, or account identifiers. You can turn each category off and sign out to unregister the device. Revoked or expired sessions no longer receive new notifications.</p>
       <h2>Advertising and third-party GIFs</h2>
       <p>
