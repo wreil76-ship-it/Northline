@@ -144,3 +144,37 @@ Before enabling, verify the sender domain with the email service and **disable o
 Existing signup addresses may not be verified or deliverable: email recovery proves possession of the currently stored mailbox by receiving and using the single-use link. Someone without access to that mailbox must use a saved recovery code. Responses do not disclose whether the account exists, whether it is suspended, or whether the provider accepted a message. If delivery fails, check the inbox/junk folder and retry later, or use a saved code.
 
 Run `node scripts/verify-email-recovery.mjs` for an isolated server and locally mocked delivery (never contacts Resend). Run `VERIFY_EMAIL_RECOVERY_DISABLED=1 node scripts/verify-email-recovery.mjs` to verify the disabled state. The existing `scripts/verify-recovery.mjs` continues to test recovery-code reset against an isolated local server.
+
+## Social abuse prevention
+
+The web and iPhone API share database-enforced rolling rate limits. The first
+24 hours of membership use lighter burst budgets while still allowing normal
+participation; mature accounts have higher limits:
+
+| Action | First 24 hours | Established |
+| --- | --- | --- |
+| Posts, replies and quotes | 10/minute, 60/hour | 20/minute, 180/hour |
+| Direct messages | 12/minute, 100/hour | 20/minute, 240/hour |
+| Follow requests | 30/10 minutes, 80/hour | 80/10 minutes, 250/hour |
+| Public reactions and boosts | 35/minute, 350/hour | 75/minute, 750/hour |
+| Distinct mentions in one post | 10 | 20 |
+
+Repeated follows of one account are limited to four requests/hour, and public
+reactions/boosts on one post to eight/minute, to reduce repeated notification
+abuse. HTTP 429 includes `Retry-After` in seconds and the JSON field
+`retryAfter`. Denied attempts do not consume other budgets in a compound
+check. Private bookmarks, unfollowing, blocking, muting, deleting one's own
+posts, and explicitly removing reactions remain available during these
+cooldowns. Existing report and login limits still apply.
+
+Admission uses transactional per-bucket locks to prevent races, retains the
+existing short-lived rate event counters, and cleans old rate data after one
+day during routine request housekeeping. Target identities in the new buckets
+are digested; no extra post text, DM text, contacts, fingerprint or GPS data
+is collected. There is no automated suspension or permanent reputation
+score. These caps reduce bursts; they cannot by themselves prove or prevent
+coordinated behavior across many accounts. Member reports remain important.
+
+On an isolated empty local server run `node scripts/verify-abuse-controls.mjs`
+to check concurrent limits, cooldowns, independent accounts and safe undo
+actions. Never run this against production.

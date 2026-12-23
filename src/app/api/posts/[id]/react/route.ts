@@ -2,6 +2,7 @@ import { isResponse, requireUser } from "@/lib/guard";
 import { error, json, readJson } from "@/lib/http";
 import { isReaction } from "@/lib/reactions";
 import { getPost, setPostReaction, toggleRelation } from "@/lib/social";
+import { socialRateResponse } from "@/lib/social-abuse";
 
 export async function POST(request: Request, context: { params: Promise<{ id: string }> }) {
   const session = await requireUser(request, { mutate: true });
@@ -14,6 +15,12 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
   }
   const post = await getPost(session.user, id);
   if (!post || post.removed) return error("Post not found.", 404);
+  // Bookmarks are private. Explicitly removing a reaction is a safety-friendly
+  // undo action and remains available even during a public interaction cooldown.
+  if (action !== "bookmark" && !(action === "reaction" && body?.reaction === null)) {
+    const limited = await socialRateResponse(session.user, "react", post.id);
+    if (limited) return limited;
+  }
   let active: boolean;
   if (action === "reaction") {
     const reaction = body?.reaction;
