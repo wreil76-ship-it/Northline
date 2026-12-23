@@ -82,14 +82,28 @@ function Inbox() {
         <ul className="notifications-list" aria-label="Recent activity">
           {data.items.map((item) => (
             <li key={item.id} data-unread={item.unread}>
-              <Link className="notification-row" href={`/p/${item.postId}`} prefetch={false}>
-                <Avatar name={item.displayName} color={item.avatarColor} src={item.avatarUrl} />
-                <span className="notification-description">
-                  <b>{item.displayName}</b> <FounderBadge earned={item.founderBadge} /> {detail(item)}
-                  <span className="small muted">@{item.handle} · <time dateTime={item.createdAt}>{timeAgo(item.createdAt)}</time></span>
-                </span>
-                {item.unread ? <span className="badge">New</span> : null}
-              </Link>
+              <div className="notification-row">
+                {item.actorProfile && item.actorProfile.handle === item.handle && /^[a-z0-9._]{3,20}$/.test(item.actorProfile.handle) ? (
+                  <Link href={`/u/${encodeURIComponent(item.actorProfile.handle)}`} prefetch={false}
+                    className="notification-actor" aria-label={`Open profile for @${item.actorProfile.handle}`}>
+                    <Avatar name={item.displayName} color={item.avatarColor} src={item.avatarUrl} />
+                    <span><b>{item.displayName}</b> <FounderBadge earned={item.founderBadge} />
+                      <span className="small muted">@{item.handle}</span></span>
+                  </Link>
+                ) : (
+                  <div className="notification-actor">
+                    <Avatar name={item.displayName} color={item.avatarColor} src={item.avatarUrl} />
+                    <span><b>{item.displayName}</b> <FounderBadge earned={item.founderBadge} />
+                      {item.handle ? <span className="small muted">@{item.handle}</span> : null}</span>
+                  </div>
+                )}
+                <Link className="notification-description" href={`/p/${item.postId}`} prefetch={false}
+                  aria-label={`Open conversation: ${detail(item)}`}>
+                  <span>{detail(item)}</span>
+                  <span className="small muted"><time dateTime={item.createdAt}>{timeAgo(item.createdAt)}</time></span>
+                  {item.unread ? <span className="badge notification-unread">New</span> : null}
+                </Link>
+              </div>
             </li>
           ))}
         </ul>
