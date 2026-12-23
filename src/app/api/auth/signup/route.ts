@@ -8,6 +8,7 @@ import { cleanText, isValidEmail, isValidHandle, normalizeHandle, passwordProble
 import { cleanLocation, isValidLocation } from "@/lib/location";
 import { applySignupBrowserCookie, browserLinkedToSuspension, linkSignupBrowser, signupBrowserToken } from "@/lib/signup-safety";
 import { assertSameOrigin } from "@/lib/http";
+import { agePolicyEnabled, parseAgeDeclaration } from "@/lib/age-policy";
 
 const COLORS = ["#8c3a45", "#2f6f62", "#3a4f8c", "#8a5a2b", "#2c6a7a", "#6a3d6e", "#3d4f6f"];
 
@@ -20,11 +21,15 @@ export async function POST(request: Request) {
   const body = await readJson(request);
   if (!body) return error("Invalid request.", 400);
 
+  const declaration = agePolicyEnabled() ? parseAgeDeclaration(body.birthDate) : null;
+  if (agePolicyEnabled() && !declaration) return error("Enter a valid birth date.", 422);
+  if (declaration?.band === "ineligible") return error("You are not eligible to create an account.", 403);
+  const teen = declaration?.band === "teen";
   const handle = normalizeHandle(body.handle);
   const displayName = cleanText(body.displayName, 50);
   const email = cleanText(body.email, 120).toLowerCase();
   const password = typeof body.password === "string" ? body.password : "";
-  const province = cleanLocation(body.location ?? body.province);
+  const province = teen ? "" : cleanLocation(body.location ?? body.province);
 
   if (!isValidHandle(handle)) return error("Handles use 3–20 letters, numbers, dots, or underscores.", 400);
   if (displayName.length < 2) return error("Enter a display name.", 400);
@@ -45,11 +50,18 @@ export async function POST(request: Request) {
       if (taken.length > 0) return "taken" as const;
       if (await browserLinkedToSuspension(query, existingBrowserToken)) return "restricted" as const;
       const rows = await query<SessionUser>(
-        `insert into users (handle, display_name, email, password_hash, province, avatar_color)
-         values ($1, $2, $3, $4, $5, $6)
+        `insert into users (handle, display_name, email, password_hash, province, avatar_color,
+           age_band, adult_eligible_on, visibility, hide_follow_lists, search_indexable, mention_policy, reply_policy, dm_policy)
+         values ($1, $2, $3, $4, $5, $6, $7, $8::date,
+           case when $9 then 'approved' else 'public' end, $9, not $9,
+           case when $9 then 'following' else 'everyone' end,
+           case when $9 then 'following' else 'everyone' end,
+           case when $9 then 'off' else 'following' end)
          returning id, handle, display_name, email, bio, province, role, avatar_color, avatar_id, visibility,
-           hide_follow_lists, search_indexable, mention_policy, reply_policy, suspended, warning_note, created_at`,
-        [handle, displayName, email, passwordHash, province || null, COLORS[Math.floor(Math.random() * COLORS.length)]],
+           hide_follow_lists, search_indexable, mention_policy, reply_policy, suspended, warning_note, created_at,
+           dm_policy, age_band, adult_eligible_on::text as adult_eligible_on`,
+        [handle, displayName, email, passwordHash, province || null, COLORS[Math.floor(Math.random() * COLORS.length)],
+          declaration?.band ?? "unknown", declaration?.adultEligibleOn ?? null, teen],
       );
       const created = rows[0];
       if (!created) return null;

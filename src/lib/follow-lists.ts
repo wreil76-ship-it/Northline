@@ -1,6 +1,7 @@
 import type { SessionUser } from "./auth";
 import { sql, sqlOne } from "./db";
 import { blockedEitherWay, isFollowing } from "./social";
+import { publicAgeSql } from "./age-policy";
 
 export type FollowDirection = "followers" | "following";
 type ListOwner = { id: string; handle: string; display_name: string; visibility: string; hide_follow_lists: boolean; suspended: boolean };
@@ -9,6 +10,7 @@ type ListedMember = { id: string; handle: string; display_name: string; avatar_c
 export async function canViewFollowLists(viewer: SessionUser, owner: ListOwner): Promise<boolean> {
   if (owner.suspended || await blockedEitherWay(viewer.id, owner.id)) return false;
   if (viewer.id === owner.id) return true;
+  if (!await sqlOne("select 1 from users u where id=$1 and " + publicAgeSql("u"), [owner.id])) return false;
   if (owner.hide_follow_lists) return false;
   return owner.visibility === "public" || await isFollowing(viewer.id, owner.id);
 }
@@ -18,7 +20,7 @@ function visibleFollowRows(direction: FollowDirection) {
   return `
     from follows f
     join users person on person.id = f.${personColumn}
-    where f.${ownerColumn} = $1 and f.status = 'accepted' and not person.suspended
+    where f.${ownerColumn} = $1 and f.status = 'accepted' and not person.suspended and ${publicAgeSql("person")}
       and not exists (
         select 1 from blocks b where (b.blocker_id = $2 and b.blocked_id = person.id)
           or (b.blocker_id = person.id and b.blocked_id = $2)

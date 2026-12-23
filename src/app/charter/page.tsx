@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import Link from "next/link";
+import { agePolicyEnabled } from "@/lib/age-policy";
 
 export const metadata: Metadata = {
   title: "Privacy & Safety Charter | Giv’er",
@@ -13,10 +14,14 @@ export default function CharterPage() {
     <article>
       <h1>Privacy & Safety Charter</h1>
       <p>
-        Giv'er is a chronological town square built in Canada and open to anyone, anywhere. The product is
+        Giv'er is a chronological town square built in Canada. The product is
         built around privacy, safety, and a refusal to sell attention. This charter describes the commitments
         the platform makes to the people who use it.
       </p>
+      {agePolicyEnabled() ? <section>
+        <h2>Age eligibility and younger members</h2>
+        <p>Giv’er is for ages 13 and older. Age eligibility is self-declared, not independently verified. We ask for your birth date to calculate an age band. The exact date is not saved; for teenagers we retain only the month when adult access can be reconsidered. Younger members’ account profiles are kept private. The protected 13–17 pilot shows only individually human-reviewed, age-appropriate text in the reviewed Campfire; it excludes replies, quotes, external links, visual media, general discovery, messaging, following and live broadcasting. Users can report reviewed posts, hide an author, and access their own account controls, recovery and deletion. Accounts without a declaration need to confirm eligibility before entering regular features.</p>
+      </section> : null}
       <h2>Privacy by default</h2>
       <ul>
         <li>We collect account details (including your email, handle and display name), content and attachments you share, direct messages, reactions, follows, blocks, safety actions, and session records to run the service.</li>

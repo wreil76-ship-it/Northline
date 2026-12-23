@@ -2,12 +2,13 @@ import { isResponse, requireUser } from "@/lib/guard";
 import { sql } from "@/lib/db";
 
 export async function GET(request: Request) {
-  const session = await requireUser(request);
+  const session = await requireUser(request, { accountOnly: true });
   if (isResponse(session)) return session;
   const userId = session.user.id;
   const [profile] = await sql(
     `select handle, display_name, email, bio, province, visibility, hide_follow_lists, search_indexable,
-            mention_policy, reply_policy, dm_policy, notifications_seen_at, created_at, avatar_id is not null as has_avatar
+            mention_policy, reply_policy, dm_policy, notifications_seen_at, created_at, avatar_id is not null as has_avatar,
+            age_band, adult_eligible_on::text as adult_eligible_on
      from users where id = $1`,
     [userId],
   );

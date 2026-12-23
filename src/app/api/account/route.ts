@@ -4,7 +4,7 @@ import { clearSessionCookie, error, json, readJson } from "@/lib/http";
 import { deleteUpload } from "@/lib/uploads";
 
 export async function DELETE(request: Request) {
-  const session = await requireUser(request, { mutate: true });
+  const session = await requireUser(request, { mutate: true, accountOnly: true });
   if (isResponse(session)) return session;
   const body = await readJson(request);
   if (body?.confirm !== session.user.handle) {
