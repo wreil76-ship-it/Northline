@@ -18,6 +18,7 @@ struct GiverAgeScreen: View {
         Form {
             if policy.access == .declare {
                 Section("Confirm your age") {
+                    if !policy.canRedeclare { Text("Eligibility checks are temporarily unavailable. Account controls remain available.") }
                     Text("Enter your birth date to determine which account features are available. We keep your age band and a coarse transition month, not your birth date. If a protected experience applies, your account becomes private and some existing access is limited.")
                 }
             } else if policy.access == .ineligible {

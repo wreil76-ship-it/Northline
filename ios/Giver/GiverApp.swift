@@ -2357,7 +2357,13 @@ final class GiverPreviewProtocol: URLProtocol, @unchecked Sendable {
         guard let url = request.url, let client else { return }
         let now = ISO8601DateFormatter().string(from: Date().addingTimeInterval(-120))
         let adminPreview = ProcessInfo.processInfo.arguments.contains("--giver-preview-admin")
-        let owner: [String: Any] = ["id": "demo-owner", "handle": "demo", "displayName": "Demo Member", "avatarColor": "#ad4756", "dmPolicy": "following", "isAdmin":adminPreview]
+        let youthPreview = ProcessInfo.processInfo.arguments.contains("--giver-preview-youth")
+        let declarePreview = ProcessInfo.processInfo.arguments.contains("--giver-preview-age-declare")
+        var owner: [String: Any] = ["id": "demo-owner", "handle": "demo", "displayName": "Demo Member", "avatarColor": "#ad4756", "dmPolicy": "following", "isAdmin":adminPreview]
+        if youthPreview || declarePreview {
+            owner["agePolicy"] = ["enabled": true, "access": youthPreview ? "teen" : "declare", "canRedeclare": declarePreview]
+            owner["dmPolicy"] = "off"
+        }
         let maya: [String: Any] = ["id":"demo-maya","handle":"mayar","displayName":"Maya R.","avatarColor":"#417d68","province":"Ontario"]
         let marc: [String: Any] = ["id":"demo-marc","handle":"marcqc","displayName":"Marc T.","avatarColor":"#426e9f","province":"Québec", "followStatus": "accepted"]
         let first: [String: Any] = [
@@ -2379,7 +2385,11 @@ final class GiverPreviewProtocol: URLProtocol, @unchecked Sendable {
             let signedOut = ProcessInfo.processInfo.arguments.contains("--giver-preview-recovery") || ProcessInfo.processInfo.arguments.contains("--giver-preview-feedback")
             data = ["user": signedOut ? NSNull() as Any : owner as Any, "csrf":"fixture-only"]
         case "/api/age/policy":
-            data = ["enabled":false]
+            data = ["enabled":youthPreview || declarePreview]
+        case "/api/youth/feed" where youthPreview:
+            data = ["posts":[["id":"00000000-0000-4000-8000-000000000001","body":"A little kindness goes a long way. Glad to have a Canadian place to connect.","approvedAt":now]]]
+        case "/api/youth/report" where youthPreview:
+            data = ["reports":[]]
         case "/api/push":
             data = ["available": false, "environment": "sandbox", "preferences": ["dm": false, "reply": false, "follower": false]]
         case "/api/auth/forgot":
