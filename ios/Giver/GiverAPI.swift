@@ -253,6 +253,18 @@ private final class NoRedirects: NSObject, URLSessionTaskDelegate, Sendable {
         csrf = nil
         return result
     }
+    func emailRecoveryAvailable() async throws -> Bool {
+        let state: EmailRecoveryAvailability = try await read("/api/auth/forgot")
+        return state.available
+    }
+    func requestEmailReset(email: String) async throws -> String {
+        let result: EmailRecoveryResult = try await write("/api/auth/forgot",
+            EmailRecoveryInput(email: email.trimmingCharacters(in: .whitespacesAndNewlines)), protected: false)
+        guard result.ok else { throw APIError(status: 400, message: "Could not request a reset link. Try again later.") }
+        // The backend intentionally does not confirm whether an account exists
+        // or whether its email was deliverable. Preserve its generic response.
+        return result.message
+    }
     func resetPassword(login: String, recoveryCode: String, password: String) async throws -> String {
         let result: RecoveryResult = try await write("/api/auth/reset", ResetPasswordInput(
             login: login, recoveryCode: recoveryCode, password: password

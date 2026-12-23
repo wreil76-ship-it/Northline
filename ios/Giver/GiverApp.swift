@@ -28,6 +28,7 @@ import CoreTransferable
     @Published var member: Member?
     @Published var starting = true
     @Published var notice: String?
+    @Published var welcomeNewMember = false
 
     func restore() async {
         defer { starting = false }
@@ -48,17 +49,41 @@ import CoreTransferable
 
 struct GiverRoot: View {
     @StateObject private var model = AppModel()
+    // A local onboarding flag, not a per-member or tracking identifier.
+    @AppStorage("giver-native-welcome-v1") private var welcomed = false
+    @State private var discovery: WelcomeDiscoveryChoice = .anywhere
+    @State private var previewDismissed = false
+    private var shouldWelcome: Bool {
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("--giver-preview") {
+            return ProcessInfo.processInfo.arguments.contains("--giver-preview-welcome") && !previewDismissed
+        }
+        #endif
+        return !welcomed || model.welcomeNewMember
+    }
     var body: some View {
         Group {
             if model.starting {
                 ProgressView("Connecting to Giv’er…")
             } else if let member = model.member {
-                GiverHome(model: model, member: member).id(member.id)
+                if shouldWelcome {
+                    WelcomeScreen { choice in
+                        discovery = choice
+                        welcomed = true
+                        model.welcomeNewMember = false
+                        previewDismissed = true
+                    }
+                } else {
+                    GiverHome(model: model, member: member, startingDiscovery: discovery).id(member.id)
+                }
             } else {
                 SignInScreen(model: model)
             }
         }
         .task { await model.restore() }
+        .onChange(of: model.member?.id) { _, accountID in
+            if accountID == nil { discovery = .anywhere; model.welcomeNewMember = false }
+        }
         .alert("Giv’er", isPresented: Binding(
             get: { model.notice != nil },
             set: { if !$0 { model.notice = nil } }
@@ -71,6 +96,8 @@ struct SignInScreen: View {
     @State private var login = ""
     @State private var password = ""
     @State private var waiting = false
+    @State private var showRecovery = false
+    @State private var showFeedback = false
 
     var body: some View {
         NavigationStack {
@@ -100,13 +127,22 @@ struct SignInScreen: View {
                 }.disabled(waiting)
                 Section("New to Giv’er?") {
                     NavigationLink("Create an account") { SignUpScreen(model: model) }
-                    NavigationLink("Reset your password") { ResetPasswordScreen(model: model) }
+                    Button("Forgot password?") { showRecovery = true }
                 }.disabled(waiting)
                 Section("Privacy & community") {
                     Link("Privacy & Safety Charter", destination: URL(string: "https://joingiver.ca/charter")!)
                     Link("Contact Giv’er support", destination: URL(string: "mailto:wreil76@gmail.com")!)
+                    Button("Send feedback or report an app bug") { showFeedback = true }
                 }
             }.navigationTitle("Giv’er")
+                .navigationDestination(isPresented: $showRecovery) { EmailRecoveryScreen(model: model) }
+                .navigationDestination(isPresented: $showFeedback) { FeedbackScreen() }
+                .task {
+                    #if DEBUG
+                    if ProcessInfo.processInfo.arguments.contains("--giver-preview-recovery") { showRecovery = true }
+                    if ProcessInfo.processInfo.arguments.contains("--giver-preview-feedback") { showFeedback = true }
+                    #endif
+                }
         }.preferredColorScheme(.dark)
     }
 }
@@ -127,12 +163,13 @@ struct SignUpScreen: View {
         Form {
             if let result {
                 Section("Save your recovery codes") {
-                    Text("Your account was created. Keep these one-time codes somewhere safe. They are the way to reset your password if you forget it. Do not share them.")
+                    Text("Your account was created. Keep these one-time codes somewhere safe. They let you reset your password even if you lose access to your email inbox. Do not share them.")
                     ForEach(result.recoveryCodes.indices, id: \.self) { index in
                         Text(result.recoveryCodes[index]).font(.system(.body, design: .monospaced)).textSelection(.enabled)
                     }
                     Toggle("I have saved my recovery codes", isOn: $savedCodes)
                     Button("Continue to Giv’er") {
+                        model.welcomeNewMember = true
                         model.member = result.user
                         self.result = nil
                     }.disabled(!savedCodes)
@@ -273,6 +310,15 @@ struct GiverHome: View {
     @State private var messages = 0
     @State private var profile = false
     @State private var signingOut = false
+    @State private var selectedFeed: FeedTab
+    @State private var selectedCanadaOnly: Bool
+
+    init(model: AppModel, member: Member, startingDiscovery: WelcomeDiscoveryChoice = .anywhere) {
+        self.model = model
+        self.member = member
+        _selectedFeed = State(initialValue: startingDiscovery.feedTab)
+        _selectedCanadaOnly = State(initialValue: startingDiscovery.canadaOnly)
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -302,7 +348,7 @@ struct GiverHome: View {
             NavigationStack {
                 Group {
                     switch section {
-                    case .home: FeedScreen(model: model, member: member)
+                    case .home: FeedScreen(model: model, member: member, tab: $selectedFeed, canadaOnly: $selectedCanadaOnly)
                     case .search: SearchScreen(model: model, member: member)
                     case .messages: MessagesScreen(model: model, didRead: { Task { await refreshBadges() } })
                     case .alerts: AlertsScreen(model: model, member: member, didRead: { Task { await refreshBadges() } })
@@ -526,8 +572,8 @@ struct SelectedVideo: Transferable {
 struct FeedScreen: View {
     @ObservedObject var model: AppModel
     let member: Member
-    @State private var tab: FeedTab = .latest
-    @State private var canadaOnly = false
+    @Binding var tab: FeedTab
+    @Binding var canadaOnly: Bool
     @State private var posts: [Post] = []
     @State private var loading = true
     @State private var compose = false
@@ -1751,6 +1797,7 @@ struct AccountScreen: View {
             Section("Privacy & community") {
                 Link("Privacy & Safety Charter", destination: URL(string: "https://joingiver.ca/charter")!)
                 Link("Contact Giv’er support", destination: URL(string: "mailto:wreil76@gmail.com")!)
+                NavigationLink("Send feedback or report an app bug") { FeedbackScreen() }
             }
             Section("Account data") {
                 Button("Delete account", role: .destructive) { showDelete = true }.disabled(waiting)
@@ -1905,7 +1952,13 @@ final class GiverPreviewProtocol: URLProtocol, @unchecked Sendable {
         var status = 200
         let data: [String: Any]
         switch url.path {
-        case "/api/me": data = ["user":owner, "csrf":"fixture-only"]
+        case "/api/me":
+            let signedOut = ProcessInfo.processInfo.arguments.contains("--giver-preview-recovery") || ProcessInfo.processInfo.arguments.contains("--giver-preview-feedback")
+            data = ["user": signedOut ? NSNull() as Any : owner as Any, "csrf":"fixture-only"]
+        case "/api/auth/forgot":
+            data = request.httpMethod == "POST"
+                ? ["ok":true, "message":"If an eligible account uses that address and delivery succeeds, a reset link will arrive shortly."]
+                : ["available":true]
         case "/api/admin/overview" where adminPreview:
             let days = (0..<14).reversed().map { i -> [String:Any] in
                 let day = String(ISO8601DateFormatter().string(from: Date().addingTimeInterval(-86400 * Double(i))).prefix(10))
