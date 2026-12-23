@@ -178,3 +178,7 @@ coordinated behavior across many accounts. Member reports remain important.
 On an isolated empty local server run `node scripts/verify-abuse-controls.mjs`
 to check concurrent limits, cooldowns, independent accounts and safe undo
 actions. Never run this against production.
+
+## Optional native push notifications
+
+Push is disabled until the server explicitly sets `GIVER_APNS_ENABLED=1` and has all of `GIVER_APNS_TEAM_ID`, `GIVER_APNS_KEY_ID`, `GIVER_APNS_PRIVATE_KEY` (secret PEM), and `GIVER_APNS_ENV=production` (TestFlight/App Store) or `sandbox` (development). Use a dedicated environment- and topic-restricted APNs key for `ca.joingiver.app`. Never reuse the distribution upload API key or commit credentials. Enable Push Notifications for the Apple Developer App ID and regenerate the correct provisioning profile. The app explicitly asks permission and saves per-session preferences for DMs, replies, and new followers. A device token is sent to Apple's APNs only for delivery; the payload never includes member names, message text, identifiers, or post contents. Logout, password reset, suspension, account deletion and session expiry disable corresponding delivery. Delivery is best-effort and throttled; use in-app activity for complete history. Disabling all categories unregisters the device. Users may also turn notifications off in iOS Settings.

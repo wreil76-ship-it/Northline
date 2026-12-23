@@ -1,15 +1,21 @@
-name: Giv’er social abuse checks
+name: Giv’er safety and native push checks
 on:
   pull_request:
     branches: [main]
     paths:
       - 'src/lib/rate-limit.ts'
       - 'src/lib/social-abuse.ts'
+      - 'src/lib/native-push.ts'
+      - 'src/app/api/push/**'
+      - 'src/app/api/export/**'
+      - 'src/app/api/auth/**'
+      - 'scripts/verify-email-recovery.mjs'
       - 'src/app/api/posts/**'
       - 'src/app/api/messages/**'
       - 'src/app/api/users/**'
       - 'migrations/**'
       - 'scripts/verify-abuse-controls.mjs'
+      - 'scripts/verify-native-push.mjs'
       - '.github/workflows/social-abuse-checks.yml'
 permissions:
   contents: read
@@ -44,3 +50,11 @@ jobs:
           node scripts/verify-abuse-controls.mjs
           node scripts/verify-security.mjs
           node scripts/verify-recovery.mjs
+      - name: Verify native push with a synthetic APNs transport
+        run: |
+          node scripts/verify-native-push.mjs
+          VERIFY_PUSH_DISABLED=1 node scripts/verify-native-push.mjs
+      - name: Verify recovery email with a synthetic mail transport
+        run: |
+          node scripts/verify-email-recovery.mjs
+          VERIFY_EMAIL_RECOVERY_DISABLED=1 node scripts/verify-email-recovery.mjs

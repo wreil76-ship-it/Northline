@@ -51,6 +51,9 @@ export async function GET(request: Request) {
     [userId],
   );
   const viewedPosts = await sql("select post_id from post_views where viewer_id = $1", [userId]);
+  const pushPreferences = await sql(`select d.environment, d.dm, d.reply, d.follower, d.updated_at
+    from native_push_devices d join sessions s on d.session_id = s.id
+    where s.user_id = $1 and s.revoked_at is null`, [userId]);
   const payload = {
     exportedAt: new Date().toISOString(),
     notice: "Privacy-aligned export of the personal data Giv'er holds for this account.",
@@ -68,6 +71,7 @@ export async function GET(request: Request) {
     contextNotes,
     directMessages,
     viewedPosts,
+    pushPreferences,
   };
 
   return new Response(JSON.stringify(payload, null, 2), {
