@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { api } from "@/lib/client";
 import { GiphyMedia } from "./GiphyMedia";
 import type { GiphyGif } from "@/lib/giphy-client";
@@ -13,11 +13,15 @@ export function Composer({
   quote,
   defaultReplyControl,
   onPosted,
+  onCancel,
+  focusOnMount = false,
 }: {
   replyToId?: string;
   quote?: Post | null;
   defaultReplyControl?: string;
   onPosted: (post: Post) => void;
+  onCancel?: () => void;
+  focusOnMount?: boolean;
 }) {
   const [body, setBody] = useState("");
   const [replyControl, setReplyControl] = useState(defaultReplyControl || "everyone");
@@ -32,6 +36,17 @@ export function Composer({
   const [error, setError] = useState("");
   const [pii, setPii] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
+  const input = useRef<HTMLTextAreaElement>(null);
+  const mediaHintId = useId();
+  useEffect(() => {
+    if (focusOnMount) input.current?.focus({ preventScroll: true });
+  }, [focusOnMount]);
+
+  function cancel() {
+    if (locked.current || !onCancel) return;
+    if ((body.trim() || selected || gif) && !window.confirm("Discard this reply?")) return;
+    onCancel();
+  }
 
   function clearMedia() {
     setSelected(null);
@@ -115,10 +130,15 @@ export function Composer({
     <div className="composer">
       {quote ? <div className="quote small">Quoting @{quote.author.handle}: {quote.body.slice(0, 140)}</div> : null}
       <textarea
+        ref={input}
+        aria-label={replyToId ? "Write a reply" : "Write a post"}
         disabled={busy}
         value={body}
         maxLength={2000}
-        onChange={(e) => setBody(e.target.value)}
+        onChange={(e) => {
+          setBody(e.target.value);
+          if (pii.length) { setPii([]); setError(""); }
+        }}
         placeholder={replyToId ? "Write a reply" : "What’s the word, eh?"}
       />
       {preview || gif ? (
@@ -144,15 +164,15 @@ export function Composer({
       <label className="composer-file small">
         Add a photo or video
         <input type="file" disabled={busy} accept={`image/jpeg,image/png,image/webp,image/gif,${VIDEO_ACCEPT}`}
-          aria-describedby={replyToId ? "reply-media-hint" : "post-media-hint"}
+          aria-describedby={mediaHintId}
           onChange={(event) => {
             const file = event.currentTarget.files?.[0];
             event.currentTarget.value = "";
             if (file) choose(file);
           }} />
       </label>
-      <p className="small muted" id={replyToId ? "reply-media-hint" : "post-media-hint"}>One attachment. Photos up to 4 MB. Videos up to 30 seconds, 20 MB and 1080p.</p>
-      <div className="spread" style={{ marginTop: 10 }}>
+      <p className="small muted" id={mediaHintId}>One attachment. Photos up to 4 MB. Videos up to 30 seconds, 20 MB and 1080p.</p>
+      <div className="spread composer-actions" style={{ marginTop: 10 }}>
         <div className="row">
           <button
             className="ghost"
@@ -170,15 +190,18 @@ export function Composer({
           </select>
           <span className="small muted">{body.length}/2000</span>
         </div>
-        {pii.length > 0 ? (
-          <button className="danger" disabled={busy} onClick={() => submit(true)}>
-            Post anyway
-          </button>
-        ) : (
-          <button className="primary" disabled={busy} onClick={() => submit(false)}>
-            {busy ? "Posting…" : replyToId ? "Reply" : "Full Send"}
-          </button>
-        )}
+        <div className="row">
+          {onCancel ? <button className="ghost" type="button" disabled={busy} onClick={cancel}>Cancel</button> : null}
+          {pii.length > 0 ? (
+            <button className="danger" type="button" disabled={busy} onClick={() => submit(true)}>
+              Post anyway
+            </button>
+          ) : (
+            <button className="primary" type="button" disabled={busy} onClick={() => submit(false)}>
+              {busy ? "Posting…" : replyToId ? "Reply" : "Full Send"}
+            </button>
+          )}
+        </div>
       </div>
       {pickerOpen ? (
         <GifPicker

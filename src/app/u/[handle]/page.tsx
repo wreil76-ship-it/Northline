@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useEffect, useState } from "react";
 import { Avatar } from "@/components/Avatar";
-import { PostCard, updatePostList, type Post } from "@/components/PostCard";
+import { PostCard, addReplyCount, updatePostList, type Post } from "@/components/PostCard";
 import { useMe } from "@/components/AppFrame";
 import { api } from "@/lib/client";
 import { REPORT_CATEGORIES } from "@/lib/report-categories";
@@ -190,7 +190,9 @@ function ProfileView({ handle }: { handle: string }) {
             {!current ? <div className="empty" role="status">Loading activity…</div> : null}
             {current?.posts.length === 0 ? <div className="empty">{SECTIONS.find((section) => section.id === tab)?.empty}</div> : null}
             {current?.posts.map((post) => (
-              <PostCard key={post.id} post={post} onChange={(next) => {
+              <PostCard key={post.id} post={post} onReplyPosted={(reply) => {
+                setResults((value) => value?.tab === tab ? { ...value, posts: value.posts.map((item) => addReplyCount(item, reply.replyToId ?? "")) } : value);
+              }} onChange={(next) => {
                 setResults((value) => value?.tab === tab
                   ? { ...value, posts: updatePostList(value.posts, next) } : value);
                 if (next.removed && !post.replyToId && !post.hidden) {
