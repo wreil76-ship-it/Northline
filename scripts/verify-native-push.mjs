@@ -161,7 +161,7 @@ try {
   }
   console.log("Native push checks passed: isolated mock; opt-in, same-origin, ownership, environment, preferences, content privacy, throttling, mute, dedup, logout and reset.");
 }catch(e){
-  console.error(e.message);console.error(logs.split("\n").filter(l=>/error|failed|ready/i.test(l) && !/BEGIN PRIVATE KEY|PRIVATE_EXAMPLE_CONTENT|giver\.test/.test(l)).slice(-15).join("\n"));process.exitCode=1;
+  console.error(e.stack);console.error(logs.split("\n").filter(l=>/error|failed|ready/i.test(l) && !/BEGIN PRIVATE KEY|PRIVATE_EXAMPLE_CONTENT|giver\.test/.test(l)).slice(-15).join("\n"));process.exitCode=1;
 }finally{
   next.kill("SIGTERM");await Promise.race([new Promise(done=>next.once("exit",done)),sleep(2500)]);if(next.exitCode===null)next.kill("SIGKILL");await rm(dir,{recursive:true,force:true});
 }

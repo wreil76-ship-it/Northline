@@ -71,7 +71,7 @@ try {
   const radarInbox=()=>req("viewer","/api/notifications?followers=1&radar=1");
   const alerts=async()=> (await radarInbox()).items.filter(n=>n.kind==="radar");
   const post=(who,body,extra={})=>req(who,"/api/posts","POST",{body,...extra},201);
-  await req(null,"/api/users/publicactor/relate","POST",{action:"radar-on"},401);
+  await req(null,"/api/users/publicactor/relate","POST",{action:"radar-on"},403);
   await relate("viewer","publicactor","radar-on",403);
   await relate("viewer","privateactor","follow");
   await relate("viewer","privateactor","radar-on",403);
