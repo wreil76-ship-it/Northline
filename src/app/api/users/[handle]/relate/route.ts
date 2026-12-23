@@ -2,6 +2,7 @@ import { isResponse, requireUser } from "@/lib/guard";
 import { sql, sqlOne, withTransaction } from "@/lib/db";
 import { error, json, readJson } from "@/lib/http";
 import { normalizeHandle } from "@/lib/text";
+import { scheduleNativePush } from "@/lib/native-push";
 import { blockedEitherWay } from "@/lib/social";
 
 export async function POST(request: Request, context: { params: Promise<{ handle: string }> }) {
@@ -19,15 +20,24 @@ export async function POST(request: Request, context: { params: Promise<{ handle
 
   if (action === "follow") {
     if (await blockedEitherWay(session.user.id, target.id)) return error("Account not found.", 404);
-    const status = target.visibility === "approved" ? "pending" : "accepted";
-    const result = await sqlOne<{ status: "accepted" | "pending" }>(
-      `insert into follows (follower_id, followee_id, status) values ($1, $2, $3)
-       on conflict (follower_id, followee_id) do update set status =
-         case when follows.status = 'accepted' then 'accepted' else excluded.status end
-       returning status`,
-      [session.user.id, target.id, status],
-    );
-    return result ? json(result) : error("Could not follow this account.", 500);
+    // Only a genuine new follow or pending -> accepted transition can push.
+    const result = await withTransaction(async query => {
+      const pair = [session.user.id, target.id];
+      await query("select id from users where id in ($1, $2) order by id for update", pair);
+      const valid = await query(`select 1 from users actor, users recipient where actor.id = $1 and recipient.id = $2
+        and not actor.suspended and not recipient.suspended and not exists (
+          select 1 from blocks b where (b.blocker_id = $1 and b.blocked_id = $2) or (b.blocker_id = $2 and b.blocked_id = $1))`, pair);
+      if (!valid.length) return null;
+      const previous = await query<{ status: "accepted" | "pending" }>("select status from follows where follower_id = $1 and followee_id = $2", pair);
+      const [row] = await query<{ status: "accepted" | "pending" }>(
+        `insert into follows (follower_id, followee_id, status)
+         select $1, u.id, case when u.visibility = 'approved' then 'pending' else 'accepted' end from users u where u.id = $2
+         on conflict (follower_id, followee_id) do update set status =
+           case when follows.status = 'accepted' then 'accepted' else excluded.status end returning status`, pair);
+      return row ? { status: row.status, newFollow: row.status === "accepted" && previous[0]?.status !== "accepted" } : null;
+    });
+    if (result?.newFollow) scheduleNativePush({ kind: "follower", actorId: session.user.id, recipientId: target.id });
+    return result ? json({ status: result.status }) : error("Account not found.", 404);
   }
   if (action === "unfollow") {
     await sql("delete from follows where follower_id = $1 and followee_id = $2", [session.user.id, target.id]);
@@ -65,10 +75,11 @@ export async function POST(request: Request, context: { params: Promise<{ handle
     );
     if (!pending) return error("No pending request.", 404);
     if (action === "approve") {
-      await sql("update follows set status = 'accepted' where follower_id = $1 and followee_id = $2", [
+      const approved = await sql("update follows set status = 'accepted' where follower_id = $1 and followee_id = $2 and status = 'pending' returning follower_id", [
         target.id,
         session.user.id,
       ]);
+      if (approved.length) scheduleNativePush({ kind: "follower", actorId: target.id, recipientId: session.user.id });
     } else {
       await sql("delete from follows where follower_id = $1 and followee_id = $2", [target.id, session.user.id]);
     }
