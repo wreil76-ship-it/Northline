@@ -1,0 +1,142 @@
+// Real local API and mobile browser, synthetic accounts only.
+import assert from "node:assert/strict";
+import { PGlite } from "@electric-sql/pglite";
+import { randomUUID, randomBytes, createHash } from "node:crypto";
+import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { spawn } from "node:child_process";
+import { createServer } from "node:net";
+import { createRequire } from "node:module";
+
+const dir = await mkdtemp(join(tmpdir(), "giver-follower-alerts-"));
+const db = new PGlite(join(dir, "db"));
+const ids = {}, tokens = {};
+const handles = ["viewer", "publicactor", "legacyactor", "privateactor", "newactor", "deniedactor", "mutedactor", "blockedactor", "suspendedactor", "ineligibleactor", "otheractor", "deletedactor"];
+try {
+  await db.exec("create table schema_migrations (name text primary key)");
+  for (const name of (await readdir("migrations")).filter(n=>n.endsWith(".sql")).sort()) {
+    await db.exec(await readFile(join("migrations",name),"utf8"));
+    await db.query("insert into schema_migrations(name) values($1)",[name]);
+  }
+  for (const handle of handles) {
+    ids[handle] = randomUUID();
+    tokens[handle] = randomBytes(32).toString("base64url");
+    await db.query("insert into users(id,handle,display_name,email,password_hash,visibility,suspended,created_at,age_band,age_declared_at,notifications_seen_at,follower_notifications_seen_at) values($1,$2,$3,$4,'fixture-only',$5,$6,now()-interval '48 hours',$7,now()-interval '2 days',now()-interval '1 day',now()-interval '1 day')",
+      [ids[handle],handle,handle.toUpperCase(),handle+"@fixture.invalid",handle==="privateactor"?"approved":"public",
+       handle==="suspendedactor",handle==="ineligibleactor"?"ineligible":"adult"]);
+    await db.query("insert into sessions(user_id,token_hash) values($1,$2)",[ids[handle],createHash("sha256").update(tokens[handle]).digest("hex")]);
+  }
+  await db.query("insert into follows(follower_id,followee_id,status) values($1,$2,'accepted')",[ids.legacyactor,ids.viewer]);
+  for (const handle of ["blockedactor","suspendedactor","ineligibleactor","deletedactor"]) {
+    await db.query("insert into follows(follower_id,followee_id,status,alert_id,alerted_at) values($1,$2,'accepted',$3,now())",
+      [ids[handle],ids.viewer,randomUUID()]);
+  }
+  await db.query("insert into blocks(blocker_id,blocked_id) values($1,$2)",[ids.viewer,ids.blockedactor]);
+  await db.query("delete from users where id = $1",[ids.deletedactor]);
+  await db.query("insert into mutes(muter_id,muted_id) values($1,$2)",[ids.viewer,ids.mutedactor]);
+  await db.query("insert into muted_keywords(user_id,phrase) values($1,'hidefixture')",[ids.viewer]);
+  for (const handle of ["blockedactor","suspendedactor","ineligibleactor","mutedactor"]) {
+    await db.query("insert into posts(author_id,body,cabin_id) values($1,$2,'hockey')",[ids[handle],handle+" fixture"]);
+  }
+  await db.query("insert into posts(author_id,body,cabin_id,hidden) values($1,'hidden fixture','hockey',true)",[ids.publicactor]);
+  await db.query("insert into posts(author_id,body,cabin_id,removed) values($1,'removed fixture','hockey',true)",[ids.publicactor]);
+  await db.query("insert into posts(author_id,body,cabin_id) values($1,'hidefixture phrase','hockey')",[ids.publicactor]);
+  const p=randomUUID();
+  await db.query("insert into posts(id,author_id,body,cabin_id) values($1,$2,'Old turn','music')",[p,ids.legacyactor]);
+  await db.query("insert into jukebox_tracks(post_id,member_id,title,artist,link,track_key,name_key,provider,starts_at,ends_at) values($1,$2,'Old tune','Fixture band','https://www.youtube.com/watch?v=aaaaaaaaaaa','youtube:aaaaaaaaaaa','fixture band|old tune','YouTube',now()-interval '6 minutes',now()-interval '1 minute')",[p,ids.legacyactor]);
+} finally { await db.close(); }
+const socket = createServer();
+await new Promise(done=>socket.listen(0,"127.0.0.1",done));
+const port=socket.address().port;
+await new Promise(done=>socket.close(done));
+const base="http://127.0.0.1:"+port;
+const env={...process.env, DATA_DIR:dir, PORT:String(port), NEXT_TELEMETRY_DISABLED:"1", GIVER_APNS_ENABLED:"0",
+  GIVER_ADULT_ELIGIBILITY:"0", PASSWORD_EMAIL_RECOVERY_ENABLED:"0"};
+for(const key of ["DATABASE_URL","FLY_APP_NAME","CURSOR_APP_ID","RESEND_API_KEY","GIVER_APNS_PRIVATE_KEY","GIPHY_WEB_KEY"])delete env[key];
+const app=spawn(process.execPath,[resolve("node_modules/next/dist/bin/next"),"start","--port",String(port),"--hostname","127.0.0.1"],{env,stdio:["ignore","pipe","pipe"]});
+let log="";app.stdout.on("data",x=>log+=x);app.stderr.on("data",x=>log+=x);
+const delay=ms=>new Promise(done=>setTimeout(done,ms));
+const csrf = randomBytes(32).toString("base64url");
+async function req(actor,path,method="GET",body,expected=200) {
+  const headers={origin:base,"sec-fetch-site":"same-origin"};
+  if (actor) headers.cookie="nl_session="+tokens[actor]+"; nl_csrf="+csrf;
+  if (method!=="GET") headers["x-csrf-token"]=csrf;
+  if (body) headers["content-type"]="application/json";
+  const res=await fetch(base+path,{method,headers,body:body&&JSON.stringify(body)});
+  const json=await res.json();
+  assert.equal(res.status,expected,method+" "+path+": "+JSON.stringify(json));
+  assert.match(res.headers.get("cache-control"),/no-store/);
+  return json;
+}
+
+let browser;
+try {
+  let healthy=false;
+  for(let n=0;n<150;n++){try{healthy=(await fetch(base+"/api/health")).ok;if(healthy)break;}catch{}await delay(200);}
+  assert.ok(healthy);
+  const inbox=who=>req(who,"/api/jukebox");
+  const join=who=>req(who,"/api/cabins/music","POST");
+  const queue=(who,title,artist,link,expected=201)=>req(who,"/api/jukebox","POST",{title,artist,link},expected);
+  await req(null,"/api/jukebox","GET",undefined,401);
+  await req("ineligibleactor","/api/jukebox","GET",undefined,403);
+  await req(null,"/api/jukebox","POST",undefined,403);
+  await queue("viewer","Song","Band","https://youtu.be/abcdefghijk",403);
+  await join("legacyactor");
+  await queue("legacyactor","Next tune","Band","https://youtu.be/abcdefghijk",409);
+  for(const who of ["viewer","publicactor","privateactor","blockedactor"]) await join(who);
+  await queue("viewer","Bad","Band","https://youtube.com.evil.invalid/watch?v=abcdefghijk",400);
+  await queue("viewer","Bad","Band","https://user@www.youtube.com/watch?v=abcdefghijk",400);
+  const a=(await queue("viewer","First tune","Fixture artist","https://youtu.be/abcdefghijk?si=tracking")).post;
+  assert.equal(a.cabinId,"music");
+  assert.ok(!a.body.includes("youtu"));
+  await queue("publicactor","Different metadata","Other artist","https://www.youtube.com/watch?v=abcdefghijk",409);
+  await queue("publicactor","FIRST TUNE","Fixture Artist","https://open.spotify.com/track/1234567890123456789012",409);
+  await queue("viewer","Second turn","Band","https://youtu.be/zzzzzzzzzzz",409);
+  const b=(await queue("publicactor","Second tune","Fixture band","https://open.spotify.com/track/1234567890123456789012")).post;
+  const c=(await queue("legacyactor","Third tune","Another band","https://artist.bandcamp.com/track/third-song")).post;
+  const d=(await queue("privateactor","Private tune","Private artist","https://soundcloud.com/artist/private-track")).post;
+  const e=(await queue("blockedactor","Blocked tune","Blocked artist","https://music.apple.com/ca/album/song/12345678?i=87654321")).post;
+  let list=(await inbox("viewer")).tracks;
+  const va=list.find(t=>t.post.id===a.id),vb=list.find(t=>t.post.id===b.id),vc=list.find(t=>t.post.id===c.id);
+  assert.ok(va&&vb&&vc);
+  assert.equal(va.link,"https://www.youtube.com/watch?v=abcdefghijk");
+  assert.equal(Date.parse(va.endsAt)-Date.parse(va.startsAt),300000);
+  assert.equal(Date.parse(vb.startsAt),Date.parse(va.endsAt));
+  assert.equal(Date.parse(vc.startsAt),Date.parse(vb.endsAt));
+  assert.ok(!list.some(t=>t.post.id===d.id||t.post.id===e.id));
+  assert.ok((await inbox("privateactor")).tracks.some(t=>t.post.id===d.id));
+  await req("publicactor","/api/posts/"+b.id,"DELETE");
+  assert.ok(!(await inbox("viewer")).tracks.some(t=>t.post.id===b.id));
+  const rejected=await fetch(base+"/api/jukebox",{method:"POST",headers:{origin:base,cookie:"nl_session="+tokens.viewer+"; nl_csrf="+csrf}});
+  assert.equal(rejected.status,403);
+  if(process.env.PLAYWRIGHT_DRIVER_PATH) {
+    const {chromium}=createRequire(resolve(process.env.PLAYWRIGHT_DRIVER_PATH,"package.json"))("playwright");
+    browser=await chromium.launch({headless:true,args:["--no-sandbox"],executablePath:process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE});
+    const context=await browser.newContext({viewport:{width:390,height:844},isMobile:true,hasTouch:true});
+    await context.addCookies([{name:"nl_session",value:tokens.newactor,url:base},{name:"nl_csrf",value:csrf,url:base}]);
+    const external=[];
+    await context.route("**/*",r=>{if(new URL(r.request().url()).origin===base)return r.continue();external.push(r.request().url());return r.abort()});
+    const page=await context.newPage();await page.goto(base+"/cabins");
+    await page.getByRole("link",{name:/The Jukebox/}).click();
+    await page.getByRole("button",{name:"Join Music Cabin to add a song"}).click();
+    await page.getByRole("textbox",{name:"Song title"}).fill("Mobile tune");
+    await page.getByRole("textbox",{name:"Artist or band"}).fill("Mobile band");
+    await page.getByRole("textbox",{name:"Official music link"}).fill("https://soundcloud.com/mobile-band/mobile-tune");
+    await page.getByRole("button",{name:"Add to queue"}).click();
+    await page.getByText("Song queued!",{exact:true}).waitFor();
+    await page.getByRole("heading",{name:"Mobile tune",exact:true}).waitFor();
+    assert.equal(external.length,0,"No third party playback/requests when browsing");
+    await context.close();
+    assert.ok((await inbox("newactor")).tracks.some(t=>t.title==="Mobile tune"));
+  }
+  console.log("Jukebox: authenticated private-safe queue, canonical external links, fair turns, duplicate cooldown, withdrawal, mobile interaction and no third-party playback checks passed.");
+} catch(error) {
+  console.error(log.split("\n").slice(-30).join("\n"));
+  throw error;
+} finally {
+  if(browser) await browser.close();
+  app.kill("SIGTERM");await Promise.race([new Promise(r=>app.once("exit",r)),delay(2000)]);
+  if(app.exitCode===null) app.kill("SIGKILL");
+  await rm(dir,{recursive:true,force:true});
+}
