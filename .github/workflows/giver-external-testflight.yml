@@ -30,5 +30,7 @@ jobs:
           xcodegen generate --spec ios/project.yml --project ios
       - name: Sign and upload external-eligible candidate
         env:
-          GIVER_TESTFLIGHT_AUTH: ${{ secrets.GIVER_TESTFLIGHT_AUTH }}
-        run: bash ios/scripts/upload-external-testflight.sh
+          GIVER_ASC_PRIVATE_KEY: ${{ secrets.GIVER_ASC_PRIVATE_KEY }}
+          GIVER_ASC_KEY_ID: ${{ vars.GIVER_ASC_KEY_ID }}
+          GIVER_ASC_ISSUER_ID: ${{ vars.GIVER_ASC_ISSUER_ID }}
+        run: python3 ios/scripts/provision-and-upload-testflight.py
