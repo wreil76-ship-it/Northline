@@ -65,6 +65,28 @@ enum FollowListDirection: String, CaseIterable, Identifiable, Sendable {
 }
 struct FollowListResponse: Decodable { let members: [Member]; let page: Int; let hasNext: Bool }
 struct Feed: Decodable { let posts: [Post] }
+enum NewsRegion: String, CaseIterable, Identifiable, Sendable {
+    case canada, world
+    var id: String { rawValue }
+    var label: String { self == .canada ? "🇨🇦 Canada" : "🌎 World" }
+}
+struct NewsArticle: Decodable, Identifiable, Sendable {
+    let title, source, url, indexedAt: String
+    var id: String { url }
+    var externalURL: URL? {
+        guard let parts = URLComponents(string: url), parts.scheme == "https",
+              parts.user == nil, parts.password == nil, parts.port == nil,
+              parts.query == nil, parts.fragment == nil,
+              let host = parts.host?.lowercased(), parts.path.count >= 10, let target = parts.url else { return nil }
+        let normalized = host.hasPrefix("www.") ? String(host.dropFirst(4)) : host
+        let allowed = ["cbc.ca","ctvnews.ca","globalnews.ca","thestar.com","theglobeandmail.com","citynews.ca","nationalpost.com","reuters.com","apnews.com","bbc.com","bbc.co.uk","france24.com","dw.com","aljazeera.com"]
+        guard allowed.contains(normalized),
+              parts.path.range(of: "(?:^|/)(?:redirect|out|login|signin|signup|account|search|auth|oauth)(?:/|$)", options: [.regularExpression,.caseInsensitive]) == nil else { return nil }
+        return target
+    }
+}
+struct NewsStory: Decodable, Sendable { let articles: [NewsArticle]; let outletCount: Int }
+struct TrendingNewsResponse: Decodable, Sendable { let stories: [NewsStory]; let updatedAt: String?; let stale, unavailable: Bool }
 struct Cabin: Decodable, Identifiable {
     let id, name, description, icon: String
     let joined: Bool
@@ -154,6 +176,7 @@ struct Post: Decodable, Identifiable {
 struct QuotedPost: Decodable {
     let id, body, authorHandle, authorName: String
     let unavailable, removed, hidden: Bool?
+    let cabinId, cabinName: String?
     let authorFounderBadge: Bool?
     let mediaId, mediaKind, mediaReviewStatus: String?
     let photoIds: [String]?
@@ -582,7 +605,13 @@ private final class NoRedirects: NSObject, URLSessionTaskDelegate, Sendable {
         var query = [URLQueryItem(name: "tab", value: tab == .campfire ? "latest" : tab.rawValue)]
         if canadaOnly { query.append(URLQueryItem(name: "scope", value: "canada")) }
         let result: Feed = try await read("/api/feed", query: query)
-        return result.posts
+        return result.posts.filter { $0.cabinId == nil }
+    }
+    func trendingNews(_ region: NewsRegion) async throws -> TrendingNewsResponse {
+        let generation = sessionGeneration
+        let result: TrendingNewsResponse = try await read("/api/news", query: [.init(name: "region", value: region.rawValue)])
+        guard generation == sessionGeneration, !Task.isCancelled else { throw CancellationError() }
+        return result
     }
     func jukebox() async throws -> JukeboxResponse {
         let generation = sessionGeneration
