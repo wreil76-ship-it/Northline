@@ -1,11 +1,15 @@
 package ca.joingiver.app;
 
+import android.graphics.Bitmap;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.EditText;
 import android.widget.TextView;
 import androidx.test.core.app.ActivityScenario;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
+import androidx.test.platform.app.InstrumentationRegistry;
+import java.io.File;
+import java.io.FileOutputStream;
 import org.json.JSONArray;
 import org.json.JSONObject;
 import org.junit.Test;
@@ -63,17 +67,27 @@ public class NativeFlowTest {
     private void click(ActivityScenario<MainActivity> scenario,String title){
         scenario.onActivity(a->{View v=find(a.getWindow().getDecorView(),title,false);assertNotNull(title,v);assertTrue(v.performClick());});
     }
+    private void screenshot(String name)throws Exception{
+        android.app.Instrumentation instrumentation=InstrumentationRegistry.getInstrumentation();
+        instrumentation.waitForIdleSync();
+        Bitmap image=instrumentation.getUiAutomation().takeScreenshot();
+        assertNotNull("Emulator screenshot",image);
+        File target=new File(instrumentation.getTargetContext().getFilesDir(),name+".png");
+        try(FileOutputStream out=new FileOutputStream(target)){
+            assertTrue("Screenshot encoded",image.compress(Bitmap.CompressFormat.PNG,100,out));
+        } finally { image.recycle(); }
+    }
     @Test public void existingAccountPostsAndOpensAuthorizedReactionActor()throws Exception{
         Fixture fixture=new Fixture();
         try(ActivityScenario<MainActivity> scenario=ActivityScenario.launch(MainActivity.class)){
             scenario.onActivity(a->{try{Field f=MainActivity.class.getDeclaredField("api");f.setAccessible(true);f.set(a,new GiverApi(fixture));}catch(Exception e){throw new AssertionError(e);}});
             edit(scenario,"Handle or email","testviewer");edit(scenario,"Password","synthetic password");click(scenario,"Sign in");
-            awaitText(scenario,"Synthetic Canadian post");
+            awaitText(scenario,"Synthetic Canadian post");screenshot("giver-feed");
             edit(scenario,"What’s the word, eh?","👍🏽 🇨🇦");click(scenario,"Full Send");
             for(int i=0;i<60&&fixture.submitted==null;i++)Thread.sleep(100);
             assertNotNull(fixture.submitted);assertEquals("👍🏽 🇨🇦",fixture.submitted.getString("body"));
             awaitText(scenario,"Synthetic Canadian post");click(scenario,"Open original");awaitText(scenario,"Original opened");
-            click(scenario,"Alerts");awaitText(scenario,"Test actor @testactor • View profile");
+            click(scenario,"Alerts");awaitText(scenario,"Test actor @testactor • View profile");screenshot("giver-alerts");
             click(scenario,"Follow @testactor");awaitText(scenario,"Following");assertTrue(fixture.followed);assertFalse(fixture.profileOpened);
             click(scenario,"Test actor @testactor • View profile");awaitText(scenario,"@testactor");assertTrue(fixture.profileOpened);
             awaitText(scenario,"◎ Radar");click(scenario,"◎ Radar");awaitText(scenario,"◎ On my radar");assertTrue(fixture.radar);
