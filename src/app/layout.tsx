@@ -2,7 +2,10 @@ import type { Metadata, Viewport } from "next";
 import { headers } from "next/headers";
 import { AppFrame } from "@/components/AppFrame";
 import { SITE_ORIGIN } from "@/lib/public-pages";
+import { ChristmasGreeting } from "@/components/ChristmasGreeting";
+import { christmasActive, christmasExpiryScript } from "@/lib/christmas";
 import "./globals.css";
+import "./christmas.css";
 
 export const metadata: Metadata = {
   metadataBase: new URL(SITE_ORIGIN),
@@ -38,8 +41,9 @@ export const viewport: Viewport = {
 
 export default async function RootLayout({ children }: { children: React.ReactNode }) {
   const nonce = (await headers()).get("x-nonce") ?? undefined;
+  const serverNow = Date.now();
   return (
-    <html lang="en" data-theme="dark" suppressHydrationWarning>
+    <html lang="en" data-theme="dark" data-giver-christmas={christmasActive(serverNow) ? "on" : undefined} suppressHydrationWarning>
       <head>
         <meta name="apple-mobile-web-app-capable" content="yes" />
       </head>
@@ -50,6 +54,10 @@ export default async function RootLayout({ children }: { children: React.ReactNo
             __html: `try{var t=localStorage.getItem('nl-theme');if(t==='light')document.documentElement.dataset.theme='light';}catch(e){}`,
           }}
         />
+        {christmasActive(serverNow) && <>
+          <script nonce={nonce} dangerouslySetInnerHTML={{ __html: christmasExpiryScript(serverNow) }} />
+          <ChristmasGreeting />
+        </>}
         <AppFrame>{children}</AppFrame>
       </body>
     </html>
