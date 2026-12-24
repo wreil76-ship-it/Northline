@@ -8,7 +8,7 @@ export const MAX_LISTEN_UPLOAD=10*1024*1024;
 const MAX_ENCODED=4*1024*1024;
 export class ListeningAudioError extends Error{constructor(message:string,public readonly status=400){super(message)}}
 async function tool(binary:"ffprobe"|"ffmpeg",args:string[],cwd:string,signal:AbortSignal,timeout:number){
- return run(binary,args,{cwd,signal,timeout,killSignal:"SIGKILL",maxBuffer:32*1024,env:{PATH:"/usr/bin:/bin",HOME:cwd,LANG:"C"}});
+ return run(binary,args,{cwd,signal,timeout,killSignal:"SIGKILL",maxBuffer:32*1024,env:{PATH:"/usr/bin:/bin",HOME:cwd,LANG:"C",NODE_ENV:"production"}});
 }
 async function probe(path:string,dir:string,signal:AbortSignal,formats="wav,mp3"){
  const {stdout}=await tool("ffprobe",["-v","error","-max_alloc","67108864","-protocol_whitelist","file","-format_whitelist",formats,"-show_entries","stream=index,codec_type,codec_name,sample_rate,channels:format=duration,format_name","-of","json",path],dir,signal,7000);
