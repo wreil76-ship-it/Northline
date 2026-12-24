@@ -10,6 +10,13 @@ final class Contract {
         JSONObject age=user.optJSONObject("agePolicy");
         return age!=null && "normal".equals(age.optString("access"));
     }
+    static long editRemaining(JSONObject p,JSONObject viewer) {
+        if(!visiblePost(p)||viewer==null||p.isNull("editUntil"))return 0;
+        JSONObject author=p.optJSONObject("author");
+        if(author==null||!viewer.optString("id").equals(author.optString("id")))return 0;
+        try{return Math.max(0,java.time.Instant.parse(p.getString("editUntil")).toEpochMilli()-System.currentTimeMillis());}
+        catch(Exception ignored){return 0;}
+    }
     static boolean visiblePost(JSONObject p) {
         return p!=null && validId(p.optString("id")) && Boolean.FALSE.equals(p.opt("hidden")) && Boolean.FALSE.equals(p.opt("removed")) && p.optJSONObject("author")!=null;
     }
