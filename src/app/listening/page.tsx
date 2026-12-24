@@ -33,9 +33,9 @@ function ListeningRoom(){
     setRoom(r);
    }).catch((e:Error)=>{if(!c.signal.aborted)setError(e.message)}).finally(()=>{if(pending===c)pending=undefined});
   };
-  update();const timer=window.setInterval(update,6000);document.addEventListener("visibilitychange",update);
+  update();const timer=window.setInterval(update,listening?6000:30000);document.addEventListener("visibilitychange",update);
   return()=>{pending?.abort();clearInterval(timer);document.removeEventListener("visibilitychange",update)}
- },[revision]);
+ },[revision,listening]);
  useEffect(()=>{active.current=listening;return()=>{active.current=false}},[listening]);
  useEffect(()=>{
   if(!listening)return;
