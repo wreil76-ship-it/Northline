@@ -69,7 +69,8 @@ jobs:
           cp android/app/build/outputs/bundle/release/app-release.aab "$RUNNER_TEMP/giver-android-candidate/giver-unsigned.aab"
           adb="$ANDROID_HOME/platform-tools/adb"
           for name in giver-feed giver-alerts; do
-            "$adb" exec-out run-as ca.joingiver.app cat "files/$name.png" > "$RUNNER_TEMP/giver-android-candidate/$name.png"
+            "$adb" pull "/data/local/tmp/$name.png" "$RUNNER_TEMP/giver-android-candidate/$name.png"
+            "$adb" shell rm "/data/local/tmp/$name.png"
           done
           python3 - <<'PY'
           import os, struct, pathlib, hashlib
