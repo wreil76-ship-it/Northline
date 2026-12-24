@@ -947,6 +947,65 @@ struct MediaReviewNotice: View {
     }
 }
 
+
+private struct PostEditScreen: View {
+    @ObservedObject var model: AppModel
+    let member: Member
+    let original: Post
+    let onSaved: (Post) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var text = ""
+    @State private var expired = false
+    @State private var saving = false
+    @State private var message = ""
+    @State private var confirmPii = false
+    var body: some View {
+        NavigationStack {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("Edit post text").font(.headline)
+                TextEditor(text: $text).frame(minHeight: 140)
+                    .accessibilityLabel("Edit post text")
+                    .disabled(saving || expired)
+                    .onChange(of: text) { _, _ in confirmPii = false; message = "" }
+                Text("\(text.utf16.count) / \(PostBodyLength.limit) · Attachments stay the same.")
+                    .font(.caption).foregroundStyle(.secondary)
+                if expired { Text("The five-minute editing window has closed.").font(.caption).foregroundStyle(.secondary) }
+                if !message.isEmpty { Text(message).foregroundStyle(.red).font(.caption) }
+                Button(confirmPii ? "Confirm and save" : "Save changes") {
+                    guard !saving, original.canEdit(viewerID: member.id), model.member?.id == member.id else { expired = true; return }
+                    saving = true
+                    Task {
+                        defer { saving = false }
+                        do {
+                            let result = try await model.api.editOwnPost(original, body: text, confirmPii: confirmPii)
+                            guard model.member?.id == member.id else { return }
+                            onSaved(result)
+                        } catch {
+                            message = error.localizedDescription
+                            confirmPii = message.contains("Confirm before publishing")
+                            if message.contains("editing window has closed") { expired = true }
+                        }
+                    }
+                }.buttonStyle(.borderedProminent)
+                    .disabled(saving || expired || PostBodyLength.problem(text) != nil)
+                Spacer()
+            }.padding()
+                .navigationTitle("Edit post")
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.disabled(saving) }
+                }
+        }
+        .interactiveDismissDisabled(saving)
+        .task {
+            text = original.body
+            guard original.canEdit(viewerID: member.id), let deadline = parsePostDate(original.editUntil) else { expired = true; return }
+            do { try await Task.sleep(for: .seconds(max(0,deadline.timeIntervalSinceNow))) }
+            catch { return }
+            expired = true
+        }
+    }
+}
+
 struct PostTile: View {
     @ObservedObject var model: AppModel
     let member: Member
@@ -971,6 +1030,8 @@ struct PostTile: View {
     @State private var block = false
     @State private var quote = false
     @State private var confirmDelete = false
+    @State private var editing = false
+    @State private var editWindowOpen = false
     @State private var suggest = false
     @State private var views: Int?
     private let reactions = [("like", "👍"), ("love", "❤️"), ("laugh", "😂"), ("wow", "😮"), ("sad", "😢"), ("cheer", "🙌")]
@@ -1021,6 +1082,9 @@ struct PostTile: View {
                 if let date = parsePostDate(post.createdAt) {
                     Text(date, style: .relative).font(.caption2).foregroundStyle(GiverColors.muted)
                 }
+                if post.editedAt != nil, post.hidden != true, post.removed != true {
+                    Text("Edited").font(.caption2).foregroundStyle(GiverColors.muted)
+                }
                 if let id = post.cabinId, Cabin.validID(id), let name = post.cabinName, post.hidden != true, post.removed != true {
                     NavigationLink { AnyView(CabinScreen(model: model, member: member, id: id)) } label: {
                         Label(name, systemImage: "house").font(.caption.weight(.semibold))
@@ -1031,7 +1095,7 @@ struct PostTile: View {
                     if !post.body.isEmpty { MentionPostText(model: model, value: post.body).font(.body).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }
                     if model.youtubeEmbedsAvailable, post.hidden != true, (post.piiFlags ?? []).isEmpty,
                        let video = YouTubeVideo.first(in: post.body) {
-                        YouTubeInlineCard(model: model, video: video, autoplayOnHome: autoplayOnHome && !quote && report == nil && !block && !suggest && !replying && !confirmDelete).id(video.id)
+                        YouTubeInlineCard(model: model, video: video, autoplayOnHome: autoplayOnHome && !quote && report == nil && !block && !suggest && !replying && !confirmDelete && !editing).id(video.id)
                     }
                     if post.hidden == true { Text("Hidden by moderation").font(.caption).foregroundStyle(GiverColors.warning) }
                     if !(post.piiFlags ?? []).isEmpty { Text("Personal-info safeguard flagged this post").font(.caption).foregroundStyle(GiverColors.warning) }
@@ -1065,6 +1129,7 @@ struct PostTile: View {
                                     }
                                     MentionPostText(model: model, value: quoted.body).font(.subheadline)
                                         .textSelection(.enabled)
+                                    if quoted.editedAt != nil { Text("Edited").font(.caption2).foregroundStyle(GiverColors.muted) }
                                     if post.hidden != true, !quoted.body.isEmpty {
                                         CopyVisibleTextButton(value: quoted.body, kind: "original post")
                                     }
@@ -1095,7 +1160,7 @@ struct PostTile: View {
                                     }
                                     if model.youtubeEmbedsAvailable, post.hidden != true, quoted.hidden == false,
                                        let video = YouTubeVideo.first(in: quoted.body) {
-                                        YouTubeInlineCard(model: model, video: video, autoplayOnHome: autoplayOnHome && !quote && report == nil && !block && !suggest && !replying && !confirmDelete).id(video.id)
+                                        YouTubeInlineCard(model: model, video: video, autoplayOnHome: autoplayOnHome && !quote && report == nil && !block && !suggest && !replying && !confirmDelete && !editing).id(video.id)
                                     }
                                 }
                             }
@@ -1162,6 +1227,9 @@ struct PostTile: View {
                                 Button("Block @"+post.author.handle, role: .destructive) { block = true }
                             }.disabled(busy)
                         } else if post.removed != true {
+                            if editWindowOpen && post.canEdit(viewerID: member.id) {
+                                Button("Edit post") { editing = true }.disabled(busy)
+                            }
                             Button("Delete post", role: .destructive) { confirmDelete = true }.disabled(busy)
                         }
                         Spacer()
@@ -1173,6 +1241,20 @@ struct PostTile: View {
         .sheet(item: $report) { ReportScreen(model: model, target: $0) }
         .sheet(isPresented: $quote) { ComposeScreen(model: model, quoteOfId: post.id) {} }
         .sheet(isPresented: $suggest) { SuggestNoteScreen(model: model, postId: post.id) }
+        .sheet(isPresented: $editing) {
+            PostEditScreen(model: model, member: member, original: post) { updated in
+                post = updated
+                editing = false
+            }
+        }
+        .task(id: post.editUntil) {
+            editWindowOpen = post.canEdit(viewerID: member.id)
+            if editWindowOpen, let deadline = parsePostDate(post.editUntil) {
+                do { try await Task.sleep(for: .seconds(max(0,deadline.timeIntervalSinceNow))) }
+                catch { return }
+                editWindowOpen = false
+            }
+        }
         .confirmationDialog("Block this account?", isPresented: $block) {
             Button("Block @" + post.author.handle, role: .destructive) {
                 Task {
