@@ -114,6 +114,13 @@ final class GiverApi {
     JSONObject react(String id, String action, String reaction) throws Exception {
         return write("/api/posts/"+Contract.id(id)+"/react",json("action",action,"reaction",reaction==null?JSONObject.NULL:reaction));
     }
+    JSONObject editPost(String id,String body,String expectedEditedAt,boolean confirmPii) throws Exception {
+        if(body.length()>2000)throw new Failure(400,"Posts can be up to 2,000 characters.");
+        JSONObject response=write("/api/posts/"+Contract.id(id),json("body",body,"expectedEditedAt",expectedEditedAt==null?JSONObject.NULL:expectedEditedAt,"confirmPii",confirmPii));
+        JSONObject updated=response.optJSONObject("post");
+        if(updated==null||!id.equals(updated.optString("id")))throw new IOException("Invalid edit response.");
+        return updated;
+    }
     void deletePost(String id) throws Exception {
         request("DELETE","/api/posts/"+Contract.id(id),new JSONObject(),true);
     }
