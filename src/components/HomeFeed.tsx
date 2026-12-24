@@ -187,7 +187,7 @@ function HomeInner({ me }: { me: Me }) {
             key={`${post.id}-${post.boostedBy ?? "orig"}`}
             post={post}
             onQuotePosted={(created) => {
-              if (created.replyToId || created.removed || created.hidden) return;
+              if (created.replyToId || created.cabinId || created.removed || created.hidden) return;
               if (location && created.province?.toLowerCase() !== location.toLowerCase()) return;
               if (canadaOnly && !matchesCanadianLocation(created.province)) return;
               setPosts((current) => current.some((item) => item.id === created.id) ? current : [created, ...current]);
