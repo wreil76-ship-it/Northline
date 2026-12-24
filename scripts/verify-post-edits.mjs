@@ -80,7 +80,7 @@ try{
   assert.ok(first.editedAt);assert.equal(first.id,original.id);assert.equal(first.createdAt,original.createdAt);assert.equal(first.editUntil,original.editUntil);
   assert.equal(first.likeCount,1);assert.equal(first.replyCount,1);
   await edit("author",original.id,"Stale revision",409,{expectedEditedAt:null});
-  const second=(await edit("author",original.id,"Merry Christmas everyone! #newtag",200,{expectedEditedAt:first.editedAt})).post;
+  const second=(await request("author",path(original.id),"POST",{body:"Merry Christmas everyone! #newtag",expectedEditedAt:first.editedAt})).post;
   assert.equal(second.editUntil,original.editUntil);assert.equal(second.createdAt,original.createdAt);
   const viewed=(await request("reader",path(original.id))).post;
   assert.equal(viewed.body,second.body);assert.ok(viewed.editedAt);assert.equal(viewed.bookmarked,true);
