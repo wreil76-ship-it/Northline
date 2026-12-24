@@ -78,13 +78,16 @@ export async function encodeVideo(request: Request): Promise<Encoded> {
       throw new VideoInputError("Choose a supported MP4, MOV, or WebM clip.");
     }
     if (!Number.isFinite(duration) || duration <= 0 || duration > MAX_VIDEO_DURATION + 0.03) {
-      throw new VideoInputError("Choose a video no longer than 30 seconds.");
+      throw new VideoInputError(`Choose a video no longer than ${MAX_VIDEO_DURATION} seconds.`);
     }
     const w = stream.width ?? 0;
     const h = stream.height ?? 0;
     if (w < 2 || h < 2 || w > 1920 || h > 1920 || w * h > PIXELS) {
       throw new VideoInputError("Choose a clip recorded at 1080p or lower, not 4K.");
     }
+    // Preserve the existing 8 MiB stored-media ceiling. Longer clips use a tighter
+    // bitrate budget; short clips keep the same quality and CPU/time bounds.
+    const videoMaxKbps = Math.max(800, Math.min(1500, Math.floor((OUTPUT_LIMIT * 8 * 0.85) / (duration * 1000)) - 96));
     await utility("ffmpeg", [
       "-nostdin", "-hide_banner", "-loglevel", "error", "-xerror", "-max_alloc", "67108864",
       "-protocol_whitelist", "file", "-format_whitelist", FORMATS, "-threads", "1", "-filter_threads", "1", "-i", input,
@@ -92,7 +95,7 @@ export async function encodeVideo(request: Request): Promise<Encoded> {
       "-map_metadata", "-1", "-map_metadata:s", "-1", "-map_chapters", "-1",
       "-vf", "fps=30,scale=w='min(iw,if(gte(iw,ih),1280,720))':h='min(ih,if(gte(iw,ih),720,1280))':force_original_aspect_ratio=decrease:force_divisible_by=2,setsar=1",
       "-c:v", "libx264", "-threads", "1", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-crf", "25",
-      "-maxrate", "1500k", "-bufsize", "2M", "-c:a", "aac", "-b:a", "96k", "-ac", "2", "-ar", "48000",
+      "-maxrate", `${videoMaxKbps}k`, "-bufsize", `${Math.min(2000, videoMaxKbps)}k`, "-c:a", "aac", "-b:a", "96k", "-ac", "2", "-ar", "48000",
       "-movflags", "+faststart", "-write_tmcd", "0", "-sn", "-dn", "-t", String(MAX_VIDEO_DURATION),
       "-fs", String(OUTPUT_LIMIT), "-f", "mp4", output,
     ], 50_000, temp, request.signal);
