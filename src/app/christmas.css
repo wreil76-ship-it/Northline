@@ -107,3 +107,110 @@ html[data-giver-christmas="on"] .christmas-greeting[data-snow="paused"]::after {
 @media (max-width: 360px) {
   html[data-giver-christmas="on"] .christmas-greeting { justify-content: center; }
 }
+
+/* A proper winter scene, visible even on the opaque mobile feed. */
+html[data-giver-christmas="on"] {
+  --bg: #101f20;
+  --bg-elev: #183331;
+  --bg-soft: #21443d;
+  --line: #3d6257;
+  --muted: #b5c8c5;
+  --christmas-panel: #183331;
+  --christmas-header: #225046;
+  --christmas-snow: rgba(235, 251, 255, .78);
+}
+html[data-theme="light"][data-giver-christmas="on"] {
+  --bg: #e6f4ee;
+  --bg-elev: #f5fbf7;
+  --bg-soft: #e4efe7;
+  --line: #99b9ac;
+  --muted: #405f55;
+  --christmas-panel: #f5fbf7;
+  --christmas-header: #d0eadb;
+  --christmas-snow: rgba(43, 113, 125, .48);
+}
+html[data-giver-christmas="on"] body {
+  background-image: url("/christmas-forest.svg"),
+    radial-gradient(circle at 25px 29px, var(--christmas-flake) 2px, transparent 2.8px),
+    radial-gradient(circle at 70px 92px, var(--christmas-flake) 1px, transparent 1.8px),
+    linear-gradient(160deg, var(--christmas-sky), var(--bg));
+  background-size: max(100vw, 940px) auto, 113px 117px, 157px 169px, 100% 100%;
+  background-position: center bottom, 0 0, 0 0, center;
+  background-repeat: no-repeat, repeat, repeat, no-repeat;
+  background-attachment: fixed;
+}
+html[data-giver-christmas="on"] .main {
+  background: var(--christmas-panel);
+  border-color: var(--line);
+}
+html[data-giver-christmas="on"] .topbar,
+html[data-giver-christmas="on"] .mobile-top,
+html[data-giver-christmas="on"] .mobile-nav {
+  background: linear-gradient(120deg, var(--christmas-header), var(--christmas-panel));
+  border-color: var(--line);
+}
+html[data-giver-christmas="on"] .topbar,
+html[data-giver-christmas="on"] .mobile-top {
+  background-image:
+    radial-gradient(circle at 15px 4px, #f3dc9a 2px, transparent 3px),
+    radial-gradient(circle at 44px 4px, #e76c73 2px, transparent 3px),
+    radial-gradient(circle at 70px 4px, #cae6dc 2px, transparent 3px),
+    linear-gradient(120deg, var(--christmas-header), var(--christmas-panel));
+  background-size: 84px 8px, 84px 8px, 84px 8px, 100% 100%;
+  background-repeat: repeat-x, repeat-x, repeat-x, no-repeat;
+}
+html[data-giver-christmas="on"] .composer {
+  padding-bottom: 66px;
+  background-image: linear-gradient(180deg, var(--christmas-panel) 0%, var(--christmas-panel) 72%, transparent 100%), url("/christmas-forest.svg");
+  background-position: center, center bottom;
+  background-size: 100% 100%, max(100%, 500px) auto;
+  background-repeat: no-repeat;
+  border-bottom: 2px solid var(--line);
+}
+html[data-giver-christmas="on"] .composer textarea {
+  background: color-mix(in srgb, var(--bg) 97%, transparent);
+}
+html[data-giver-christmas="on"] .hero {
+  padding-bottom: clamp(112px, 14vw, 180px);
+  background-image: linear-gradient(180deg, var(--christmas-panel) 0%, var(--christmas-panel) 68%, transparent 100%), url("/christmas-forest.svg");
+  background-position: center, center bottom;
+  background-size: 100% 100%, cover;
+  background-repeat: no-repeat;
+}
+html[data-giver-christmas="on"] .hero p {
+  color: var(--text);
+}
+html[data-giver-christmas="on"] .christmas-greeting {
+  min-height: 72px;
+}
+html[data-giver-christmas="on"] .christmas-greeting-text {
+  font-size: clamp(1.05rem,2vw,1.32rem);
+}
+html[data-giver-christmas="on"] body::after {
+  content: "";
+  position: fixed;
+  inset: -84px 0 0;
+  z-index: 1;
+  pointer-events: none;
+  background-image:
+    radial-gradient(circle at 14px 20px,var(--christmas-snow) 2px,transparent 3px),
+    radial-gradient(circle at 53px 58px,var(--christmas-snow) 1px,transparent 2px);
+  background-size: 83px 84px;
+  mask-image: linear-gradient(90deg,#000 0%,#0009 7%,transparent 20%,transparent 80%,#0009 93%,#000 100%);
+  animation: giver-christmas-snow 16s linear infinite;
+  opacity: .65;
+}
+html[data-giver-christmas="on"] body:has(.christmas-greeting[data-snow="paused"])::after {
+  animation-play-state: paused;
+}
+@media (max-width:760px) {
+  html[data-giver-christmas="on"] body::after {
+    mask-image: linear-gradient(90deg,#000 0%,#0008 5%,transparent 11%,transparent 89%,#0008 95%,#000 100%);
+  }
+  html[data-giver-christmas="on"] .mobile-nav {
+    border-top: 2px solid var(--line);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  html[data-giver-christmas="on"] body::after { animation: none; }
+}
