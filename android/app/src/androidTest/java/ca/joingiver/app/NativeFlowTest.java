@@ -1,6 +1,5 @@
 package ca.joingiver.app;
 
-import android.graphics.Bitmap;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.EditText;
@@ -8,8 +7,8 @@ import android.widget.TextView;
 import androidx.test.core.app.ActivityScenario;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.platform.app.InstrumentationRegistry;
-import java.io.File;
-import java.io.FileOutputStream;
+import android.os.ParcelFileDescriptor;
+import java.io.InputStream;
 import org.json.JSONArray;
 import org.json.JSONObject;
 import org.junit.Test;
@@ -68,14 +67,14 @@ public class NativeFlowTest {
         scenario.onActivity(a->{View v=find(a.getWindow().getDecorView(),title,false);assertNotNull(title,v);assertTrue(v.performClick());});
     }
     private void screenshot(String name)throws Exception{
+        assertTrue(name.equals("giver-feed")||name.equals("giver-alerts"));
         android.app.Instrumentation instrumentation=InstrumentationRegistry.getInstrumentation();
         instrumentation.waitForIdleSync();
-        Bitmap image=instrumentation.getUiAutomation().takeScreenshot();
-        assertNotNull("Emulator screenshot",image);
-        File target=new File(instrumentation.getTargetContext().getFilesDir(),name+".png");
-        try(FileOutputStream out=new FileOutputStream(target)){
-            assertTrue("Screenshot encoded",image.compress(Bitmap.CompressFormat.PNG,100,out));
-        } finally { image.recycle(); }
+        // Shell-owned temporary file on this isolated, synthetic emulator survives test APK uninstall.
+        ParcelFileDescriptor output=instrumentation.getUiAutomation().executeShellCommand("screencap -p /data/local/tmp/"+name+".png");
+        try(InputStream stream=new ParcelFileDescriptor.AutoCloseInputStream(output)){
+            byte[] buffer=new byte[256];while(stream.read(buffer)!=-1){}
+        }
     }
     @Test public void existingAccountPostsAndOpensAuthorizedReactionActor()throws Exception{
         Fixture fixture=new Fixture();
