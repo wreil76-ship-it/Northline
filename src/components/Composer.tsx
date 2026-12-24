@@ -7,7 +7,7 @@ import type { GiphyGif } from "@/lib/giphy-client";
 import { GifPicker } from "./GifPicker";
 import { MentionTextarea } from "./MentionTextarea";
 import type { Post } from "./PostCard";
-import { MAX_VIDEO_BYTES, VIDEO_ACCEPT } from "@/lib/video-limits";
+import { MAX_VIDEO_BYTES, MAX_VIDEO_DURATION, VIDEO_ACCEPT } from "@/lib/video-limits";
 
 export function Composer({
   replyToId,
@@ -200,7 +200,7 @@ export function Composer({
             choose(files);
           }} />
       </label>
-      <p className="small muted" id={mediaHintId}>Up to four photos, 4 MB each, or one video or GIF. Videos up to 30 seconds, 20 MB and 1080p.</p>
+      <p className="small muted" id={mediaHintId}>Up to four photos, 4 MB each, or one video or GIF. Videos up to {MAX_VIDEO_DURATION} seconds, 20 MB and 1080p.</p>
       <div className="spread composer-actions" style={{ marginTop: 10 }}>
         <div className="row">
           <button
