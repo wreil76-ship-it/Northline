@@ -154,6 +154,7 @@ function HomeInner({ me }: { me: Me }) {
           <button type="button" className={canadaOnly ? "active" : ""}
             aria-pressed={canadaOnly} onClick={() => setScope(true)}>🇨🇦 Canada only</button>
           <button type="button" onClick={() => router.push("/search")}>Trending</button>
+          <button type="button" onClick={() => router.push("/news")}>Trending News</button>
           <button type="button" onClick={() => router.push("/cabins")}>🛖 Cabins</button>
           {location ? <span className="badge">{location}</span> : null}
         </div>
