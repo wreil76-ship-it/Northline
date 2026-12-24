@@ -93,6 +93,7 @@ type Row = {
   kind: Notification["kind"] | null;
   actor_id: string;
   actor_profile_visible: boolean;
+  follow_status: "accepted" | "pending" | null;
   post_id: string | null;
   alert_id: string | null;
   reaction: Notification["reaction"];
@@ -108,7 +109,8 @@ type Row = {
 
 export async function notificationInbox(userId: string, includeFollowers = false, includeRadar = false): Promise<NotificationInbox> {
   const rows = await sql<Row>(`${CANDIDATES()}
-    select v.*, v.created_at > case when v.kind = 'follower' then viewer.follower_seen_at when v.kind = 'radar' then viewer.radar_seen_at else viewer.seen_at end as unread,
+    select v.*, (select f.status from follows f where f.follower_id = $1 and f.followee_id = v.actor_id) as follow_status,
+           v.created_at > case when v.kind = 'follower' then viewer.follower_seen_at when v.kind = 'radar' then viewer.radar_seen_at else viewer.seen_at end as unread,
            to_char(viewer.through at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as through
     from viewer left join lateral (
       select * from visible order by created_at desc, kind, post_id, actor_id limit 50
@@ -129,7 +131,7 @@ export async function notificationInbox(userId: string, includeFollowers = false
       actorProfile: row.actor_profile_visible ? {
         id: row.actor_id, handle: row.handle, displayName: row.display_name,
         founderBadge: Boolean(row.founder_badge), avatarColor: row.avatar_color,
-        avatarUrl: avatarUrl(row.handle, row.avatar_id),
+        avatarUrl: avatarUrl(row.handle, row.avatar_id), followStatus: row.follow_status,
       } : null,
       createdAt: new Date(row.created_at).toISOString(),
       unread: row.unread,

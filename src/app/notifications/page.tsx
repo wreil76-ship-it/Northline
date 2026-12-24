@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { FounderBadge } from "@/components/FounderBadge";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Avatar } from "@/components/Avatar";
 import { useMe } from "@/components/AppFrame";
 import { timeAgo } from "@/components/RichText";
@@ -30,6 +30,8 @@ function Inbox() {
   const [loading, setLoading] = useState(true);
   const [marking, setMarking] = useState(false);
   const [status, setStatus] = useState("");
+  const activeFollows = useRef(new Set<string>());
+  const [busyFollows, setBusyFollows] = useState<Set<string>>(new Set());
   const unread = data?.items.some((item) => item.unread) ?? false;
 
   useEffect(() => {
@@ -47,13 +49,33 @@ function Inbox() {
     setRevision((value) => value + 1);
   }
 
+  async function followActor(actor: NonNullable<Notification["actorProfile"]>) {
+    if (actor.followStatus || activeFollows.current.has(actor.id)) return;
+    activeFollows.current.add(actor.id);
+    setBusyFollows(new Set(activeFollows.current));
+    setError("");
+    try {
+      const result = await api<{ status: "accepted" | "pending" }>(`/api/users/${encodeURIComponent(actor.handle)}/relate`, {
+        method: "POST", body: JSON.stringify({ action: "follow", notificationActorId: actor.id }),
+      });
+      setData((inbox) => inbox ? { ...inbox, items: inbox.items.map((item) => item.actorProfile?.id === actor.id
+        ? { ...item, actorProfile: { ...item.actorProfile, followStatus: result.status } } : item) } : inbox);
+      setStatus(result.status === "pending" ? `Follow request sent to @${actor.handle}.` : `Now following @${actor.handle}.`);
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      activeFollows.current.delete(actor.id);
+      setBusyFollows(new Set(activeFollows.current));
+    }
+  }
+
   async function markRead() {
     if (!data?.through || marking || loading) return;
     setError("");
     setMarking(true);
     try {
       await api("/api/notifications?followers=1&radar=1", { method: "POST", body: JSON.stringify({ through: data.through }) });
-      setData({ ...data, items: data.items.map((item) => ({ ...item, unread: false })) });
+      setData((inbox) => inbox ? { ...inbox, items: inbox.items.map((item) => ({ ...item, unread: false })) } : inbox);
       setStatus("Notifications marked as read.");
       window.dispatchEvent(new Event(NOTIFICATIONS_READ_EVENT));
       refresh();
@@ -69,8 +91,8 @@ function Inbox() {
       <div className="topbar spread">
         <h1>Notifications</h1>
         <div className="row">
-          <button className="ghost" type="button" disabled={loading || marking} onClick={refresh}>Refresh</button>
-          <button className="ghost" type="button" disabled={!unread || loading || marking} onClick={() => void markRead()}>
+          <button className="ghost" type="button" disabled={loading || marking || busyFollows.size > 0} onClick={refresh}>Refresh</button>
+          <button className="ghost" type="button" disabled={!unread || loading || marking || busyFollows.size > 0} onClick={() => void markRead()}>
             Mark all as read
           </button>
         </div>
@@ -117,6 +139,14 @@ function Inbox() {
                   <div className="notification-description">{activity}</div>
                 )}
               </div>
+              {profilePath && item.actorProfile && item.actorProfile.followStatus !== undefined ? (
+                <div className="notification-follow-row">
+                  {item.actorProfile.followStatus ? <span className="small muted" aria-label={`${item.actorProfile.followStatus === "pending" ? "Requested" : "Following"} @${handle}`}>
+                    {item.actorProfile.followStatus === "pending" ? "Requested" : "Following"}
+                  </span> : <button type="button" className="ghost" aria-label={`Follow @${handle}`} disabled={loading || marking || busyFollows.has(item.actorProfile.id)}
+                    onClick={() => void followActor(item.actorProfile!)}>{busyFollows.has(item.actorProfile.id) ? "Following…" : "Follow"}</button>}
+                </div>
+              ) : null}
             </li>
             );
           })}
