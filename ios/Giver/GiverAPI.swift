@@ -626,6 +626,7 @@ private final class NoRedirects: NSObject, URLSessionTaskDelegate, Sendable {
     }
     func publish(_ body: String, replyControl: String? = nil, mediaId: String? = nil,
                  replyToId: String? = nil, quoteOfId: String? = nil, giphyId: String? = nil, photoIds: [String]? = nil, cabinId: String? = nil) async throws {
+        if let problem = PostBodyLength.problem(body) { throw APIError(status: 400, message: problem) }
         if let cabinId {
             guard Cabin.validID(cabinId), replyToId == nil else { throw APIError(status: 400, message: "Choose a valid Cabin for a new post.") }
         }

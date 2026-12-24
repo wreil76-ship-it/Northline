@@ -1,5 +1,15 @@
 import Foundation
 
+// Keep the whole draft intact and explain why a post cannot be sent.
+enum PostBodyLength {
+    static let limit = 2000
+    static func problem(_ body: String) -> String? {
+        let excess = body.utf16.count - limit
+        guard excess > 0 else { return nil }
+        return "Post is \(excess) \(excess == 1 ? "character" : "characters") too long. Maximum \(limit). Shorten it before sending."
+    }
+}
+
 struct MentionSuggestion: Decodable, Sendable, Identifiable, Equatable {
     let handle, displayName: String
     var id: String { handle }

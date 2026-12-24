@@ -6,6 +6,26 @@ import FoundationNetworking
 @testable import GiverCore
 
 final class MentionContractTests: XCTestCase {
+    func testPostLengthWarningPreservesEmojiAndLongDraft() {
+        XCTAssertNil(PostBodyLength.problem(String(repeating: "a", count: 2000)))
+        XCTAssertNil(PostBodyLength.problem(String(repeating: "a", count: 1996) + "🇨🇦"))
+        XCTAssertEqual(PostBodyLength.problem(String(repeating: "a", count: 1997) + "🇨🇦"), "Post is 1 character too long. Maximum 2000. Shorten it before sending.")
+        XCTAssertEqual(PostBodyLength.problem(String(repeating: "a", count: 2146)), "Post is 146 characters too long. Maximum 2000. Shorten it before sending.")
+    }
+
+    @MainActor func testOverlongGIFPostRejectedBeforeNetwork() async {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [QuoteEmojiTestProtocol.self]
+        let api = GiverAPI(base: URL(string: "https://quote-emoji-test.invalid")!, configuration: config)
+        do {
+            try await api.publish(String(repeating: "a", count: 2146), giphyId: "validGif123")
+            XCTFail("Oversized GIF draft must not be sent")
+        } catch let error as APIError {
+            XCTAssertEqual(error.status, 400)
+            XCTAssertEqual(error.localizedDescription, "Post is 146 characters too long. Maximum 2000. Shorten it before sending.")
+        } catch { XCTFail("Unexpected error: \(error)") }
+    }
+
     func testCaretPreservesDraftAndUTF16() throws {
         let original = "🍁 Hi @tarxyz there"
         let location = ("🍁 Hi @tar" as NSString).length

@@ -1333,7 +1333,7 @@ struct ComposeScreen: View {
                         }.padding(8).background(GiverColors.panel, in: RoundedRectangle(cornerRadius: 12))
                     }
                     HStack {
-                        Text("\(bodyText.utf16.count) / 2000").font(.caption).foregroundStyle(GiverColors.muted)
+                        Text("\(bodyText.utf16.count) / \(PostBodyLength.limit)").font(.caption).foregroundStyle(PostBodyLength.problem(bodyText) == nil ? GiverColors.muted : Color.red)
                         Spacer()
                         Menu {
                             ForEach(ComposerEmoji.quickChoices, id: \.symbol) { item in
@@ -1350,6 +1350,9 @@ struct ComposeScreen: View {
                         }
                         .accessibilityLabel("Add emoji")
                         .disabled(waiting)
+                    }
+                    if let problem = PostBodyLength.problem(bodyText) {
+                        Text(problem).font(.caption).foregroundStyle(Color.red).accessibilityIdentifier("post-length-warning")
                     }
                     if !photos.isEmpty {
                         LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())]) {
@@ -1389,9 +1392,10 @@ struct ComposeScreen: View {
                     }.pickerStyle(.menu)
                     Text("If a post may contain private information, Giv’er asks you to edit it before trying again.")
                         .font(.caption).foregroundStyle(GiverColors.muted)
-                    if let errorText { Text(errorText).foregroundStyle(.red) }
+                    if let problem = PostBodyLength.problem(bodyText) { Text(problem).foregroundStyle(.red) }
+                    else if let errorText { Text(errorText).foregroundStyle(.red) }
                     Button { submit() } label: { GiverPill(title: waiting ? "Posting…" : "Full Send", selected: true).frame(maxWidth: .infinity, alignment: .trailing) }
-                        .disabled(waiting || preparingMedia || (bodyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && photoData.isEmpty && videoData == nil && selectedGIF == nil && quoteOfId == nil) || bodyText.utf16.count > 2000)
+                        .disabled(waiting || preparingMedia || (bodyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && photoData.isEmpty && videoData == nil && selectedGIF == nil && quoteOfId == nil))
         }.padding(inlineCancel == nil ? 18 : 10).disabled(waiting)
             .background(GiverColors.bg, in: RoundedRectangle(cornerRadius: 12))
     }
@@ -1432,6 +1436,7 @@ struct ComposeScreen: View {
     }
     private func submit() {
         guard !waiting else { return }
+        guard PostBodyLength.problem(bodyText) == nil else { return }
         errorText = nil
         waiting = true
         Task {
