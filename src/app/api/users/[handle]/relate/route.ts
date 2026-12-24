@@ -55,6 +55,8 @@ export async function POST(request: Request, context: { params: Promise<{ handle
   }
 
   if (action === "follow") {
+    const notificationActorId = body?.notificationActorId;
+    if (notificationActorId !== undefined && notificationActorId !== target.id) return error("Account not found.", 404);
     if (!await sqlOne("select 1 from users u where id=$1 and " + adultContactSql("u"), [target.id])) return error("Account not found.", 404);
     if (await blockedEitherWay(session.user.id, target.id)) return error("Account not found.", 404);
     const limited = await socialRateResponse(session.user, "follow", target.id);
@@ -65,7 +67,8 @@ export async function POST(request: Request, context: { params: Promise<{ handle
       await query("select id from users where id in ($1, $2) order by id for update", pair);
       const valid = await query(`select 1 from users actor, users recipient where actor.id = $1 and recipient.id = $2
         and not actor.suspended and not recipient.suspended and ${adultContactSql("actor")} and ${adultContactSql("recipient")} and not exists (
-          select 1 from blocks b where (b.blocker_id = $1 and b.blocked_id = $2) or (b.blocker_id = $2 and b.blocked_id = $1))`, pair);
+          select 1 from blocks b where (b.blocker_id = $1 and b.blocked_id = $2) or (b.blocker_id = $2 and b.blocked_id = $1))
+        and (not $3::boolean or not exists (select 1 from mutes m where m.muter_id = $1 and m.muted_id = $2))`, [...pair, notificationActorId !== undefined]);
       if (!valid.length) return null;
       const previous = await query<{ status: "accepted" | "pending" }>("select status from follows where follower_id = $1 and followee_id = $2", pair);
       const [row] = await query<{ status: "accepted" | "pending" }>(

@@ -784,6 +784,9 @@ html:has(.post-photo-viewer[open]) { overflow: hidden; }
 .notification-actor > span > .small { display: block; }
 .notification-description { flex: 1; min-width: 0; min-height: 44px; overflow-wrap: anywhere; padding: 4px 8px; }
 .notification-description > span { display: block; }
+.notification-follow-row { padding: 0 14px 10px; display: flex; justify-content: flex-start; }
+.notification-follow-row button { min-height: 44px; }
+.notification-follow-row button:focus-visible { outline: 2px solid var(--crimson); outline-offset: 2px; }
 .notification-description > .notification-unread { display: inline-block; }
 a.notification-actor:hover, a.notification-description:hover { background: var(--bg-soft); border-radius: 8px; }
 a.notification-actor:focus-visible, a.notification-description:focus-visible { outline: 2px solid var(--crimson); outline-offset: 2px; }
