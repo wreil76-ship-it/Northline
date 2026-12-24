@@ -19,6 +19,9 @@ const child = spawn(process.execPath, ["node_modules/next/dist/bin/next", "start
   { env, stdio: ["ignore", "ignore", "inherit"] });
 const input = join(temp, "source.mov");
 const webm = join(temp, "source.webm");
+const thirtyFile = join(temp, "thirty.mp4");
+const minuteFile = join(temp, "minute.mp4");
+const oversizedResolutionFile = join(temp, "resolution.mp4");
 const longFile = join(temp, "long.mp4");
 const resultFile = join(temp, "output.mp4");
 const marker = "SYNTHETIC_PRIVATE_METADATA_41";
@@ -60,11 +63,14 @@ try {
     assert.ok(Date.now() - start < 15000, "App failed to start");
     await delay(120);
   }
-  ff("-f", "lavfi", "-i", "testsrc2=size=176x320:rate=15", "-f", "lavfi", "-i", "sine=frequency=550",
+  ff("-f", "lavfi", "-i", "testsrc2=size=176x320:rate=15", "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo",
     "-t", "1", "-c:v", "libx264", "-threads", "1", "-pix_fmt", "yuv420p", "-c:a", "aac",
     "-metadata", `comment=${marker}`, input);
   ff("-f", "lavfi", "-i", "color=size=100x70:rate=5", "-t", "1", "-c:v", "libvpx", "-threads", "1", webm);
-  ff("-f", "lavfi", "-i", "color=size=100x70:rate=2", "-t", "32", "-c:v", "libx264", "-threads", "1", longFile);
+  ff("-f", "lavfi", "-i", "color=size=100x70:rate=2", "-t", "30", "-c:v", "libx264", "-threads", "1", thirtyFile);
+  ff("-f", "lavfi", "-i", "testsrc2=size=640x360:rate=15", "-t", "60", "-c:v", "libx264", "-preset", "ultrafast", "-threads", "1", "-b:v", "1200k", "-maxrate", "1200k", "-bufsize", "1200k", "-pix_fmt", "yuv420p", minuteFile);
+  ff("-f", "lavfi", "-i", "color=size=1922x1080:rate=2", "-t", "1", "-c:v", "libx264", "-threads", "1", oversizedResolutionFile);
+  ff("-f", "lavfi", "-i", "color=size=100x70:rate=2", "-t", "61", "-c:v", "libx264", "-threads", "1", longFile);
   const bytes = await readFile(input);
   const unauthenticated = client();
   const alice = await signup("alice");
@@ -75,7 +81,24 @@ try {
   assert.equal((await upload(alice, bytes, { "x-csrf-token": "wrong" })).status, 403);
   assert.equal((await upload(alice, Buffer.alloc(20 * 1024 * 1024 + 1))).status, 413);
   assert.equal((await upload(alice, Buffer.from("ordinary text, not a clip"))).status, 400);
-  assert.equal((await upload(alice, await readFile(longFile))).status, 400);
+  const tooLong = await upload(alice, await readFile(longFile));
+  assert.equal(tooLong.status, 400);
+  assert.match(await tooLong.text(), /60 seconds/);
+  const resolution = await upload(alice, await readFile(oversizedResolutionFile));
+  assert.equal(resolution.status, 400);
+  assert.match(await resolution.text(), /1080p/);
+  const thirty = await upload(alice, await readFile(thirtyFile));
+  assert.equal(thirty.status, 201, await thirty.text());
+  const minute = await upload(alice, await readFile(minuteFile));
+  assert.equal(minute.status, 201, await minute.clone().text());
+  const minuteId = (await minute.json()).id;
+  const minutePost = await sendJson(alice, "/api/posts", { body: "Minute clip", mediaId: minuteId });
+  assert.equal(minutePost.status, 201);
+  const minuteStored = Buffer.from(await (await bob(`/api/media/${minuteId}`)).arrayBuffer());
+  assert.ok(minuteStored.length > 100 && minuteStored.length <= 8 * 1024 * 1024);
+  await writeFile(resultFile, minuteStored);
+  const minuteProbe = JSON.parse(execFileSync("ffprobe", ["-v", "error", "-show_format", "-of", "json", resultFile]));
+  assert.ok(Number(minuteProbe.format.duration) >= 59.4 && Number(minuteProbe.format.duration) <= 60.1, "minute clip was not fully preserved");
   const convertedWebm = await upload(alice, await readFile(webm));
   assert.equal(convertedWebm.status, 201, await convertedWebm.text());
   const video = await upload(alice);
@@ -129,7 +152,7 @@ try {
   assert.equal(image.post.mediaKind, "image");
   assert.equal((await alice(`/api/media/${imageId}`)).headers.get("content-type"), "image/webp");
 
-  console.log("Passed real MOV/WebM upload and encoding, metadata stripping, audio, playback ranges, private access and photo regression.");
+  console.log("Passed 30 and 60 second uploads, 61 second and 1080p/20 MB rejection, stored 8 MiB cap, MOV/WebM encoding, metadata stripping, silent audio stream, playback ranges, private access and photo regression.");
 } finally {
   child.kill();
   if (child.exitCode === null && child.signalCode === null) await new Promise((resolve) => child.once("exit", resolve));

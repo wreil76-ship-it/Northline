@@ -30,6 +30,8 @@ try{
   for(const handle of Object.keys(ids).filter(h=>h!=="viewer")){
     await db.query("insert into likes(user_id,post_id,reaction) values($1,$2,'like')",[ids[handle],post]);
   }
+  await db.query("insert into boosts(user_id,post_id) values($1,$2)",[ids.publicactor,post]);
+  await db.query("insert into likes(user_id,post_id,reaction) values($1,$2,'like')",[ids.viewer,post]);
   await db.query("insert into follows(follower_id,followee_id,status) values($1,$2,'accepted'),($1,$3,'pending')",[ids.viewer,ids.approvedactor,ids.privateactor]);
   await db.query("insert into blocks(blocker_id,blocked_id) values($1,$2)",[ids.blockedactor,ids.viewer]);
   await db.query("insert into mutes(muter_id,muted_id) values($1,$2)",[ids.viewer,ids.mutedactor]);
@@ -48,12 +50,13 @@ try{
   const response=await fetch(base+"/api/notifications",{headers:{cookie:"nl_session="+token}});
   assert.equal(response.status,200);assert.match(response.headers.get("cache-control"),/no-store/);
   const {items}=await response.json();
-  assert.equal(items.length,3);
+  assert.equal(items.length,4);
   for(const handle of ["publicactor","approvedactor"]){
     const item=items.find(n=>n.handle===handle);
     assert.equal(item.actorProfile.id,ids[handle]);
     assert.equal(item.actorProfile.handle,handle);
     assert.equal(item.postId,post);
+    assert.equal(item.actorProfile.followStatus,handle==="publicactor"?null:"accepted");
   }
   const anon=items.find(n=>!n.handle);
   assert.equal(anon.displayName,"A member");
@@ -70,18 +73,27 @@ try{
   await page.goto(base+"/notifications");
   const list=page.locator(".notifications-list");
   await list.waitFor({timeout:30000});
-  assert.equal(await list.locator("li").count(),3);
+  assert.equal(await list.locator("li").count(),4);
   assert.equal(await list.locator("a a, a button, button a").count(),0);
-  const profile=list.getByRole("link",{name:"Open profile for @publicactor",exact:true});
+  const profile=list.getByRole("link",{name:"Open profile for @publicactor",exact:true}).first();
   assert.equal(await profile.getAttribute("href"),"/u/publicactor");
   assert.ok((await profile.boundingBox()).height>=44);
   assert.equal(await list.getByRole("link",{name:"Open profile for @approvedactor",exact:true}).count(),1);
   const anonymous=list.locator("li").filter({hasText:"A member"});
   assert.equal(await anonymous.locator("a[href^='/u/']").count(),0);
-  assert.equal(await list.locator("a[href^='/u/']").count(),2);
+  assert.equal(await list.locator("a[href^='/u/']").count(),3);
   const action=list.locator("li").filter({hasText:"PUBLICACTOR"}).getByRole("link",{name:"Open conversation: liked your post",exact:true});
   assert.ok((await action.boundingBox()).height>=44);
   assert.equal(await action.getAttribute("href"),"/p/"+post);
+  assert.equal(await anonymous.getByRole("button",{name:/Follow/}).count(),0);
+  assert.equal(await list.getByLabel("Following @approvedactor").count(),1);
+  assert.equal(await list.getByRole("button",{name:"Follow @publicactor",exact:true}).count(),2);
+  await list.getByRole("button",{name:"Follow @publicactor",exact:true}).first().tap();
+  await page.waitForFunction(()=>document.querySelectorAll('[aria-label="Following @publicactor"]').length===2);
+  assert.equal(new URL(page.url()).pathname,"/notifications");
+  assert.equal(await list.getByRole("button",{name:"Follow @publicactor",exact:true}).count(),0);
+  const persisted=await page.evaluate(async()=>{const r=await fetch("/api/notifications");return r.json()});
+  assert.equal(persisted.items.filter(n=>n.handle==="publicactor"&&n.actorProfile?.followStatus==="accepted").length,2);
   await profile.tap();await page.waitForURL("**/u/publicactor");
   await page.goBack();await list.waitFor();
   await list.locator("li").filter({hasText:"PUBLICACTOR"}).getByRole("link",{name:"Open conversation: liked your post",exact:true}).tap();
