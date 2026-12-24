@@ -19,16 +19,35 @@ try {
     assert.match(await banner.innerText(), /Merry Christmas from Giv’er/);
     assert.equal(await page.locator("html").getAttribute("data-giver-christmas"),"on");
     assert.equal(await banner.evaluate(e=>getComputedStyle(e,"::before").pointerEvents),"none");
+    const originalBody=await page.evaluate(()=>({background:getComputedStyle(document.body).backgroundImage, panel:getComputedStyle(document.documentElement).getPropertyValue("--bg-elev").trim(),snow:getComputedStyle(document.body,"::after").animationName,hit:getComputedStyle(document.body,"::after").pointerEvents}));
+    assert.match(originalBody.background,/christmas-forest\.svg/);
+    assert.equal(originalBody.panel,"#183331");
+    assert.equal(originalBody.snow,"giver-christmas-snow");
+    assert.equal(originalBody.hit,"none");
+    const asset=await page.request.get(base+"/christmas-forest.svg");
+    assert.equal(asset.status(),200);
+    assert.match(await asset.text(),/<svg/);
+    // Test the mobile feed styling with non-user fixture content on the actual loaded stylesheet.
+    await page.evaluate(()=>{const f=document.createElement("div");f.id="holiday-test-fixture";f.innerHTML='<div class="shell"><main class="main"><header class="topbar">Home</header><div class="composer"><textarea aria-label="Fixture post"></textarea></div><div class="post">A sample post</div></main></div>';document.body.append(f)});
+    const fixture=page.locator("#holiday-test-fixture");
+    assert.match(await fixture.locator(".composer").evaluate(e=>getComputedStyle(e).backgroundImage),/christmas-forest\.svg/);
+    assert.equal(await fixture.locator(".main").evaluate(e=>getComputedStyle(e).backgroundColor),"rgb(24, 51, 49)");
+    await page.evaluate(()=>document.documentElement.dataset.theme="light");
+    assert.equal(await fixture.locator(".main").evaluate(e=>getComputedStyle(e).backgroundColor),"rgb(245, 251, 247)");
+    await page.evaluate(()=>{document.documentElement.dataset.theme="dark";document.querySelector("#holiday-test-fixture")?.remove()});
     const toggle=page.getByRole("button",{name:"Pause snow"});
     await toggle.click();
     await page.waitForFunction(()=>document.querySelector(".christmas-greeting")?.getAttribute("data-snow")==="paused");
     assert.equal(await banner.evaluate(e=>getComputedStyle(e,"::before").animationPlayState),"paused");
+    assert.equal(await page.evaluate(()=>getComputedStyle(document.body,"::after").animationPlayState),"paused");
     await page.getByRole("button",{name:"Resume snow"}).click();
     await page.waitForFunction(()=>document.querySelector(".christmas-greeting")?.getAttribute("data-snow")==="falling");
     assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth),true);
     await page.evaluate(()=>delete document.documentElement.dataset.giverChristmas);
     assert.equal(await banner.isVisible(),false);
     assert.equal(await page.evaluate(()=>getComputedStyle(document.body).backgroundImage),"none");
+    assert.equal(await page.evaluate(()=>getComputedStyle(document.body,"::after").animationName),"none");
+    assert.equal(await page.evaluate(()=>getComputedStyle(document.documentElement).getPropertyValue("--bg-elev").trim()),"#171c24");
     await ctx.close();
   }
   const reduced=await browser.newContext({viewport:{width:390,height:844},reducedMotion:"reduce"});
@@ -37,6 +56,7 @@ try {
   if(await page.locator(".christmas-greeting").count()){
     assert.equal(await page.locator(".christmas-greeting").evaluate(e=>getComputedStyle(e,"::before").animationName),"none");
     assert.equal(await page.getByRole("button",{name:"Pause snow"}).isVisible(),false);
+    assert.equal(await page.evaluate(()=>getComputedStyle(document.body,"::after").animationName),"none");
   }
   assert.equal(await page.getByRole("heading",{name:/support/i}).count()>0,true);
   await reduced.close();
