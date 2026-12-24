@@ -23,6 +23,9 @@ public class NativeFlowTest {
     private static final class Fixture implements GiverApi.Transport {
         volatile JSONObject submitted;
         volatile boolean profileOpened, radar, pinned, followed;
+        volatile String ownBody="My own post", ownEdited=null;
+        final String ownDeadline=java.time.Instant.now().plusSeconds(300).toString();
+        JSONObject ownPost() throws Exception {return GiverApi.json("id",ORIGINAL,"body",ownBody,"hidden",false,"removed",false,"author",viewer(),"replyToId",JSONObject.NULL,"editUntil",ownDeadline,"editedAt",ownEdited==null?JSONObject.NULL:ownEdited); }
         JSONObject viewer() throws Exception {return GiverApi.json("id",VIEWER,"handle","testviewer","displayName","Test viewer","agePolicy",GiverApi.json("access","normal"));}
         JSONObject actor() throws Exception {return GiverApi.json("id",ACTOR,"handle","testactor","displayName","Test actor");}
         JSONObject post() throws Exception {return GiverApi.json("id",POST,"body","Synthetic Canadian post","hidden",false,"removed",false,"author",actor(),"reaction",JSONObject.NULL,"likeCount",2,"replyCount",0,"quote",GiverApi.json("id",ORIGINAL,"body","Synthetic original","authorName","Test actor","unavailable",false,"removed",false,"hidden",false));}
@@ -38,10 +41,11 @@ public class NativeFlowTest {
                 assertEquals("fixture-token",token);String action=payload.getString("action");if(action.equals("follow")){assertEquals(ACTOR,payload.getString("notificationActorId"));assertFalse(followed);followed=true;return GiverApi.json("status","accepted");}assertTrue(action.equals("radar-on")||action.equals("radar-off"));radar=action.equals("radar-on");return GiverApi.json("radar",radar);
             }
             if(path.equals("/api/users/testactor?tab=posts")){profileOpened=true;return GiverApi.json("profile",GiverApi.json("id",ACTOR,"handle","testactor","displayName","Test actor","canView",true,"followStatus","accepted","radar",radar),"posts",new JSONArray());}
-            if(path.equals("/api/users/testviewer?tab=posts"))return GiverApi.json("profile",GiverApi.json("id",VIEWER,"handle","testviewer","displayName","Test viewer","canView",true,"pinning",true,"pinnedPostId",pinned?ORIGINAL:JSONObject.NULL),"posts",new JSONArray().put(GiverApi.json("id",ORIGINAL,"body","My own post","hidden",false,"removed",false,"author",viewer(),"replyToId",JSONObject.NULL)));
+            if(path.equals("/api/users/testviewer?tab=posts"))return GiverApi.json("profile",GiverApi.json("id",VIEWER,"handle","testviewer","displayName","Test viewer","canView",true,"pinning",true,"pinnedPostId",pinned?ORIGINAL:JSONObject.NULL),"posts",new JSONArray().put(ownPost()));
             if(path.equals("/api/posts/"+ORIGINAL+"/pin")){
                 assertEquals("fixture-token",token); assertTrue(method.equals("POST")||method.equals("DELETE"));pinned=method.equals("POST");return GiverApi.json("ok",true);
             }
+            if(path.equals("/api/posts/"+ORIGINAL)&&method.equals("POST")){assertEquals("fixture-token",token);assertTrue(payload.isNull("expectedEditedAt"));ownBody=payload.getString("body");ownEdited=java.time.Instant.now().toString();return GiverApi.json("post",ownPost());}
             if(path.equals("/api/posts/"+ORIGINAL))return GiverApi.json("post",GiverApi.json("id",ORIGINAL,"body","Original opened","hidden",false,"removed",false,"author",actor()),"replies",new JSONArray());
             throw new AssertionError("Unexpected synthetic API route: "+path);
         }
@@ -92,6 +96,7 @@ public class NativeFlowTest {
             awaitText(scenario,"◎ Radar");click(scenario,"◎ Radar");awaitText(scenario,"◎ On my radar");assertTrue(fixture.radar);
             click(scenario,"Alerts");awaitText(scenario,"● posted · On my radar");click(scenario,"Test actor @testactor • View profile");awaitText(scenario,"◎ On my radar");click(scenario,"◎ On my radar");awaitText(scenario,"◎ Radar");assertFalse(fixture.radar);
             click(scenario,"Home");awaitText(scenario,"Synthetic Canadian post");click(scenario,"Privacy");awaitText(scenario,"My profile");click(scenario,"My profile");awaitText(scenario,"Pin to profile");click(scenario,"Pin to profile");awaitText(scenario,"📌 Pinned post");assertTrue(fixture.pinned);click(scenario,"Unpin from profile");awaitText(scenario,"Pin to profile");assertFalse(fixture.pinned);
+            awaitText(scenario,"Edit post");click(scenario,"Edit post");edit(scenario,"Edit post text","My corrected post");click(scenario,"Save changes");awaitText(scenario,"My corrected post");awaitText(scenario,"Edited");assertEquals("My corrected post",fixture.ownBody);
         }
     }
 }
