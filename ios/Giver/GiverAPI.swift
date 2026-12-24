@@ -154,6 +154,11 @@ struct Post: Decodable, Identifiable {
     let mediaReviewStatus: String?
     let likeCount, replyCount: Int
     let createdAt, mediaKind, reaction, province, replyToId: String?
+    let editedAt, editUntil: String?
+    func canEdit(viewerID: String, now: Date = Date()) -> Bool {
+        guard viewerID == author.id, hidden != true, removed != true, let deadline = parsePostDate(editUntil) else { return false }
+        return deadline > now
+    }
     let boostCount, viewCount: Int?
     let boosted, bookmarked, hidden, removed: Bool?
     let piiFlags: [String]?
@@ -163,7 +168,7 @@ struct Post: Decodable, Identifiable {
     var mediaReviewState: MediaReviewState { MediaReviewState(mediaReviewStatus) }
     // Screen refresh must revoke any previously displayed attachment if the server redacts it.
     var mediaAccessFingerprint: [String?] {
-        [mediaId, mediaKind, mediaReviewStatus, hidden.map { String($0) }, removed.map { String($0) },
+        [editedAt, quote?.editedAt, mediaId, mediaKind, mediaReviewStatus, hidden.map { String($0) }, removed.map { String($0) },
          quote?.id, quote?.mediaId, quote?.mediaKind, quote?.mediaReviewStatus,
          quote?.unavailable.map { String($0) }, quote?.hidden.map { String($0) }, quote?.removed.map { String($0) },
          photoIds?.joined(separator: ","), quote?.photoIds?.joined(separator: ",")]
@@ -180,6 +185,7 @@ struct Post: Decodable, Identifiable {
 }
 struct QuotedPost: Decodable {
     let id, body, authorHandle, authorName: String
+    let editedAt: String?
     let unavailable, removed, hidden: Bool?
     let cabinId, cabinName: String?
     let authorFounderBadge: Bool?
@@ -694,6 +700,29 @@ private final class NoRedirects: NSObject, URLSessionTaskDelegate, Sendable {
         } else {
             let _: Reply = try await write("/api/posts", payload)
         }
+    }
+    func editOwnPost(_ post: Post, body: String, confirmPii: Bool = false) async throws -> Post {
+        try validateID(post.id)
+        if let problem = PostBodyLength.problem(body) { throw APIError(status: 400, message: problem) }
+        if csrf == nil { _ = try await viewer() }
+        let generation = sessionGeneration
+        struct Input: Encodable {
+            let body: String
+            let expectedEditedAt: String?
+            let confirmPii: Bool
+            enum CodingKeys: String, CodingKey { case body, expectedEditedAt, confirmPii }
+            func encode(to encoder: Encoder) throws {
+                var values = encoder.container(keyedBy: CodingKeys.self)
+                try values.encode(body, forKey: .body)
+                if let expectedEditedAt { try values.encode(expectedEditedAt, forKey: .expectedEditedAt) }
+                else { try values.encodeNil(forKey: .expectedEditedAt) }
+                try values.encode(confirmPii, forKey: .confirmPii)
+            }
+        }
+        let result: PostResponse = try await write("/api/posts/\(post.id)", Input(body: body, expectedEditedAt: post.editedAt, confirmPii: confirmPii))
+        guard generation == sessionGeneration, !Task.isCancelled else { throw CancellationError() }
+        guard result.post.id == post.id else { throw URLError(.cannotDecodeContentData) }
+        return result.post
     }
     func deleteOwnPost(_ id: String) async throws {
         try validateID(id)
