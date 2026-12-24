@@ -69,3 +69,20 @@ final class FollowerAlertContractTests: XCTestCase {
         XCTAssertEqual(hidden.conversationID, alert.conversationID)
     }
 }
+
+extension FollowerAlertContractTests {
+    func testPostEditingRequiresAuthorAndUnexpiredServerDeadline() throws {
+        let raw = #"{"id":"00000000-0000-4000-8000-000000000007","body":"Corrected","author":{"id":"owner","handle":"owner","displayName":"Owner"},"createdAt":"2026-12-24T12:00:00.000Z","editUntil":"2026-12-24T12:05:00.000Z","editedAt":"2026-12-24T12:01:00.000Z","hidden":false,"removed":false,"likeCount":1,"replyCount":2}"#
+        let decoder=JSONDecoder()
+        let post=try decoder.decode(Post.self,from:Data(raw.utf8))
+        let deadline=try XCTUnwrap(parsePostDate(post.editUntil))
+        XCTAssertTrue(post.canEdit(viewerID:"owner",now:deadline.addingTimeInterval(-1)))
+        XCTAssertFalse(post.canEdit(viewerID:"owner",now:deadline))
+        XCTAssertFalse(post.canEdit(viewerID:"reader",now:deadline.addingTimeInterval(-1)))
+        XCTAssertNotNil(post.editedAt)
+        let hidden=raw.replacingOccurrences(of:#""hidden":false"#,with:#""hidden":true"#)
+        XCTAssertFalse(try decoder.decode(Post.self,from:Data(hidden.utf8)).canEdit(viewerID:"owner",now:deadline.addingTimeInterval(-1)))
+        let legacy=raw.replacingOccurrences(of:#","editUntil":"2026-12-24T12:05:00.000Z""#,with:"")
+        XCTAssertFalse(try decoder.decode(Post.self,from:Data(legacy.utf8)).canEdit(viewerID:"owner",now:deadline.addingTimeInterval(-1)))
+    }
+}
