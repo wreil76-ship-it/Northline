@@ -66,6 +66,37 @@ export function AppFrame({ children }: { children: React.ReactNode }) {
   const publicPage = pathname === "/charter" || pathname === "/support";
   const passwordResetPage = pathname === "/reset-password";
   const adminPage = pathname === "/admin";
+  const shellRef = useRef<HTMLDivElement>(null);
+  const mobileNavRef = useRef<HTMLElement>(null);
+
+  useEffect(() => {
+    const shell = shellRef.current, nav = mobileNavRef.current;
+    if (!shell || !nav) return;
+    // The fixed footer has no intrinsic space in document flow. Reserve its
+    // actual height including unread badges, wrapping and device safe areas.
+    // In app browsers may shrink the visible viewport when their chrome appears.
+    const viewport = window.visualViewport;
+    function reserve() {
+      if (!shell || !nav) return;
+      const rect = nav.getBoundingClientRect();
+      const clipped = viewport ? Math.max(0, rect.bottom - viewport.offsetTop - viewport.height) : 0;
+      const height = rect.height > 0 ? Math.ceil(rect.height + Math.min(clipped, window.innerHeight) + 24) : 0;
+      shell.style.setProperty("--giver-mobile-nav-reserve", height + "px");
+    }
+    reserve();
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(reserve);
+    observer?.observe(nav);
+    window.addEventListener("resize", reserve);
+    viewport?.addEventListener("resize", reserve);
+    viewport?.addEventListener("scroll", reserve);
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener("resize", reserve);
+      viewport?.removeEventListener("resize", reserve);
+      viewport?.removeEventListener("scroll", reserve);
+      shell.style.removeProperty("--giver-mobile-nav-reserve");
+    };
+  }, [accountId, pathname, ready, passwordResetPage, alertCount, unreadCount]);
 
   async function refresh() {
     const data = await api<{ user: Me | null }>("/api/me");
@@ -271,7 +302,7 @@ export function AppFrame({ children }: { children: React.ReactNode }) {
           <button className="ghost" onClick={logout}>Sign out</button>
         </div>
       </div>
-      <div className="shell">
+      <div className="shell" ref={shellRef}>
         <aside className="rail">
           {pathname !== "/" ? (
             <Link href="/" className="brand">
@@ -352,7 +383,7 @@ export function AppFrame({ children }: { children: React.ReactNode }) {
           </div>
         </aside>
       </div>
-      <nav className="mobile-nav">
+      <nav className="mobile-nav" ref={mobileNavRef}>
         <Link href="/" className={pathname === "/" ? "active" : ""}>Home</Link>
         <Link href="/search" className={pathname === "/search" ? "active" : ""}>Search</Link>
         <Link href="/messages" aria-label={dmLabel} className={pathname.startsWith("/messages") ? "active" : ""}><span>Messages{dmBadge}</span></Link>

@@ -87,8 +87,18 @@ try{
   await list.locator("li").filter({hasText:"PUBLICACTOR"}).getByRole("link",{name:"Open conversation: liked your post",exact:true}).tap();
   await page.waitForURL("**/p/"+post);
   await page.getByText("Synthetic notification target",{exact:true}).first().waitFor({timeout:30000});
+  // Reproduce a short, narrow in-app browser with enlarged text and unread badge.
+  await page.setViewportSize({width:320,height:420});
+  await page.goto(base+"/notifications");await list.waitFor({timeout:30000});
+  await page.addStyleTag({content:"html { font-size: 24px !important; }"});
+  await page.waitForFunction(()=>{const nav=document.querySelector(".mobile-nav"),shell=document.querySelector(".shell");return nav&&shell&&parseFloat(getComputedStyle(shell).paddingBottom)>=nav.getBoundingClientRect().height+20});
+  await page.evaluate(()=>window.scrollTo(0,document.documentElement.scrollHeight));
+  await page.waitForFunction(()=>{const last=document.querySelector(".notifications-list li:last-child"),nav=document.querySelector(".mobile-nav");return last&&nav&&last.getBoundingClientRect().bottom<=nav.getBoundingClientRect().top-8});
+  const lastAction=list.locator("li").last().locator(".notification-description");
+  assert.equal(await lastAction.getAttribute("href"),"/p/"+post);
+  await lastAction.tap();await page.waitForURL("**/p/"+post);
   await context.close();
-  console.log("Mobile alerts: separate actor and conversation touch targets, authorized private/public profile, redacted private nonapproved, blocked/muted/suspended/deleted suppressed.");
+  console.log("Mobile alerts: separate actor and conversation touch targets, authorized private/public profile, redacted private nonapproved, blocked/muted/suspended/deleted suppressed, last alert above tall mobile footer at 320x420.");
 }finally{
   if(browser)await browser.close();
   app.kill("SIGTERM");await Promise.race([new Promise(r=>app.once("exit",r)),delay(2000)]);
