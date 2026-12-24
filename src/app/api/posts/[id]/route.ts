@@ -51,3 +51,9 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
   if (result.error) return json({error:result.error,piiFlags:result.piiFlags??[]},result.status);
   return json({post:result.post});
 }
+
+// Native Android uses the same authenticated edit handler via POST; older HTTP
+// transports may not support PATCH. There is no separate permission path.
+export async function POST(request: Request, context: { params: Promise<{ id: string }> }) {
+  return PATCH(request,context);
+}
