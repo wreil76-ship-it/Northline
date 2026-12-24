@@ -861,10 +861,14 @@ struct FeedScreen: View {
                         Button { canadaOnly = false } label: { GiverPill(title: "Anywhere", selected: !canadaOnly) }
                         Button { canadaOnly = true } label: { GiverPill(title: "🇨🇦 Canada only", selected: canadaOnly) }
                     }.buttonStyle(.plain)
-                    NavigationLink {
-                        CabinsScreen(model: model, member: member)
-                    } label: { GiverPill(title: "🛖 Cabins", selected: false) }
-                    .buttonStyle(.plain)
+                    HStack {
+                        NavigationLink { CabinsScreen(model: model, member: member) } label: {
+                            GiverPill(title: "🛖 Cabins", selected: false)
+                        }
+                        NavigationLink { TrendingNewsScreen(model: model, member: member) } label: {
+                            GiverPill(title: "Trending News", selected: false)
+                        }
+                    }.buttonStyle(.plain)
                     if canadaOnly { Text("Uses the author’s shared location. No GPS used.").font(.caption).foregroundStyle(GiverColors.muted) }
                     if tab == .campfire { Text("Recent posts you haven’t seen here come first.").font(.caption).foregroundStyle(GiverColors.muted) }
                 }.frame(maxWidth: .infinity, alignment: .leading).padding(16)
@@ -1053,6 +1057,12 @@ struct PostTile: View {
                                 if quoted.removed == true { Text("Quoted post removed").font(.subheadline) }
                                 else if quoted.hidden == true { Text(quoted.body).font(.subheadline); Text("Hidden by moderation").font(.caption).foregroundStyle(GiverColors.warning) }
                                 else {
+                                    if post.hidden != true, quoted.originalNavigationID != nil,
+                                       let cabin = quoted.cabinId, Cabin.validID(cabin), let name = quoted.cabinName {
+                                        NavigationLink { AnyView(CabinScreen(model: model, member: member, id: cabin)) } label: {
+                                            Label(name, systemImage: "house").font(.caption.weight(.semibold))
+                                        }.buttonStyle(.plain).foregroundStyle(GiverColors.accent)
+                                    }
                                     MentionPostText(model: model, value: quoted.body).font(.subheadline)
                                         .textSelection(.enabled)
                                     if post.hidden != true, !quoted.body.isEmpty {
@@ -1625,7 +1635,7 @@ struct CabinScreen: View {
                             NavigationLink { AnyView(JukeboxScreen(model:model,member:member)) } label: { GiverPill(title:"🎵 The Jukebox",selected:false) }
                                 .buttonStyle(.plain)
                         }
-                        Text("Posts follow your Giv’er privacy settings and may also appear elsewhere on Giv’er. Membership is private. The Charter applies here.").font(.caption).foregroundStyle(GiverColors.muted)
+                        Text("Cabin posts stay out of Home feeds and trending topics. Privacy settings still apply to profiles, search, direct links and deliberate quotes. Membership is private. The Charter applies here.").font(.caption).foregroundStyle(GiverColors.muted)
                         HStack {
                             Button { Task { await membership() } } label: { GiverPill(title: cabin.joined ? "Leave Cabin" : "Join Cabin", selected: !cabin.joined) }
                                 .disabled(busy)
@@ -1803,6 +1813,79 @@ struct JukeboxScreen: View {
         }
     }
 }
+struct TrendingNewsScreen: View {
+    @ObservedObject var model: AppModel
+    let member: Member
+    @State private var region: NewsRegion = .canada
+    @State private var result: TrendingNewsResponse?
+    @State private var failed = false
+    @State private var requestID = UUID()
+    var body: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 12) {
+                HStack {
+                    ForEach(NewsRegion.allCases) { current in
+                        Button { region=current } label: { GiverPill(title:current.label, selected:region==current) }
+                    }
+                    Spacer()
+                    Button("Refresh") { Task { await load() } }
+                }.buttonStyle(.plain)
+                Text(region == .canada ? "Recent stories from selected Canadian news outlets." : "Recent stories from selected international news outlets.")
+                Text("Similar headlines from multiple publishers are grouped first. Coverage is not a fact check or a global popularity ranking.")
+                    .font(.caption).foregroundStyle(GiverColors.muted)
+                Link("Powered by FreeNewsApi.io", destination:URL(string:"https://freenewsapi.io/")!)
+                    .font(.caption).foregroundStyle(GiverColors.accent)
+                Text("Open the original publisher for the full story. Some outlets may require a subscription.")
+                    .font(.caption).foregroundStyle(GiverColors.muted)
+                if let data=result {
+                    if let date=parsePostDate(data.updatedAt) {
+                        Text("Last checked: "+date.formatted(date:.abbreviated,time:.shortened)+(data.stale ? " · Last available update" : ""))
+                            .font(.caption).foregroundStyle(GiverColors.muted)
+                    }
+                    if data.unavailable { Text("News is temporarily unavailable. Please check back.").foregroundStyle(GiverColors.muted) }
+                    else if data.stories.isEmpty { Text("No recent matching stories are available.").foregroundStyle(GiverColors.muted) }
+                    else {
+                        ForEach(data.stories.indices, id:\.self) { index in
+                            let story=data.stories[index]
+                            VStack(alignment:.leading,spacing:10) {
+                                Text(story.outletCount>1 ? "Similar coverage from \(story.outletCount) outlets" : "Recent coverage")
+                                    .font(.caption).foregroundStyle(GiverColors.muted)
+                                ForEach(story.articles) { article in
+                                    if let url=article.externalURL {
+                                        Link(destination:url) {
+                                            VStack(alignment:.leading,spacing:4) {
+                                                Text(article.title).font(.body.weight(.semibold)).fixedSize(horizontal:false,vertical:true)
+                                                Text(article.source + (parsePostDate(article.publishedAt).map{ " · Published "+$0.formatted(date:.abbreviated,time:.shortened) } ?? ""))
+                                                    .font(.caption).foregroundStyle(GiverColors.muted)
+                                            }.frame(maxWidth:.infinity,alignment:.leading).padding(.vertical,5)
+                                        }.foregroundStyle(GiverColors.accent)
+                                    }
+                                }
+                                Divider()
+                            }
+                        }
+                    }
+                } else if failed { Text("News is temporarily unavailable. Please check back.").foregroundStyle(GiverColors.muted) }
+                else { ProgressView("Loading news…") }
+            }.padding(16)
+        }.background(GiverColors.bg).navigationTitle("Trending News").navigationBarTitleDisplayMode(.inline)
+            .toolbar(.visible,for:.navigationBar)
+            .task(id:region) { await load() }
+            .refreshable { await load() }
+    }
+    @MainActor private func load() async {
+        let selected=region,id=UUID(); requestID=id;result=nil;failed=false
+        do {
+            let response=try await model.api.trendingNews(selected)
+            guard !Task.isCancelled, requestID==id, selected==region, model.member?.id==member.id else {return}
+            result=response
+        } catch {
+            guard !Task.isCancelled, requestID==id, selected==region, model.member?.id==member.id else {return}
+            failed=true
+        }
+    }
+}
+
 struct SearchScreen: View {
     @ObservedObject var model: AppModel
     let member: Member
@@ -1822,8 +1905,9 @@ struct SearchScreen: View {
                         .onSubmit { Task { await load() } }
                     Button("Search") { Task { await load() } }
                 }.padding(16)
-                NavigationLink { CabinsScreen(model: model, member: member) } label: {
-                    GiverPill(title: "🛖 Cabins", selected: false)
+                HStack {
+                    NavigationLink { CabinsScreen(model: model, member: member) } label: { GiverPill(title: "🛖 Cabins", selected: false) }
+                    NavigationLink { TrendingNewsScreen(model: model, member: member) } label: { GiverPill(title: "Trending News", selected: false) }
                 }.buttonStyle(.plain).padding(.horizontal,16)
                 if queryIsEmpty {
                     discoveryContent
