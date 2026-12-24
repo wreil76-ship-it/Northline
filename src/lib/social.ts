@@ -17,6 +17,8 @@ export type FeedPost = {
   id: string;
   body: string;
   createdAt: string;
+  editedAt?: string | null;
+  editUntil?: string | null;
   replyControl: string;
   cabinId: string | null;
   cabinName: string | null;
@@ -59,6 +61,7 @@ export type FeedPost = {
   quote: null | {
     id: string;
     body: string;
+    editedAt?: string | null;
     authorHandle: string;
     authorName: string;
     cabinId: string | null;
@@ -83,6 +86,8 @@ type PostRow = {
   id: string;
   body: string;
   created_at: string;
+  edited_at?: string | null;
+  edit_until?: string | null;
   reply_control: string;
   cabin_id: string | null;
   cabin_name: string | null;
@@ -118,6 +123,7 @@ type PostRow = {
   boosted: boolean;
   bookmarked: boolean;
   quote_body: string | null;
+  quote_edited_at?: string | null;
   quote_cabin_id: string | null;
   quote_cabin_name: string | null;
   quote_handle: string | null;
@@ -141,7 +147,9 @@ type PostRow = {
 };
 
 const POST_SELECT = `
-  p.id, p.body, p.created_at, p.reply_control, p.cabin_id, (select name from cabins where id=p.cabin_id) as cabin_name, p.province, p.hidden, p.removed, p.pii_flags,
+  p.id, p.body, p.created_at, p.edited_at,
+  case when p.author_id=$1 and not p.hidden and not p.removed and p.created_at + interval '5 minutes' > clock_timestamp()
+       then p.created_at + interval '5 minutes' else null end as edit_until, p.reply_control, p.cabin_id, (select name from cabins where id=p.cabin_id) as cabin_name, p.province, p.hidden, p.removed, p.pii_flags,
   context_note.id as context_note_id, context_note.body as context_note_body, context_note.source_url as context_note_source,
   (p.author_id <> $1 and ${NOTE_ELIGIBLE}) as can_suggest_note,
   p.reply_to_id, p.quote_of_id, p.media_id, m.mime as media_mime, m.review_status as media_review_status, p.giphy_id, m.metadata_stripped,
@@ -156,7 +164,7 @@ const POST_SELECT = `
   (select count(*) from post_views v where v.post_id = p.id)::text as view_count,
   exists(select 1 from boosts b where b.post_id = p.id and b.user_id = $1) as boosted,
   exists(select 1 from bookmarks bm where bm.post_id = p.id and bm.user_id = $1) as bookmarked,
-  qp.body as quote_body, qp.cabin_id as quote_cabin_id, (select name from cabins where id=qp.cabin_id) as quote_cabin_name, qu.handle as quote_handle, qu.display_name as quote_name, qu.founder_badge as quote_founder_badge,
+  qp.body as quote_body, qp.edited_at as quote_edited_at, qp.cabin_id as quote_cabin_id, (select name from cabins where id=qp.cabin_id) as quote_cabin_name, qu.handle as quote_handle, qu.display_name as quote_name, qu.founder_badge as quote_founder_badge,
   qu.avatar_color as quote_avatar_color, qu.avatar_id as quote_avatar_id,
   qp.hidden as quote_hidden, qp.removed as quote_removed, qp.media_id as quote_media_id, qm.mime as quote_media_mime, qm.review_status as quote_media_review_status, qp.giphy_id as quote_giphy_id,
   (select coalesce(jsonb_agg(jsonb_build_object('id', pm.id, 'review_status', pm.review_status) order by pp.position), '[]'::jsonb) from post_photos pp join media pm on pm.id=pp.media_id where pp.post_id=qp.id and pm.owner_id=qp.author_id and pm.mime='image/webp') as quote_extra_photos,
@@ -193,6 +201,8 @@ export function mapPost(row: PostRow, boostedBy: string | null = null): FeedPost
     id: row.id,
     body: row.removed ? "" : row.body,
     createdAt: row.created_at,
+    editedAt: row.removed || row.hidden ? null : row.edited_at ?? null,
+    editUntil: row.edit_until ?? null,
     replyControl: row.reply_control,
     cabinId: row.removed ? null : row.cabin_id,
     cabinName: row.removed ? null : row.cabin_name,
@@ -236,6 +246,7 @@ export function mapPost(row: PostRow, boostedBy: string | null = null): FeedPost
       ? {
           id: row.quote_of_id,
           body: row.quote_removed ? "" : (row.quote_body ?? ""),
+          editedAt: row.quote_removed || row.quote_hidden ? null : row.quote_edited_at ?? null,
           authorHandle: row.quote_handle ?? "",
           authorName: row.quote_name ?? "",
           cabinId: row.quote_hidden || row.quote_removed ? null : row.quote_cabin_id,
@@ -256,6 +267,7 @@ export function mapPost(row: PostRow, boostedBy: string | null = null): FeedPost
 
 const UNAVAILABLE_QUOTE = {
   body: "Quoted post unavailable.",
+  editedAt: null,
   authorHandle: "",
   authorName: "",
   cabinId: null,

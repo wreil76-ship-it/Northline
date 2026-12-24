@@ -24,7 +24,7 @@ export async function GET(request: Request) {
     `select r.id, r.target_type, r.category, r.details, r.status, r.outcome, r.moderator_note, r.created_at, r.resolved_at,
             reporter.handle as reporter_handle,
             target.handle as target_handle,
-            r.message_evidence, p.id as post_id, p.media_id, (select coalesce(jsonb_agg(pp.media_id order by pp.position), '[]'::jsonb) from post_photos pp where pp.post_id=p.id) as extra_photo_ids, m.mime as media_mime, p.body as post_body, p.hidden as post_hidden, p.removed as post_removed, p.pii_flags
+            r.message_evidence, p.id as post_id, p.media_id, (select coalesce(jsonb_agg(pp.media_id order by pp.position), '[]'::jsonb) from post_photos pp where pp.post_id=p.id) as extra_photo_ids, m.mime as media_mime, p.body as post_body, p.edited_at, (select coalesce(jsonb_agg(jsonb_build_object('body', e.body, 'replaced_at',e.replaced_at) order by e.replaced_at, e.id), '[]'::jsonb) from post_edit_history e where e.post_id=p.id) as post_edits, p.hidden as post_hidden, p.removed as post_removed, p.pii_flags
      from reports r
      join users reporter on reporter.id = r.reporter_id
      left join users target on target.id = r.target_user_id

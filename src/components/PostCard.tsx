@@ -24,6 +24,8 @@ export type Post = {
   cabinName?: string | null;
   body: string;
   createdAt: string;
+  editedAt?: string | null;
+  editUntil?: string | null;
   replyControl: string;
   province: string | null;
   hidden: boolean;
@@ -60,6 +62,7 @@ export type Post = {
   quote: null | {
     id: string;
     body: string;
+    editedAt?: string | null;
     authorHandle: string;
     authorName: string;
     cabinId?: string | null;
@@ -82,9 +85,12 @@ export type Post = {
 export function applyPostUpdate(post: Post, next: Post): Post {
   if (post.id === next.id) return { ...next, boostedBy: post.boostedBy };
   if ((next.removed || next.hidden) && post.quote?.id === next.id) {
-    return { ...post, quote: { ...post.quote, body: "", removed: next.removed, hidden: true, unavailable: true,
+    return { ...post, quote: { ...post.quote, body: "", editedAt: null, removed: next.removed, hidden: true, unavailable: true,
       authorName: "", authorHandle: "", authorAvatarUrl: null, authorFounderBadge: false, cabinId: null, cabinName: null,
       mediaId: null, photoIds: [], mediaKind: null, giphyId: null } };
+  }
+  if (next.editedAt && post.quote?.id === next.id && !post.quote.hidden && !post.quote.removed && !post.quote.unavailable) {
+    return {...post, quote:{...post.quote,body:next.body,editedAt:next.editedAt}};
   }
   return post;
 }
@@ -138,8 +144,58 @@ export function PostCard({
   const [deleting, setDeleting] = useState(false);
   const deleteLock = useRef(false);
   const canDelete = me?.id === post.author.id && !post.removed;
+  const [editing, setEditing] = useState(false);
+  const [editBody, setEditBody] = useState("");
+  const [editVersion, setEditVersion] = useState<string|null>(null);
+  const [editError, setEditError] = useState("");
+  const [editSaving, setEditSaving] = useState(false);
+  const [confirmEditPii, setConfirmEditPii] = useState(false);
+  const editLock = useRef(false);
+  const [editWindowOpen, setEditWindowOpen] = useState(false);
+  useEffect(() => {
+    const deadline = Date.parse(post.editUntil ?? "");
+    const remaining = deadline - Date.now();
+    const allowed = canDelete && !post.hidden && Number.isFinite(remaining) && remaining > 0;
+    setEditWindowOpen(allowed);
+    if (!allowed) return;
+    const timer = window.setTimeout(() => setEditWindowOpen(false), remaining);
+    return () => window.clearTimeout(timer);
+  }, [canDelete, post.hidden, post.id, post.editUntil]);
+  const canEdit = canDelete && !post.hidden && editWindowOpen && !deleting;
+  function openEditor() {
+    if (!canEdit || editLock.current || draft.current.busy) return;
+    if (composeMode && draft.current.dirty && !window.confirm("Discard this draft before editing?")) return;
+    if (composeMode) closeComposer();
+    setEditBody(post.body);
+    setEditVersion(post.editedAt ?? null);
+    setConfirmEditPii(false);
+    setEditError("");
+    setEditing(true);
+  }
+  async function saveEdit() {
+    if (!canEdit || editLock.current) return;
+    editLock.current = true;
+    setEditSaving(true);
+    setEditError("");
+    try {
+      const result = await api<{post:Post}>(`/api/posts/${encodeURIComponent(post.id)}`,{
+        method:"PATCH",body:JSON.stringify({body:editBody,expectedEditedAt:editVersion,confirmPii:confirmEditPii}),
+      });
+      onChange?.(result.post);
+      setEditing(false);
+      setMessage("Post updated.");
+    } catch (err) {
+      const failure = err as Error & {piiFlags?:string[]};
+      setEditError(failure.message);
+      if (failure.piiFlags?.length) setConfirmEditPii(true);
+      if (failure.message.includes("editing window has closed")) setEditWindowOpen(false);
+    } finally {
+      editLock.current=false;
+      setEditSaving(false);
+    }
+  }
 
-  const canComposeInline = Boolean(me && !post.hidden && !post.removed && !deleting);
+  const canComposeInline = Boolean(me && !post.hidden && !post.removed && !deleting && !editing);
 
   // Client-rendered feeds can be short while restoring browser history, so
   // Next's default saved scroll offset may clamp to zero before posts arrive.
@@ -222,7 +278,7 @@ export function PostCard({
   }
 
   async function deletePost() {
-    if (!canDelete || draft.current.busy || deleteLock.current || !window.confirm("Delete this post? It will no longer be visible to other members.")) return;
+    if (!canDelete || editing || editLock.current || draft.current.busy || deleteLock.current || !window.confirm("Delete this post? It will no longer be visible to other members.")) return;
     deleteLock.current = true;
     setDeleting(true);
     setDeleteError("");
@@ -278,6 +334,7 @@ export function PostCard({
             <div className="small muted">
               @{post.author.handle} · {timeAgo(post.createdAt)}
               {post.province ? ` · ${post.province}` : ""}
+              {post.editedAt ? <span> · Edited</span> : null}
             </div>
           </div>
           <Link href={`/p/${post.id}`} className="small muted">
@@ -285,7 +342,19 @@ export function PostCard({
           </Link>
         </div>
         {post.cabinId && post.cabinName && !post.hidden ? <Link href={`/cabins/${encodeURIComponent(post.cabinId)}`} className="badge">🛖 {post.cabinName}</Link> : null}
-        {post.removed ? <p className="muted">This post was removed.</p> : <p><RichText text={post.body} /></p>}
+        {editing ? <section className="stack" aria-label="Edit post">
+          <label className="stack">Edit post text
+            <textarea className="field" autoFocus maxLength={2000} value={editBody} disabled={editSaving || !canEdit}
+              onChange={e => {setEditBody(e.target.value);setConfirmEditPii(false);setEditError("");}} />
+          </label>
+          <p className="small muted">{editBody.length}/2000 · Attachments stay the same.</p>
+          {!canEdit ? <p role="status" className="small muted">The five-minute editing window has closed.</p> : null}
+          {editError ? <p role="alert" className="small error">{editError}</p> : null}
+          <div className="row">
+            <button type="button" className="primary" disabled={!canEdit || editSaving || editBody.length>2000} onClick={() => void saveEdit()}>{editSaving ? "Saving…" : confirmEditPii ? "Confirm and save" : "Save changes"}</button>
+            <button type="button" className="ghost" disabled={editSaving} onClick={() => setEditing(false)}>Cancel</button>
+          </div>
+        </section> : <p><RichText text={post.body} /></p>}
         {post.piiFlags.length > 0 ? <span className="badge warn">Personal-info safeguard flagged this post</span> : null}
         {post.hidden ? <span className="badge warn">Hidden by moderation</span> : null}
         {post.giphyId ? <GiphyMedia key={post.giphyId} id={post.giphyId} /> : null}
@@ -361,7 +430,8 @@ export function PostCard({
             Bookmark
           </button>
           <button onClick={() => setReporting((v) => !v)}>Report</button>
-          {canDelete ? <button type="button" className="post-delete" disabled={deleting || composerBusy}
+          {canEdit && !editing ? <button type="button" disabled={composerBusy} onClick={openEditor}>Edit post</button> : null}
+          {canDelete ? <button type="button" className="post-delete" disabled={deleting || composerBusy || editing}
             onClick={() => void deletePost()}>{deleting ? "Deleting…" : "Delete post"}</button> : null}
           {!post.removed && !post.hidden ? <span className="small muted post-view-count" title="One view per signed-in account, excluding the author">
             {count.toLocaleString()} {count === 1 ? "view" : "views"}

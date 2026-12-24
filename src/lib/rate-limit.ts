@@ -49,6 +49,8 @@ export async function rateLimitRetryAfter(rules: RateRule[]): Promise<number | n
   if (Math.random() < 0.02) {
     // Cleanup happens after releasing the admission locks. Never turn an
     // accepted request into an error solely because housekeeping was busy.
+    await sql(`delete from post_edit_history h where h.replaced_at < clock_timestamp() - interval '7 days'
+      and not exists (select 1 from reports r where r.target_post_id=h.post_id)`).catch(() => undefined);
     await sql("delete from rate_events where created_at < now() - interval '1 day'").catch(() => undefined);
     await sql(
       `delete from rate_limit_locks where bucket_hash in (

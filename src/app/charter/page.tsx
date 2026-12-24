@@ -81,6 +81,7 @@ export default async function CharterPage() {
         <li>Hard block, mute, and keyword mute are available to every account.</li>
         <li>To discourage repeat signups during a suspension, Giv’er uses a random cookie on this site and links its hash to the account for 90 days. It is not used for advertising, and sharing an internet connection is not a reason to block signups.</li>
         <li>Do not post targeted threats, hate, sexually explicit content, nonconsensual intimate imagery or graphic violence. Reports cover these categories as well as doxxing, harassment, impersonation and spam.</li>
+        <li>Members can edit their own post text for up to five minutes after publication. Edited posts are marked. Earlier text is private, included in your own data export, and kept for safety investigations for seven days before routine cleanup unless a report relates to the post. Authorized reviewers can view earlier versions only in the report queue.</li>
         <li>Moderators can hide or remove posts, warn or suspend accounts, or dismiss a report with a written reason.</li>
         <li>The person who filed a report can see its status and outcome in Safety Center.</li>
       </ul>

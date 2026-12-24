@@ -14,9 +14,10 @@ export async function GET(request: Request) {
      from users where id = $1`,
     [userId],
   );
-  const posts = await sql("select id, body, reply_to_id, quote_of_id, reply_control, giphy_id, created_at from posts where author_id = $1", [
+  const posts = await sql("select id, body, reply_to_id, quote_of_id, reply_control, giphy_id, created_at, edited_at from posts where author_id = $1", [
     userId,
   ]);
+  const postEdits = await sql("select e.post_id,e.body,e.replaced_at from post_edit_history e join posts p on p.id=e.post_id where p.author_id=$1 order by e.replaced_at,e.id",[userId]);
   const likes = await sql("select post_id, reaction, created_at from likes where user_id = $1", [userId]);
   const boosts = await sql("select post_id, created_at from boosts where user_id = $1", [userId]);
   const bookmarks = await sql("select post_id, created_at from bookmarks where user_id = $1", [userId]);
@@ -64,6 +65,7 @@ export async function GET(request: Request) {
     notice: "Privacy-aligned export of personal data held for this account. Other protected or undeclared members’ identities and inbound messages are withheld when eligibility restrictions apply; contact support for assistance.",
     profile,
     posts,
+    postEdits,
     likes,
     boosts,
     bookmarks,
