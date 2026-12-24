@@ -20,6 +20,8 @@ type QueueItem = {
   moderator_note: string | null;
   target_handle: string | null;
   post_body: string | null;
+  edited_at?: string | null;
+  post_edits?: {body:string; replaced_at:string}[];
   post_id: string | null;
   post_removed: boolean | null;
   media_id: string | null;
@@ -146,6 +148,10 @@ export default function ModerationPage() {
           <p className="small muted">{report.target_type} report{report.target_handle ? " · target @" + report.target_handle : ""} · {readableDate(report.created_at)}</p>
           <details className="small muted"><summary>Reporter (staff only)</summary>@{report.reporter_handle}</details>
           <p>{report.message_evidence ? "Reported direct message" : report.post_body || (report.post_id ? "Reported post" : "Profile report")}</p>
+          {report.edited_at ? <p className="small muted">Edited {readableDate(report.edited_at)}</p> : null}
+          {report.post_edits?.length ? <details className="small muted"><summary>Earlier post text (staff only)</summary>
+            {report.post_edits.map((edit, index) => <div key={index}><p>Replaced {readableDate(edit.replaced_at)}</p><p className="dm-body">{edit.body}</p></div>)}
+          </details> : null}
           {report.media_id && !report.post_removed ? <div className="media"><PostAttachment id={report.media_id} reportId={report.id} kind={report.media_mime === "video/mp4" ? "video" : "image"} /></div> : null}
           {!report.post_removed ? report.extra_photo_ids?.map(id => <div className="media" key={id}><PostAttachment id={id} reportId={report.id} kind="image" /></div>) : null}
           {report.message_evidence ? <p className="dm-body">{report.message_evidence}</p> : null}
