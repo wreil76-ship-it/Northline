@@ -19,7 +19,7 @@ public class NativeFlowTest {
     private static final String VIEWER="00000000-0000-4000-8000-000000000001", ACTOR="00000000-0000-4000-8000-000000000005", POST="00000000-0000-4000-8000-000000000007", ORIGINAL="00000000-0000-4000-8000-000000000008";
     private static final class Fixture implements GiverApi.Transport {
         volatile JSONObject submitted;
-        volatile boolean profileOpened, radar, pinned;
+        volatile boolean profileOpened, radar, pinned, followed;
         JSONObject viewer() throws Exception {return GiverApi.json("id",VIEWER,"handle","testviewer","displayName","Test viewer","agePolicy",GiverApi.json("access","normal"));}
         JSONObject actor() throws Exception {return GiverApi.json("id",ACTOR,"handle","testactor","displayName","Test actor");}
         JSONObject post() throws Exception {return GiverApi.json("id",POST,"body","Synthetic Canadian post","hidden",false,"removed",false,"author",actor(),"reaction",JSONObject.NULL,"likeCount",2,"replyCount",0,"quote",GiverApi.json("id",ORIGINAL,"body","Synthetic original","authorName","Test actor","unavailable",false,"removed",false,"hidden",false));}
@@ -30,9 +30,9 @@ public class NativeFlowTest {
             if(path.equals("/api/posts")&&method.equals("POST")){
                 assertEquals("fixture-token",token);submitted=payload;return GiverApi.json("ok",true);
             }
-            if(path.equals("/api/notifications?followers=1&radar=1"))return GiverApi.json("items",new JSONArray().put(GiverApi.json("kind",radar?"radar":"reaction","handle","testactor","actorProfile",actor(),"postId",POST,"unread",true)));
+            if(path.equals("/api/notifications?followers=1&radar=1"))return GiverApi.json("items",new JSONArray().put(GiverApi.json("kind",radar?"radar":"reaction","handle","testactor","actorProfile",actor().put("followStatus",followed?"accepted":JSONObject.NULL),"postId",POST,"unread",true)));
             if(path.equals("/api/users/testactor/relate")&&method.equals("POST")){
-                assertEquals("fixture-token",token);String action=payload.getString("action");assertTrue(action.equals("radar-on")||action.equals("radar-off"));radar=action.equals("radar-on");return GiverApi.json("radar",radar);
+                assertEquals("fixture-token",token);String action=payload.getString("action");if(action.equals("follow")){assertEquals(ACTOR,payload.getString("notificationActorId"));assertFalse(followed);followed=true;return GiverApi.json("status","accepted");}assertTrue(action.equals("radar-on")||action.equals("radar-off"));radar=action.equals("radar-on");return GiverApi.json("radar",radar);
             }
             if(path.equals("/api/users/testactor?tab=posts")){profileOpened=true;return GiverApi.json("profile",GiverApi.json("id",ACTOR,"handle","testactor","displayName","Test actor","canView",true,"followStatus","accepted","radar",radar),"posts",new JSONArray());}
             if(path.equals("/api/users/testviewer?tab=posts"))return GiverApi.json("profile",GiverApi.json("id",VIEWER,"handle","testviewer","displayName","Test viewer","canView",true,"pinning",true,"pinnedPostId",pinned?ORIGINAL:JSONObject.NULL),"posts",new JSONArray().put(GiverApi.json("id",ORIGINAL,"body","My own post","hidden",false,"removed",false,"author",viewer(),"replyToId",JSONObject.NULL)));
@@ -74,6 +74,7 @@ public class NativeFlowTest {
             assertNotNull(fixture.submitted);assertEquals("👍🏽 🇨🇦",fixture.submitted.getString("body"));
             awaitText(scenario,"Synthetic Canadian post");click(scenario,"Open original");awaitText(scenario,"Original opened");
             click(scenario,"Alerts");awaitText(scenario,"Test actor @testactor • View profile");
+            click(scenario,"Follow @testactor");awaitText(scenario,"Following");assertTrue(fixture.followed);assertFalse(fixture.profileOpened);
             click(scenario,"Test actor @testactor • View profile");awaitText(scenario,"@testactor");assertTrue(fixture.profileOpened);
             awaitText(scenario,"◎ Radar");click(scenario,"◎ Radar");awaitText(scenario,"◎ On my radar");assertTrue(fixture.radar);
             click(scenario,"Alerts");awaitText(scenario,"● posted · On my radar");click(scenario,"Test actor @testactor • View profile");awaitText(scenario,"◎ On my radar");click(scenario,"◎ On my radar");awaitText(scenario,"◎ Radar");assertFalse(fixture.radar);
