@@ -2097,6 +2097,9 @@ struct AlertsScreen: View {
     let member: Member
     let didRead: () -> Void
     @State private var items: [AlertEntry]?
+    @State private var followStatuses: [String: String] = [:]
+    @State private var followingActors: Set<String> = []
+    @State private var loading = false
     var body: some View {
         ScrollView {
             LazyVStack(spacing: 0) {
@@ -2128,12 +2131,40 @@ struct AlertsScreen: View {
                                     .accessibilityLabel("Open conversation: " + entry.action)
                             } else { activityLabel(entry, navigable: false) }
                         }.padding(16).frame(maxWidth: .infinity, alignment: .leading)
+                        if let actor = entry.followActor, actor.id != member.id {
+                            HStack {
+                                let status = followStatuses[actor.id] ?? actor.followStatus
+                                if let status {
+                                    Text(status == "pending" ? "Requested" : "Following")
+                                        .font(.caption).foregroundStyle(GiverColors.muted)
+                                        .accessibilityLabel((status == "pending" ? "Requested @" : "Following @") + actor.handle)
+                                } else {
+                                    Button { Task { await followActor(actor) } } label: {
+                                        GiverPill(title: followingActors.contains(actor.id) ? "Following…" : "Follow", selected: true)
+                                    }.buttonStyle(.plain).frame(minHeight: 44)
+                                        .disabled(loading || followingActors.contains(actor.id))
+                                        .accessibilityLabel("Follow @" + actor.handle)
+                                }
+                                Spacer()
+                            }.padding(.horizontal, 16).padding(.bottom, 8)
+                        }
                         Divider()
                     }
                 } else { ProgressView().padding() }
             }
         }.background(GiverColors.bg).navigationTitle("Alerts").navigationBarTitleDisplayMode(.inline)
             .task { await load() }.refreshable { await load() }
+    }
+    private func followActor(_ actor: Member) async {
+        guard !loading, actor.id != member.id, followStatuses[actor.id] == nil, actor.followStatus == nil,
+              !followingActors.contains(actor.id), model.member?.id == member.id else { return }
+        followingActors.insert(actor.id)
+        defer { followingActors.remove(actor.id) }
+        do {
+            let status = try await model.api.followAlertActor(actor)
+            guard !Task.isCancelled, model.member?.id == member.id else { return }
+            followStatuses[actor.id] = status
+        } catch { if !Task.isCancelled, model.member?.id == member.id { model.present(error) } }
     }
     private func actorLabel(_ entry: AlertEntry, canOpen: Bool = false) -> some View {
         HStack(spacing: 6) {
@@ -2163,10 +2194,14 @@ struct AlertsScreen: View {
         }.frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(Rectangle())
     }
     private func load() async {
+        guard !loading, followingActors.isEmpty else { return }
+        loading = true
+        defer { loading = false }
         do {
             let response = try await model.api.alerts()
             guard !Task.isCancelled else { return }
             items = response.items
+            followStatuses = [:]
             if !response.through.isEmpty {
                 try await model.api.markAlerts(response.through)
                 didRead()
