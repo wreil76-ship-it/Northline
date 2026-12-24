@@ -2,7 +2,7 @@
 set -euo pipefail
 umask 077
 # Only the approved exact external candidate tag can invoke this upload.
-test "${GITHUB_REF:-}" = "refs/tags/giver-external-v0.1.0-beta2"
+test "${GITHUB_REF:-}" = "refs/tags/giver-external-v1.0-rc5-post-edit"
 : "${GIVER_TESTFLIGHT_AUTH:?Configure the protected TestFlight environment secret first.}"
 : "${GITHUB_RUN_NUMBER:?Missing GitHub Actions run number.}"
 : "${GITHUB_RUN_ATTEMPT:?Missing GitHub Actions run attempt.}"
@@ -40,12 +40,18 @@ try:
     if not re.fullmatch(r"[0-9a-fA-F-]{36}", a["profile_uuid"]):
         raise ValueError()
     (directory / "profile_uuid").write_text(a["profile_uuid"])
+    # Permit either Apple Distribution or iOS Distribution, selected by the
+    # exact imported certificate fingerprint provided in the protected payload.
+    fingerprint = a["certificate_sha1"].upper()
+    if not re.fullmatch(r"[0-9A-F]{40}", fingerprint):
+        raise ValueError()
+    (directory / "certificate_sha1").write_text(fingerprint)
     with (directory / "ExportOptions.plist").open("wb") as f:
         plistlib.dump({
             "method": "app-store-connect",
             "destination": "upload",
             "signingStyle": "manual",
-            "signingCertificate": "Apple Distribution",
+            "signingCertificate": fingerprint,
             "provisioningProfiles": {"ca.joingiver.app": a["profile_uuid"]},
             "teamID": a["team_id"],
             "testFlightInternalTestingOnly": False,
@@ -57,6 +63,7 @@ PY
 unset GIVER_TESTFLIGHT_AUTH AUTH_DIR
 team_id="$(cat "$work/team_id")"
 profile_uuid="$(cat "$work/profile_uuid")"
+certificate_sha1="$(cat "$work/certificate_sha1")"
 keychain_password="$(openssl rand -hex 24)"
 security create-keychain -p "$keychain_password" "$keychain"
 security set-keychain-settings -lut 1800 "$keychain"
@@ -64,10 +71,24 @@ security unlock-keychain -p "$keychain_password" "$keychain"
 security import "$work/certificate.p12" -P "$(cat "$work/certificate_password")" -A -t cert -f pkcs12 -k "$keychain"
 security set-key-partition-list -S apple-tool:,apple: -s -k "$keychain_password" "$keychain" >/dev/null
 security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
-security find-identity -v -p codesigning "$keychain"
+security find-identity -v -p codesigning "$keychain" > "$work/identities.txt"
+awk -v hash="$certificate_sha1" '$2 == hash { found=1 } END { exit !found }' "$work/identities.txt" || { echo "Expected signing identity is unavailable."; exit 1; }
 security cms -D -i "$work/profile.mobileprovision" > "$work/profile.plist"
 test "$( /usr/libexec/PlistBuddy -c 'Print :UUID' "$work/profile.plist" )" = "$profile_uuid"
 test "$( /usr/libexec/PlistBuddy -c 'Print :Entitlements:application-identifier' "$work/profile.plist" )" = "$team_id.ca.joingiver.app"
+test "$( /usr/libexec/PlistBuddy -c 'Print :Entitlements:aps-environment' "$work/profile.plist" )" = production
+# Verify the supplied cert is actually authorized by the distribution profile.
+python3 - "$work/profile.plist" "$certificate_sha1" <<'PY'
+import datetime, hashlib, plistlib, sys
+with open(sys.argv[1], "rb") as f:
+    p = plistlib.load(f)
+expiry = p["ExpirationDate"]
+now = datetime.datetime.now(expiry.tzinfo) if expiry.tzinfo else datetime.datetime.utcnow()
+if expiry <= now or p.get("ProvisionedDevices") or p.get("ProvisionsAllDevices") or p["Entitlements"].get("get-task-allow") is not False:
+    raise SystemExit("Expected a current App Store distribution provisioning profile.")
+if not any(hashlib.sha1(cert).hexdigest().upper() == sys.argv[2] for cert in p["DeveloperCertificates"]):
+    raise SystemExit("Profile does not authorize the selected signing certificate.")
+PY
 mkdir -p "$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles"
 profile_dest="$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles/$profile_uuid.mobileprovision"
 cp "$work/profile.mobileprovision" "$profile_dest"
@@ -84,8 +105,23 @@ grep -Fq 'testFlightInternalTestingOnly' "$work/xcode-help.txt" || {
 }
 xcodebuild -project ios/Giver.xcodeproj -scheme Giver -configuration Release \
   -destination 'generic/platform=iOS' -archivePath "$work/Giver.xcarchive" \
-  CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY="Apple Distribution" PROVISIONING_PROFILE_SPECIFIER="$profile_uuid" \
+  CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY="$certificate_sha1" PROVISIONING_PROFILE_SPECIFIER="$profile_uuid" \
   DEVELOPMENT_TEAM="$team_id" CURRENT_PROJECT_VERSION="100.$GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT" \
   archive
+app="$work/Giver.xcarchive/Products/Applications/Giver.app"
+# Fail closed if the archive does not target the approved App Store version.
+test "$( /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Info.plist" )" = "1.0"
+codesign --verify --strict "$app"
+test -f "$app/PrivacyInfo.xcprivacy"
+/usr/bin/plutil -lint "$app/PrivacyInfo.xcprivacy"
+codesign -d --extract-certificates="$work/archive-cert-" "$app" 2>/dev/null
+test "$(openssl dgst -sha1 -r "$work/archive-cert-0" | awk '{print toupper($1)}')" = "$certificate_sha1"
+codesign -d --entitlements :- "$app" > "$work/signed-entitlements.plist" 2>/dev/null
+test "$( /usr/libexec/PlistBuddy -c 'Print :aps-environment' "$work/signed-entitlements.plist" )" = production
+test "$( /usr/libexec/PlistBuddy -c 'Print :application-identifier' "$work/signed-entitlements.plist" )" = "$team_id.ca.joingiver.app"
+test "$( /usr/libexec/PlistBuddy -c 'Print :get-task-allow' "$work/signed-entitlements.plist" )" = false
+security cms -D -i "$app/embedded.mobileprovision" > "$work/embedded-profile.plist"
+test "$( /usr/libexec/PlistBuddy -c 'Print :UUID' "$work/embedded-profile.plist" )" = "$profile_uuid"
+test "$( /usr/libexec/PlistBuddy -c 'Print :Entitlements:aps-environment' "$work/embedded-profile.plist" )" = production
 xcodebuild -exportArchive -archivePath "$work/Giver.xcarchive" \
   -exportOptionsPlist "$work/ExportOptions.plist" -exportPath "$work/export" "${auth[@]}"
