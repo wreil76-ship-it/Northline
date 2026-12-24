@@ -79,7 +79,10 @@ try{
  const page=await ctx.newPage();await page.goto(base+"/listening");await page.getByRole("heading",{name:"Now playing"}).waitFor();
  assert.equal(await page.locator("audio").count(),0,"No audio before explicit opt-in");
  await page.getByRole("button",{name:"Listen with the room"}).click();
- await page.locator("audio").waitFor();assert.equal(await page.locator("audio").getAttribute("src"),path);
+ await page.locator("audio").waitFor({state:"attached"});assert.equal(await page.locator("audio").getAttribute("src"),path);
+ await page.waitForFunction(()=>{const a=document.querySelector("audio");return a&&a.readyState>=1&&Number.isFinite(a.duration)},undefined,{timeout:10000});
+ if(await page.getByRole("button",{name:"Play with the room",exact:true}).isVisible())await page.getByRole("button",{name:"Play with the room",exact:true}).click();
+ await page.waitForFunction(()=>{const a=document.querySelector("audio");return a&&!a.paused&&a.currentTime>0},undefined,{timeout:10000});
  await page.getByText("Room conversation fixture",{exact:true}).waitFor();
  assert.equal(outside.length,0,"No external audio or tracking requests");
  await page.getByRole("button",{name:"Leave listening"}).click();await page.locator("audio").waitFor({state:"detached"});
