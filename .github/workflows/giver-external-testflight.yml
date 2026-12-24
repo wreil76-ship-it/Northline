@@ -2,7 +2,7 @@ name: Giv’er external TestFlight candidate upload
 on:
   push:
     tags:
-      - 'giver-external-v1.0-rc4'
+      - 'giver-external-v1.0-rc4-reuse'
 permissions:
   contents: read
 concurrency:
@@ -11,7 +11,7 @@ concurrency:
 
 jobs:
   external-testflight:
-    if: github.repository == 'wreil76-ship-it/Northline' && github.ref == 'refs/tags/giver-external-v1.0-rc4'
+    if: github.repository == 'wreil76-ship-it/Northline' && github.ref == 'refs/tags/giver-external-v1.0-rc4-reuse'
     environment: giver-testflight
     runs-on: macos-26-intel
     timeout-minutes: 35
@@ -30,7 +30,23 @@ jobs:
           xcodegen generate --spec ios/project.yml --project ios
       - name: Sign and upload external-eligible candidate
         env:
+          GIVER_SIGNING_MATERIAL: ${{ secrets.GIVER_SIGNING_MATERIAL }}
           GIVER_ASC_PRIVATE_KEY: ${{ secrets.GIVER_ASC_PRIVATE_KEY }}
           GIVER_ASC_KEY_ID: ${{ vars.GIVER_ASC_KEY_ID }}
           GIVER_ASC_ISSUER_ID: ${{ vars.GIVER_ASC_ISSUER_ID }}
-        run: python3 ios/scripts/provision-and-upload-testflight.py
+        run: |
+          python3 - <<'PY'
+          import json, os, subprocess
+          try:
+              signing = json.loads(os.environ.pop("GIVER_SIGNING_MATERIAL"))
+              expected = {"team_id","certificate_p12","certificate_password","certificate_sha1","profile","profile_uuid"}
+              if set(signing) != expected or signing["team_id"] != "FF84V4LXD3":
+                  raise ValueError()
+              signing.update(private_key=os.environ.pop("GIVER_ASC_PRIVATE_KEY"),key_id=os.environ.pop("GIVER_ASC_KEY_ID"),issuer_id=os.environ.pop("GIVER_ASC_ISSUER_ID"))
+              if not all(signing[k] for k in signing):
+                  raise ValueError()
+          except (KeyError,ValueError,TypeError,AttributeError):
+              raise SystemExit("Missing or invalid protected signing configuration.")
+          os.environ["GIVER_TESTFLIGHT_AUTH"] = json.dumps(signing)
+          subprocess.run(["bash","ios/scripts/upload-external-testflight.sh"],check=True)
+          PY
