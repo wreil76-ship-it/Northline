@@ -522,7 +522,8 @@ html:has(.post-photo-viewer[open]) { overflow: hidden; }
   .shell {
     grid-template-columns: 1fr;
     min-height: auto;
-    padding: 0 0 calc(84px + env(safe-area-inset-bottom));
+    /* Navigation can grow when labels wrap, badges appear, or font size increases. */
+    padding: 0 0 max(calc(116px + env(safe-area-inset-bottom)), var(--giver-mobile-nav-reserve, 0px));
   }
   .rail { display: none; }
   .main { border-radius: 0; border-left: 0; border-right: 0; min-height: auto; }
@@ -764,6 +765,9 @@ html:has(.post-photo-viewer[open]) { overflow: hidden; }
   padding: 0;
 }
 .notifications-list li { border-bottom: 1px solid var(--line); }
+@media (max-width:760px) {
+  .notifications-list a:focus { scroll-margin-bottom: max(116px, var(--giver-mobile-nav-reserve, 0px)); }
+}
 .notifications-list li[data-unread="true"] { background: var(--bg-elev); }
 .notification-row {
   display: flex;

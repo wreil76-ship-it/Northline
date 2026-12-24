@@ -1,5 +1,6 @@
 import { sql, sqlOne, withTransaction } from "./db";
 import { getCabin, isCabinId } from "./cabins";
+import { reserveJukeboxSlot, type JukeboxSubmission } from "./jukebox";
 import { mediaHeld, type MediaReviewStatus } from "./media-review";
 import { CANADIAN_LOCATION_PATTERN } from "./canadian-feed";
 import { publicAgeSql, adultContactSql } from "./age-policy";
@@ -60,6 +61,8 @@ export type FeedPost = {
     body: string;
     authorHandle: string;
     authorName: string;
+    cabinId: string | null;
+    cabinName: string | null;
     authorFounderBadge: boolean;
     authorAvatarColor: string;
     authorAvatarUrl: string | null;
@@ -115,6 +118,8 @@ type PostRow = {
   boosted: boolean;
   bookmarked: boolean;
   quote_body: string | null;
+  quote_cabin_id: string | null;
+  quote_cabin_name: string | null;
   quote_handle: string | null;
   quote_name: string | null;
   quote_founder_badge: boolean | null;
@@ -151,7 +156,7 @@ const POST_SELECT = `
   (select count(*) from post_views v where v.post_id = p.id)::text as view_count,
   exists(select 1 from boosts b where b.post_id = p.id and b.user_id = $1) as boosted,
   exists(select 1 from bookmarks bm where bm.post_id = p.id and bm.user_id = $1) as bookmarked,
-  qp.body as quote_body, qu.handle as quote_handle, qu.display_name as quote_name, qu.founder_badge as quote_founder_badge,
+  qp.body as quote_body, qp.cabin_id as quote_cabin_id, (select name from cabins where id=qp.cabin_id) as quote_cabin_name, qu.handle as quote_handle, qu.display_name as quote_name, qu.founder_badge as quote_founder_badge,
   qu.avatar_color as quote_avatar_color, qu.avatar_id as quote_avatar_id,
   qp.hidden as quote_hidden, qp.removed as quote_removed, qp.media_id as quote_media_id, qm.mime as quote_media_mime, qm.review_status as quote_media_review_status, qp.giphy_id as quote_giphy_id,
   (select coalesce(jsonb_agg(jsonb_build_object('id', pm.id, 'review_status', pm.review_status) order by pp.position), '[]'::jsonb) from post_photos pp join media pm on pm.id=pp.media_id where pp.post_id=qp.id and pm.owner_id=qp.author_id and pm.mime='image/webp') as quote_extra_photos,
@@ -233,6 +238,8 @@ export function mapPost(row: PostRow, boostedBy: string | null = null): FeedPost
           body: row.quote_removed ? "" : (row.quote_body ?? ""),
           authorHandle: row.quote_handle ?? "",
           authorName: row.quote_name ?? "",
+          cabinId: row.quote_hidden || row.quote_removed ? null : row.quote_cabin_id,
+          cabinName: row.quote_hidden || row.quote_removed ? null : row.quote_cabin_name,
           authorFounderBadge: Boolean(row.quote_founder_badge),
           authorAvatarColor: row.quote_avatar_color ?? "#3d4a5c",
           authorAvatarUrl: avatarUrl(row.quote_handle ?? "", row.quote_avatar_id),
@@ -251,6 +258,8 @@ const UNAVAILABLE_QUOTE = {
   body: "Quoted post unavailable.",
   authorHandle: "",
   authorName: "",
+  cabinId: null,
+  cabinName: null,
   authorFounderBadge: false,
   authorAvatarColor: "#3d4a5c",
   authorAvatarUrl: null,
@@ -410,7 +419,7 @@ export async function getFeed(opts: {
       `select * from (
          select ${POST_SELECT}, null::text as boosted_by, p.created_at as sort_at
          ${POST_JOINS}
-         where p.removed = false and p.hidden = false and p.reply_to_id is null
+         where p.removed = false and p.hidden = false and p.reply_to_id is null and p.cabin_id is null
            and (
              p.author_id = $1
              or exists (select 1 from follows f where f.follower_id = $1 and f.followee_id = p.author_id and f.status = 'accepted')
@@ -425,7 +434,7 @@ export async function getFeed(opts: {
          ${POST_JOINS}
          join boosts b on b.post_id = p.id
          join users bu on bu.id = b.user_id
-         where p.removed = false and p.hidden = false and p.reply_to_id is null
+         where p.removed = false and p.hidden = false and p.reply_to_id is null and p.cabin_id is null
            and b.user_id <> p.author_id
            and exists (select 1 from follows f where f.follower_id = $1 and f.followee_id = b.user_id and f.status = 'accepted')
            and ($2::text is null or lower(p.province) = lower($2))
@@ -461,7 +470,7 @@ export async function getFeed(opts: {
   const rows = await sql<PostRow>(
     `select ${POST_SELECT}
      ${POST_JOINS}
-     where p.removed = false and p.hidden = false and p.reply_to_id is null
+     where p.removed = false and p.hidden = false and p.reply_to_id is null and p.cabin_id is null
        and ($2::text is null or lower(p.province) = lower($2))
            and ($4::text is null or p.province ~* $4)
        and ${visibilitySql("$1")}
@@ -488,6 +497,18 @@ export async function getCabinFeed(viewer: SessionUser, cabinId: string): Promis
     [viewer.id,cabinId],
   );
   return presentPosts(viewer, rows);
+}
+
+export type JukeboxTrack = { title:string;artist:string;link:string;provider:string;startsAt:string;endsAt:string;post:FeedPost };
+export async function getJukeboxTracks(viewer:SessionUser):Promise<JukeboxTrack[]> {
+  const rows=await sql<PostRow & { track_title:string;track_artist:string;track_link:string;track_provider:string;starts_at:string;ends_at:string }>(
+    `select ${POST_SELECT},j.title as track_title,j.artist as track_artist,j.link as track_link,j.provider as track_provider,j.starts_at,j.ends_at
+     ${POST_JOINS} join jukebox_tracks j on j.post_id=p.id
+     where j.ends_at>now()-interval '1 hour' and p.cabin_id='music'
+       and not p.hidden and not p.removed and not u.suspended
+       and ${visibilitySql("$1")} ${safetySql("$1")}
+     order by j.starts_at limit 64`,[viewer.id]);
+  return Promise.all(rows.map(async row=>({title:row.track_title,artist:row.track_artist,link:row.track_link,provider:row.track_provider,startsAt:row.starts_at,endsAt:row.ends_at,post:await presentPost(viewer,row)})));
 }
 
 export async function getPost(viewer: SessionUser, postId: string): Promise<FeedPost | null> {
@@ -548,6 +569,7 @@ export async function createPost(opts: {
   mediaId?: string | null;
   photoIds?: unknown;
   cabinId?: unknown;
+  jukebox?: JukeboxSubmission;
   giphyId?: unknown;
   confirmPii?: boolean;
 }): Promise<{ post?: FeedPost; error?: string; piiFlags?: string[]; status: number }> {
@@ -643,6 +665,8 @@ export async function createPost(opts: {
       const [membership] = await query("select 1 from cabin_members where cabin_id=$1 and user_id=$2 for key share",[cabinId,opts.author.id]);
       if (!membership) return {id:null};
     }
+    const reservation = opts.jukebox ? await reserveJukeboxSlot(query,opts.author.id,opts.jukebox) : null;
+    if(reservation?.error)return{id:null,queueError:reservation.error};
     const allIds = photos.length ? photos : primaryId ? [primaryId] : [];
     for (const id of [...allIds].sort()) {
       if (!idPattern.test(id)) return null;
@@ -668,13 +692,18 @@ export async function createPost(opts: {
     ],
     );
     if (!post) throw new Error("Could not save post");
+    if(opts.jukebox&&reservation?.slot) {
+      const j=opts.jukebox,s=reservation.slot;
+      await query("insert into jukebox_tracks(post_id,member_id,title,artist,link,track_key,name_key,provider,starts_at,ends_at) values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)",
+        [post.id,opts.author.id,j.title,j.artist,j.link,j.trackKey,j.nameKey,j.provider,s.startsAt,s.endsAt]);
+    }
     for (let i=1; i<photos.length; i++) {
       await query("insert into post_photos(post_id, media_id, position) values($1,$2,$3)", [post.id, photos[i], i+1]);
     }
     return post;
   });
   if (!inserted) return { error: "Attachment not found.", status: 400 };
-  if (!inserted.id) return { error: "Join this Cabin before posting.", status: 403 };
+  if (!inserted.id) return { error: "queueError" in inserted && inserted.queueError ? inserted.queueError : "Join this Cabin before posting.", status: "queueError" in inserted && inserted.queueError ? 409 : 403 };
 
   for (const tag of extractHashtags(body)) {
     await sql("insert into hashtags (tag) values ($1) on conflict do nothing", [tag]);
@@ -792,7 +821,7 @@ export async function searchAll(viewer: SessionUser, query: string) {
 function canadianDiscoverySql() {
   return `
     and p.removed = false and p.hidden = false and not u.suspended
-    and p.reply_to_id is null and p.quote_of_id is null
+    and p.reply_to_id is null and p.quote_of_id is null and p.cabin_id is null
     and coalesce(cardinality(p.pii_flags), 0) = 0
     and p.created_at > now() - interval '7 days'
     and u.created_at <= now() - interval '24 hours'

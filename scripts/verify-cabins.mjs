@@ -28,6 +28,8 @@ try {
     await db.query("insert into sessions(user_id,token_hash) values($1,$2)",[ids[handle],createHash("sha256").update(tokens[handle]).digest("hex")]);
   }
   await db.query("insert into follows(follower_id,followee_id,status) values($1,$2,'accepted')",[ids.legacyactor,ids.viewer]);
+  await db.query("insert into follows(follower_id,followee_id,status) values($1,$2,'accepted'),($1,$3,'accepted')",[ids.viewer,ids.publicactor,ids.otheractor]);
+  await db.query("update users set province='Ontario, Canada' where id in ($1,$2,$3)",[ids.viewer,ids.publicactor,ids.otheractor]);
   for (const handle of ["blockedactor","suspendedactor","ineligibleactor","deletedactor"]) {
     await db.query("insert into follows(follower_id,followee_id,status,alert_id,alerted_at) values($1,$2,'accepted',$3,now())",
       [ids[handle],ids.viewer,randomUUID()]);
@@ -82,7 +84,7 @@ try {
   await req("ineligibleactor","/api/cabins","GET",undefined,403);
   await req("viewer","/api/cabins/unknown","GET",undefined,404);
   await membership("viewer","unknown","POST",404);
-  assert.equal((await listing("viewer")).cabins.length,5);
+  assert.equal((await listing("viewer")).cabins.length,6);
   assert.ok((await listing("viewer")).cabins.every(c=>!c.joined));
   await post("viewer","Not joined",{cabinId:"hockey"},403);
   await req("viewer","/api/cabins/hockey/posts","POST",{body:"Not joined"},403);
@@ -101,6 +103,17 @@ try {
   assert.equal(plain.cabinId,null);
   const reply=(await post("viewer","A reply",{replyToId:visible.id})).post;
   assert.equal(reply.cabinId,"hockey");
+  const quote=(await post("viewer","Sharing this deliberately",{quoteOfId:visible.id})).post;
+  assert.equal(quote.cabinId,null);
+  assert.equal(quote.quote.cabinId,"hockey");assert.equal(quote.quote.cabinName,"Hockey");
+  await req("otheractor","/api/posts/"+visible.id+"/react","POST",{action:"boost"});
+  for(const path of ["/api/feed?tab=latest","/api/feed?tab=following","/api/feed?tab=latest&scope=canada","/api/feed?tab=following&scope=canada"]){
+    const feed=(await req("viewer",path)).posts;
+    assert.ok(feed.some(p=>p.id===plain.id),path+" should retain regular post");
+    assert.ok(feed.some(p=>p.id===quote.id),path+" should retain deliberate quote");
+    assert.ok(feed.every(p=>p.cabinId==null),path+" should exclude direct/boosted Cabin posts");
+  }
+  assert.equal((await req("viewer","/api/posts/"+visible.id)).post.cabinName,"Hockey");
   await post("viewer","Cross-cabin reply",{replyToId:visible.id,cabinId:"gaming"},400);
   let result=await cabin("viewer");
   assert.deepEqual(result.posts.map(p=>p.id),[visible.id]);
@@ -112,6 +125,8 @@ try {
   assert.ok((await cabin("viewer")).posts.some(p=>p.id===visible.id));
   await req("publicactor","/api/posts/"+visible.id,"DELETE");
   assert.equal((await cabin("viewer")).posts.length,0);
+  const redacted=(await req("viewer","/api/posts/"+quote.id)).post.quote;
+  assert.equal(redacted.unavailable,true);assert.equal(redacted.cabinId,null);assert.equal(redacted.cabinName,null);
   const csrfResult=await fetch(base+"/api/cabins/hockey",{method:"POST",headers:{origin:base,cookie:"nl_session="+tokens.viewer+"; nl_csrf="+csrf}});
   assert.equal(csrfResult.status,403);
 
@@ -133,6 +148,9 @@ try {
     await page.getByRole("button",{name:"Join Cabin"}).waitFor();
     await page.getByRole("link",{name:"← Cabins"}).click();
     await page.getByRole("heading",{name:/Cabins/}).first().waitFor();
+    await page.goto(base+"/");
+    await page.getByText("General fixture",{exact:true}).waitFor();
+    assert.equal(await page.getByText("Mobile recipe fixture",{exact:true}).count(),0);
     await context.close();
     assert.equal((await cabin("viewer","cooking")).cabin.joined,false);
     assert.equal((await cabin("viewer","cooking")).posts[0].body,"Mobile recipe fixture");

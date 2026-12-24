@@ -41,7 +41,8 @@ function CabinScreen({id,replyPolicy}:{id:string;replyPolicy:string}) {
     {cabin?<>
       <div className="panel">
         <p>{cabin.description}</p>
-        <p className="small muted">Posts follow your Giv’er privacy settings and can also appear elsewhere on Giv’er. Membership is private. The Charter and reporting rules apply here.</p>
+        {cabin.id==="music"?<Link href="/jukebox" className="badge">🎵 The Jukebox</Link>:null}
+        <p className="small muted">Cabin posts stay out of the Home feeds and trending topics. They follow your Giv’er privacy settings and can still be opened from profiles, search, direct links and deliberate quotes. Membership is private. The Charter and reporting rules apply here.</p>
         <div className="spread"><button type="button" className={cabin.joined?"ghost":"primary"} disabled={busy||draft.busy} onClick={()=>void membership()}>{cabin.joined?"Leave Cabin":"Join Cabin"}</button>
         <button type="button" className="ghost" disabled={busy||draft.busy} onClick={()=>setRevision(n=>n+1)}>Refresh</button></div>
       </div>

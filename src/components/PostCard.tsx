@@ -62,6 +62,8 @@ export type Post = {
     body: string;
     authorHandle: string;
     authorName: string;
+    cabinId?: string | null;
+    cabinName?: string | null;
     authorFounderBadge?: boolean;
     authorAvatarColor?: string;
     authorAvatarUrl?: string | null;
@@ -81,7 +83,7 @@ export function applyPostUpdate(post: Post, next: Post): Post {
   if (post.id === next.id) return { ...next, boostedBy: post.boostedBy };
   if ((next.removed || next.hidden) && post.quote?.id === next.id) {
     return { ...post, quote: { ...post.quote, body: "", removed: next.removed, hidden: true, unavailable: true,
-      authorName: "", authorHandle: "", authorAvatarUrl: null, authorFounderBadge: false,
+      authorName: "", authorHandle: "", authorAvatarUrl: null, authorFounderBadge: false, cabinId: null, cabinName: null,
       mediaId: null, photoIds: [], mediaKind: null, giphyId: null } };
   }
   return post;
@@ -321,6 +323,7 @@ export function PostCard({
                   Open original <span aria-hidden="true">›</span>
                 </Link>
               </div>
+              {post.quote.cabinId && post.quote.cabinName ? <Link href={`/cabins/${encodeURIComponent(post.quote.cabinId)}`} className="badge">🛖 {post.quote.cabinName}</Link> : null}
               <div className="quote-body"><RichText text={post.quote.body} /></div>
               {post.quote.giphyId ? <GiphyMedia key={post.quote.giphyId} id={post.quote.giphyId} /> : null}
               {post.quote.mediaReviewStatus === "pending" ? <p className="small muted">Quoted attachment awaiting safety review.</p> : null}
