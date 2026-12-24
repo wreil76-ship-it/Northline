@@ -31,3 +31,6 @@ jobs:
 
       - name: Verify provider rate limit and cross-region backoff
         run: NEWS_RATE_LIMIT_FIXTURE=1 PLAYWRIGHT_DRIVER_PATH="$RUNNER_TEMP/giver-news-browser" node scripts/verify-trending-news.mjs
+
+      - name: Verify partial provider response recovery and safe diagnostics
+        run: NEWS_PARTIAL_FIXTURE=1 PLAYWRIGHT_DRIVER_PATH="$RUNNER_TEMP/giver-news-browser" node scripts/verify-trending-news.mjs
