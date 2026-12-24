@@ -206,11 +206,13 @@ public final class MainActivity extends ComponentActivity {
         LinearLayout box=card(parent);String badge=author.optBoolean("founderBadge")?"  🥇 1st 100":"";
         if(Contract.validHandle(handle))add(box,button(author.optString("displayName")+" @"+handle+badge,()->profile(handle,null),false));
         else add(box,label("A member",15,MUTED));
+        if(!p.isNull("editedAt"))add(box,label("Edited",13,MUTED));
         TextView body=label(p.optString("body"),17,TEXT);body.setTextIsSelectable(true);add(box,body);
         if(!p.isNull("mediaId")||!p.isNull("giphyId")) { String review=p.optString("mediaReviewStatus","approved"); if(review.equals("approved")||review.equals("null")) add(box,label("Attachment playback is not yet supported in this Android beta.",13,MUTED)); else add(box,label("Attachment unavailable or awaiting safety review.",13,MUTED)); }
         JSONObject q=p.optJSONObject("quote");
         if(q!=null){LinearLayout quoted=card(box);if(Contract.visibleQuote(q)){
             add(quoted,label("Quoted post • "+q.optString("authorName"),14,MUTED));add(quoted,label(q.optString("body"),15,TEXT));
+            if(!q.isNull("editedAt"))add(quoted,label("Edited",13,MUTED));
             add(quoted,button("Open original",()->thread(q.optString("id")),false));
         }else add(quoted,label("Original post unavailable.",14,MUTED));}
         JSONObject note=p.optJSONObject("contextNote");if(note!=null)add(box,label("Context note: "+note.optString("body"),14,MUTED));
@@ -221,9 +223,48 @@ public final class MainActivity extends ComponentActivity {
         action(actions,"Open",()->thread(id));
         LinearLayout extra=row(box);action(extra,p.optBoolean("boosted")?"Undo boost":"Boost",()->mutate(()->api.react(id,"boost",null),after));
         action(extra,p.optBoolean("bookmarked")?"Remove saved":"Save",()->mutate(()->api.react(id,"bookmark",null),after));
+        long remaining=Contract.editRemaining(p,viewer);
+        if(remaining>0){
+            Button edit=button("Edit post",()->inlineEdit(box,p,after),false);
+            extra.addView(edit,new LinearLayout.LayoutParams(-2,-2));
+            edit.postDelayed(()->edit.setVisibility(View.GONE),remaining);
+        }
         if(viewer!=null && author.optString("id").equals(viewer.optString("id")))action(extra,"Delete",()->confirm("Delete post?","This removes the post from Giv’er.",()->mutate(()->{api.deletePost(id);return new JSONObject();},after)));
         else action(extra,"Report",()->report("post",id));
         if(Contract.validHandle(handle) && viewer!=null && !handle.equals(viewer.optString("handle")))action(extra,"Block",()->confirm("Block @"+handle+"?","This will restrict interactions with this account.",()->mutate(()->{api.relate(handle,"block");return new JSONObject();},this::home)));
+    }
+    private void inlineEdit(LinearLayout card,JSONObject post,Runnable after){
+        final String tag="inline-post-edit";
+        View open=card.findViewWithTag(tag);if(open!=null){card.removeView(open);return;}
+        final long remaining=Contract.editRemaining(post,viewer);
+        if(remaining<=0){status.setText("The five-minute editing window has closed.");return;}
+        LinearLayout form=column();form.setTag(tag);add(card,form);
+        EditText draft=field("Edit post text",3,false);
+        draft.setText(post.optString("body"));add(form,draft);
+        add(form,label("Attachments stay the same.",13,MUTED));
+        CheckBox pii=new CheckBox(this);pii.setText("Confirm publishing text that may contain personal information");
+        pii.setTextColor(TEXT);pii.setVisibility(View.GONE);add(form,pii);
+        draft.addTextChangedListener(new android.text.TextWatcher(){
+            public void beforeTextChanged(CharSequence s,int start,int count,int after){}
+            public void onTextChanged(CharSequence s,int start,int before,int count){pii.setChecked(false);pii.setVisibility(View.GONE);}
+            public void afterTextChanged(android.text.Editable s){}
+        });
+        Button save=button("Save changes",()->{
+            if(Contract.editRemaining(post,viewer)<=0){status.setText("The five-minute editing window has closed.");return;}
+            String text=draft.getText().toString().trim();
+            if(text.length()>2000){status.setText("Posts can be up to 2,000 characters.");return;}
+            boolean confirm=pii.isChecked();
+            mutate(()->{
+                try{return api.editPost(post.optString("id"),text,post.isNull("editedAt")?null:post.optString("editedAt"),confirm);}
+                catch(GiverApi.Failure failure){
+                    if(failure.getMessage().contains("Confirm before publishing"))runOnUiThread(()->pii.setVisibility(View.VISIBLE));
+                    throw failure;
+                }
+            },after);
+        },true);add(form,save);
+        add(form,button("Cancel edit",()->card.removeView(form),false));
+        form.postDelayed(()->{save.setEnabled(false);draft.setEnabled(false);add(form,label("The five-minute editing window has closed.",13,MUTED));},remaining);
+        draft.requestFocus();
     }
     private void inlineComposer(LinearLayout card,String hint,String reply,String quote,Runnable after){
         final String tag="inline-compose";View existing=card.findViewWithTag(tag);if(existing!=null){card.removeView(existing);return;}
