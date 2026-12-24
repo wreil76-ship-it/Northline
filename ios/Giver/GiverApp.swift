@@ -822,7 +822,7 @@ struct SelectedVideo: Transferable {
     static var transferRepresentation: some TransferRepresentation {
         FileRepresentation(importedContentType: .movie) { source in
             let size = try source.file.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
-            guard size > 0, size <= 20 * 1024 * 1024 else { throw APIError(status: 413, message: "Videos must be 20 MB or smaller.") }
+            guard size > 0, size <= GiverVideoLimits.maxUploadBytes else { throw APIError(status: 413, message: "Videos must be 20 MB or smaller.") }
             return SelectedVideo(data: try Data(contentsOf: source.file))
         }
     }
@@ -1394,7 +1394,7 @@ struct ComposeScreen: View {
                         .disabled(preparingMedia || !photoItems.isEmpty || selectedGIF != nil)
                     Button { gifPicker = true } label: { Label("Add GIF", systemImage: "photo.stack") }.disabled(preparingMedia || !photoItems.isEmpty || videoItem != nil)
                     if preparingMedia { ProgressView("Preparing attachment…") }
-                    Text("Up to four photos, 4 MB each; videos up to 30 seconds, 20 MB and 1080p. Metadata is stripped on upload.").font(.caption).foregroundStyle(GiverColors.muted)
+                    Text("Up to four photos, 4 MB each; videos up to \(GiverVideoLimits.maxDurationSeconds) seconds, 20 MB and 1080p. Metadata is stripped on upload.").font(.caption).foregroundStyle(GiverColors.muted)
                     Picker("Replies", selection: $replyControl) {
                         Text("Everyone").tag("everyone")
                         Text("People I follow").tag("following")

@@ -3,6 +3,11 @@ import Foundation
 import FoundationNetworking
 #endif
 
+enum GiverVideoLimits {
+    static let maxDurationSeconds = 60
+    static let maxUploadBytes = 20 * 1024 * 1024
+}
+
 struct Member: Decodable, Identifiable {
     let id, handle, displayName: String
     let avatarColor, avatarUrl, followStatus, province, replyPolicy, dmPolicy, warningNote, role: String?
@@ -883,7 +888,7 @@ private final class NoRedirects: NSObject, URLSessionTaskDelegate, Sendable {
         return data
     }
     func uploadVideo(_ data: Data) async throws -> String {
-        guard !data.isEmpty, data.count <= 20 * 1024 * 1024 else {
+        guard !data.isEmpty, data.count <= GiverVideoLimits.maxUploadBytes else {
             throw APIError(status: 413, message: "Videos must be 20 MB or smaller.")
         }
         if csrf == nil { _ = try await viewer() }
