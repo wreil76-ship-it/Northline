@@ -60,7 +60,7 @@ function Room() {
     </div>
   }
   return <>
-    <div className="topbar spread"><h1>🎵 The Jukebox</h1><Link href="/cabins/music" className="ghost">Music Cabin</Link></div>
+    <div className="topbar spread"><h1>🎵 The Jukebox</h1><div className="row"><Link href="/listening" className="ghost">Listening Room</Link><Link href="/cabins/music" className="ghost">Music Cabin</Link></div></div>
     <p className="panel">Share a song, discover an artist, take turns and talk music. We feature each link for five minutes; songs play only when you choose to open them on their own music service. Giv’er doesn't stream or store the audio.</p>
     <div className="row" style={{flexWrap:"wrap"}}><span className="badge">One pending turn per member</span><span className="badge">No consecutive turns</span><span className="badge">3-hour song cooldown</span></div>
     {error?<p className="panel error" role="alert">{error}</p>:null}

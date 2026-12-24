@@ -7,13 +7,13 @@ import { hitRateLimit } from "@/lib/rate-limit";
 import { encodeVideo, VideoInputError } from "@/lib/videos";
 
 export const runtime = "nodejs";
-const cache = globalThis as typeof globalThis & { giverVideoBusy?: boolean };
+const cache = globalThis as typeof globalThis & { giverVideoBusy?: boolean; giverListeningEncodeBusy?:boolean };
 
 export async function POST(request: Request) {
   const session = await requireUser(request, { mutate: true });
   if (isResponse(session)) return session;
   // The site's single VM handles only one parse/encode at a time.
-  if (cache.giverVideoBusy) return error("Another clip is processing. Try again in a moment.", 503);
+  if (cache.giverVideoBusy || cache.giverListeningEncodeBusy) return error("Another clip is processing. Try again in a moment.", 503);
   cache.giverVideoBusy = true;
   try {
     if (await hitRateLimit(`video:${session.user.id}`, 10, 60 * 60 * 1000)) {
