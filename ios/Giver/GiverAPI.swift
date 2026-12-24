@@ -215,6 +215,8 @@ struct AlertEntry: Decodable, Identifiable {
     let unread: Bool
     let founderBadge: Bool?
     private let actorProfile: Member?
+    private let actorFollowSupported: Bool
+    private enum ActorKeys: String, CodingKey { case followStatus }
     enum CodingKeys: String, CodingKey {
         case id, kind, postId, handle, displayName, createdAt, avatarUrl, avatarColor, reaction, unread, founderBadge, actorProfile
     }
@@ -232,6 +234,7 @@ struct AlertEntry: Decodable, Identifiable {
         reaction = try c.decodeIfPresent(String.self, forKey: .reaction)
         founderBadge = try c.decodeIfPresent(Bool.self, forKey: .founderBadge)
         actorProfile = try? c.decode(Member.self, forKey: .actorProfile)
+        actorFollowSupported = (try? c.nestedContainer(keyedBy: ActorKeys.self, forKey: .actorProfile).contains(.followStatus)) ?? false
     }
     var authorizedActor: Member? {
         guard let actorProfile, actorProfile.handle == handle,
@@ -239,6 +242,7 @@ struct AlertEntry: Decodable, Identifiable {
               UUID(uuidString: actorProfile.id) != nil else { return nil }
         return actorProfile
     }
+    var followActor: Member? { actorFollowSupported ? authorizedActor : nil }
     var conversationID: String? {
         guard kind != "follower", let postId, UUID(uuidString: postId) != nil else { return nil }
         return postId
@@ -722,6 +726,15 @@ private final class NoRedirects: NSObject, URLSessionTaskDelegate, Sendable {
         try validateHandle(handle)
         let result: FollowResponse = try await write("/api/users/\(handle)/relate", ["action": follow ? "follow" : "unfollow"])
         return result.status
+    }
+    func followAlertActor(_ member: Member) async throws -> String {
+        try validateID(member.id)
+        try validateHandle(member.handle)
+        let generation = sessionGeneration
+        let result: FollowResponse = try await write("/api/users/\(member.handle)/relate", ["action": "follow", "notificationActorId": member.id])
+        guard generation == sessionGeneration else { throw CancellationError() }
+        guard let status = result.status, status == "accepted" || status == "pending" else { throw URLError(.cannotDecodeContentData) }
+        return status
     }
     func react(_ id: String, action: String, reaction: String? = nil) async throws -> Post {
         try validateID(id)
