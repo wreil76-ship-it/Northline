@@ -1,4 +1,5 @@
 import { publicationSafetyProblem } from "./publication-safety";
+import { hitRateLimit } from "./rate-limit";
 
 export type NewsRegion = "canada" | "world";
 export type NewsArticle = { title: string; source: string; url: string; publishedAt: string };
@@ -9,12 +10,14 @@ const OUTLETS = {
   canada: {"cbc.ca":"CBC News","ctvnews.ca":"CTV News","globalnews.ca":"Global News","thestar.com":"Toronto Star","theglobeandmail.com":"The Globe and Mail","citynews.ca":"CityNews","nationalpost.com":"National Post","cp24.com":"CP24","tsn.ca":"TSN"},
   world: {"reuters.com":"Reuters","apnews.com":"Associated Press","bbc.com":"BBC News","bbc.co.uk":"BBC News","france24.com":"France 24","dw.com":"DW","aljazeera.com":"Al Jazeera","theguardian.com":"The Guardian","abc.net.au":"ABC Australia","thehindu.com":"The Hindu","canberratimes.com.au":"The Canberra Times"},
 } as const;
-const MAX_AGE = 48 * 60 * 60_000;
-const FRESH = 30 * 60_000;
+const MAX_AGE = 24 * 60 * 60_000;
+const FRESH = 15 * 60_000;
 const FAILURE_RETRY = 5 * 60_000;
-const MAX_REQUESTS_PER_UTC_DAY = 1500;
+// A rolling database budget survives trial-machine restarts; provider hard cap is 5,000/day.
+const MAX_REQUESTS_PER_UTC_DAY = 2500;
 const PAGE_SIZE = 10;
-const PAGES_PER_REFRESH = 3;
+const PAGES_PER_REFRESH = 4;
+const WORLD_FALLBACK_PAGES = 2;
 const DETAILS_PER_REFRESH = 8;
 const STOP = new Set("about after again against almost among around before being between canada canadian could first from have into more most news only other over says said some than that their them then there these they this through today under until very what when where which while will with world would your".split(" "));
 
@@ -95,7 +98,7 @@ export function groupNews(articles: NewsArticle[], muted: string[] = [], now = D
       if(!existing.articles.some(a=>a.source===article.source)) {existing.articles.push(article);existing.outletCount++;}
     } else groups.push({articles:[article],outletCount:1});
   }
-  return groups.sort((a,b)=>b.outletCount-a.outletCount||b.articles[0].publishedAt.localeCompare(a.articles[0].publishedAt))
+  return groups.sort((a,b)=>b.articles[0].publishedAt.localeCompare(a.articles[0].publishedAt)||b.outletCount-a.outletCount)
     .slice(0,15).map(group=>({...group,articles:group.articles.slice(0,4)}));
 }
 // Per-process request budget and strict serial provider calls. The provider also enforces its own limits.
@@ -126,7 +129,9 @@ async function requestJson(path:"news"|"details",params:URLSearchParams,key:stri
   const run=requestLane.then(async()=>{
     if(Date.now()<providerRetryAt)throw new NewsProviderError(path,"quota");
     const wait=nextRequestAt-Date.now();if(wait>0)await new Promise<void>(resolve=>setTimeout(resolve,wait));
-    reserveRequest(Date.now());nextRequestAt=Date.now()+1100;
+    reserveRequest(Date.now());
+    if(await hitRateLimit("news-provider:shared-budget",MAX_REQUESTS_PER_UTC_DAY,24*60*60_000))throw new NewsProviderError(path,"quota");
+    nextRequestAt=Date.now()+1100;
     const url=new URL("https://api.freenewsapi.io/v1/"+path);url.search=params.toString();
     let response:Response;
     try {response=await fetch(url,{redirect:"error",credentials:"omit",cache:"no-store",signal:AbortSignal.timeout(8000),headers:{accept:"application/json","x-api-key":key}});}
@@ -146,9 +151,10 @@ async function requestJson(path:"news"|"details",params:URLSearchParams,key:stri
 }
 async function fetchArticles(region:NewsRegion,key:string):Promise<NewsArticle[]>{
   const seen=new Set<string>(),listings:Listing[]=[];
-  for(let page=0;page<PAGES_PER_REFRESH;page++){
+  async function scan(broad:boolean,pages:number){
+  for(let page=0;page<pages;page++){
     const params=new URLSearchParams({language:"en"});
-    if(region==="canada")params.set("country","CA");else params.set("topic","world");
+    if(region==="canada")params.set("country","CA");else if(!broad)params.set("topic","world");
     params.set("order_by","recent");params.set("offset",String(page*PAGE_SIZE));
     try {
       const payload=await requestJson("news",params,key);
@@ -157,10 +163,13 @@ async function fetchArticles(region:NewsRegion,key:string):Promise<NewsArticle[]
       const metadata=record(record(payload).meta);
       if(listings.length>=DETAILS_PER_REFRESH || metadata.has_more===false || (Array.isArray(record(payload).data) && (record(payload).data as unknown[]).length===0))break;
     }catch(err){
-      if(page===0 || listings.length===0 || providerRetryAt>Date.now())throw err;
+      if((page===0 && !broad) || (listings.length===0 && !broad) || providerRetryAt>Date.now())throw err;
       reportFailure(region,err);break;
     }
-  }
+  }}
+  await scan(false,PAGES_PER_REFRESH);
+  // If the narrow international topic is sparse, allowlisted international outlets from the latest English coverage fill gaps.
+  if(region==="world"&&listings.length<4)await scan(true,WORLD_FALLBACK_PAGES);
   // Give each outlet one place first, then fill remaining from newest listings.
   const selected:Listing[]=[],outlets=new Set<string>();
   for(const row of listings){if(!outlets.has(row.source)){outlets.add(row.source);selected.push(row);}}
@@ -188,11 +197,12 @@ export async function getNews(region:NewsRegion,muted:string[]):Promise<NewsResu
   const key=process.env.FREE_NEWS_API_KEY?.trim();
   if(process.env.GIVER_TRENDING_NEWS_ENABLED!=="1" || !key) return unavailable();
   const entry=cache[region], now=Date.now();
-  if(entry.updatedAt && now-entry.updatedAt>=FRESH)clear(entry);
+  const ttl=entry.articles.length?FRESH:FAILURE_RETRY;
+  if(entry.updatedAt && now-entry.updatedAt>=ttl)clear(entry);
   if(!entry.updatedAt && now>=entry.retryAt && now>=providerRetryAt) {
     entry.pending ??= fetchArticles(region,key).then(articles=>{
-      entry.articles=articles;entry.updatedAt=Date.now();entry.retryAt=entry.updatedAt+FRESH;
-      entry.expiration=setTimeout(()=>clear(entry),FRESH);entry.expiration.unref();
+      entry.articles=articles;entry.updatedAt=Date.now();const lifetime=articles.length?FRESH:FAILURE_RETRY;entry.retryAt=entry.updatedAt+lifetime;
+      entry.expiration=setTimeout(()=>clear(entry),lifetime);entry.expiration.unref();
     }).catch(err=>{
       reportFailure(region,err);clear(entry);entry.retryAt=Math.max(Date.now()+FAILURE_RETRY,providerRetryAt);
     }).finally(()=>{entry.pending=undefined});

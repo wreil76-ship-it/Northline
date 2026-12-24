@@ -44,6 +44,7 @@ await writeFile(mock,[
   'make(8,"CBC News","Redirect story fixture","https://www.cbc.ca/redirect/to-external"),',
   'make(9,"CBC News","<script>untrusted</script>","https://www.cbc.ca/news/fixture-markup")];',
   'const world=[make(10,"Reuters","World fixture election result","https://www.reuters.com/world/fixture-story")];',
+  'const broad=[make(11,"Associated Press","World fixture international council meets","https://apnews.com/article/fixture-council"),make(12,"Unknown Outlet","Untrusted broad fixture","https://unknown.invalid/fixture")];',
   'globalThis.fetch=async function(input,options){',
   ' const url=new URL(typeof input==="string"||input instanceof URL?input:input.url);',
   ' if(url.hostname!=="api.freenewsapi.io")return initial(input,options);',
@@ -52,14 +53,14 @@ await writeFile(mock,[
   ' if(headers.has("cookie")||headers.has("authorization")||headers.get("x-api-key")!=="fixture-only-news-key"||options?.credentials!=="omit")throw new Error("private context or invalid auth leaked");',
   ' if(options?.redirect!=="error"||url.searchParams.has("apiKey"))throw new Error("unsafe request");',
   ' if(url.pathname==="/v1/news"){',
-  ' const isWorld=url.searchParams.get("topic")==="world"; const offset=Number(url.searchParams.get("offset"));',
-  ' if(url.searchParams.get("language")!=="en"||url.searchParams.get("order_by")!=="recent"||(!isWorld&&url.searchParams.get("country")!=="CA")||![0,10,20].includes(offset))throw new Error("unsafe query");',
-  ' appendFileSync('+JSON.stringify(logPath)+',isWorld?"world\\n":"canada\\n");',
+  ' const isWorld=url.searchParams.get("topic")==="world",isBroad=!isWorld&&!url.searchParams.has("country"); const offset=Number(url.searchParams.get("offset"));',
+  ' if(url.searchParams.get("language")!=="en"||url.searchParams.get("order_by")!=="recent"||(!isWorld&&!isBroad&&url.searchParams.get("country")!=="CA")||![0,10,20,30].includes(offset))throw new Error("unsafe query");',
+  ' appendFileSync('+JSON.stringify(logPath)+',isWorld?"world\\n":isBroad?"broad\\n":"canada\\n");',
   ' if(process.env.NEWS_RATE_LIMIT_FIXTURE==="1")return Response.json({status:"error"},{status:429,headers:{"Retry-After":"3600"}});',
   ' if(process.env.NEWS_PARTIAL_FIXTURE==="1"&&!isWorld&&offset===10)return Response.json({error:"fixture private response marker"},{status:503});',
-  ' const data=offset===0?(isWorld?world:ca):[];return Response.json({data:data.map(({uuid,publisher,title,published_at})=>({uuid,publisher,title,published_at})),meta:{returned:data.length}});',
+  ' const data=offset===0?(isWorld?world:isBroad?broad:ca):[];return Response.json({data:data.map(({uuid,publisher,title,published_at})=>({uuid,publisher,title,published_at})),meta:{returned:data.length}});',
   ' }',
-  ' const selected=[...ca,...world].find(row=>row.uuid===url.searchParams.get("uuid"));',
+  ' const selected=[...ca,...world,...broad].find(row=>row.uuid===url.searchParams.get("uuid"));',
   ' if(!selected)throw new Error("unexpected detail lookup");',
   ' appendFileSync('+JSON.stringify(logPath)+',"detail-"+Number(selected.uuid.slice(-2))+"\\n");',
   ' if(process.env.NEWS_PARTIAL_FIXTURE==="1"&&selected.uuid===id(1))return Response.json({error:"fixture private response marker"},{status:503});',
@@ -115,14 +116,16 @@ try{
   assert.equal(b.stories.length,1);
   assert.match(b.stories[0].articles[0].title,/hockey/);
   const w=await req("reader","/api/news?region=world");
-  assert.equal(w.stories[0].articles[0].source,"Reuters");
-  assert.deepEqual((await readFile(logPath,"utf8")).trim().split("\n"),["canada","canada","detail-1","detail-2","detail-4","detail-3","detail-5","detail-8","world","world","detail-10"]);
+  assert.ok(w.stories.flatMap(s=>s.articles).some(a=>a.source==="Reuters"));
+  assert.ok(w.stories.flatMap(s=>s.articles).some(a=>a.source==="Associated Press"));
+  assert.ok(w.stories.flatMap(s=>s.articles).every(a=>a.source!=="Unknown Outlet"));
+  assert.deepEqual((await readFile(logPath,"utf8")).trim().split("\n"),["canada","canada","detail-1","detail-2","detail-4","detail-3","detail-5","detail-8","world","world","broad","broad","detail-10","detail-11"]);
   const {chromium}=createRequire(resolve(process.env.PLAYWRIGHT_DRIVER_PATH,"package.json"))("playwright");
   browser=await chromium.launch({headless:true,args:["--no-sandbox"]});
   const context=await browser.newContext({viewport:{width:390,height:844},isMobile:true,hasTouch:true});
   await context.addCookies([{name:"nl_session",value:tokens.reader,url:origin}]);
   await context.route("**/*",r=>new URL(r.request().url()).origin===origin?r.continue():r.abort());
-  const page=await context.newPage();
+  const page=await context.newPage();await page.clock.install();
   await page.goto(origin+"/");
   await page.getByRole("button",{name:"Trending News",exact:true}).click();
   await page.waitForURL("**/news");
@@ -136,9 +139,13 @@ try{
   await page.getByRole("link",{name:"World fixture election result"}).waitFor();
   await page.getByRole("button",{name:"🇨🇦 Canada"}).click();
   await page.getByText("Similar coverage from 2 outlets").waitFor();
-  await page.getByRole("button",{name:"Refresh"}).click();
+  const manual=page.waitForResponse(res=>res.url().includes("/api/news?region=canada")&&res.status()===200);
+  await page.getByRole("button",{name:"Refresh"}).click();await manual;
   await page.getByText("Similar coverage from 2 outlets").waitFor();
-  assert.deepEqual((await readFile(logPath,"utf8")).trim().split("\n"),["canada","canada","detail-1","detail-2","detail-4","detail-3","detail-5","detail-8","world","world","detail-10"]);
+  const auto=page.waitForResponse(res=>res.url().includes("/api/news?region=canada")&&res.status()===200);
+  await page.clock.fastForward(5*60_000);await auto;
+  await page.getByText("Similar coverage from 2 outlets").waitFor();
+  assert.deepEqual((await readFile(logPath,"utf8")).trim().split("\n"),["canada","canada","detail-1","detail-2","detail-4","detail-3","detail-5","detail-8","world","world","broad","broad","detail-10","detail-11"]);
   await context.close();
   console.log("News tests passed: adult/session authorization, URL allowlist, muted phrases, source diversity, shared request cache, real mobile navigation and privacy.");
   }

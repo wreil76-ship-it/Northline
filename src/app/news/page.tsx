@@ -12,21 +12,27 @@ function NewsScreen(){
   const [failed,setFailed]=useState(false);
   useEffect(()=>{
     const controller=new AbortController();
-    setResult(null);setFailed(false);
+    setFailed(false);
     api<NewsResult>("/api/news?region="+region,{signal:controller.signal,cache:"no-store"})
       .then(data=>{if(!controller.signal.aborted)setResult(data)})
       .catch(()=>{if(!controller.signal.aborted)setFailed(true)});
     return()=>controller.abort();
   },[region,revision]);
+  useEffect(()=>{
+    const update=()=>{if(!document.hidden)setRevision(n=>n+1)};
+    const timer=window.setInterval(update,5*60_000);
+    document.addEventListener("visibilitychange",update);
+    return()=>{clearInterval(timer);document.removeEventListener("visibilitychange",update)};
+  },[]);
   return <>
     <div className="topbar spread"><h1>Trending News</h1><Link href="/" className="ghost">Home</Link></div>
     <div className="panel">
       <div className="chips" style={{flexWrap:"wrap"}}>
-        <button type="button" aria-pressed={region==="canada"} className={region==="canada"?"active":""} onClick={()=>setRegion("canada")}>🇨🇦 Canada</button>
-        <button type="button" aria-pressed={region==="world"} className={region==="world"?"active":""} onClick={()=>setRegion("world")}>🌎 World</button>
+        <button type="button" aria-pressed={region==="canada"} className={region==="canada"?"active":""} onClick={()=>{if(region!=="canada"){setResult(null);setRegion("canada")}}}>🇨🇦 Canada</button>
+        <button type="button" aria-pressed={region==="world"} className={region==="world"?"active":""} onClick={()=>{if(region!=="world"){setResult(null);setRegion("world")}}}>🌎 World</button>
         <button type="button" className="ghost" onClick={()=>setRevision(n=>n+1)}>Refresh</button>
       </div>
-      <p className="small muted">{region==="canada"?"Recent stories from selected Canadian news outlets.":"Recent stories from selected international news outlets."} Similar headlines from multiple publishers are grouped first. This is a snapshot of coverage, not a fact check or a global popularity ranking.</p>
+      <p className="small muted">{region==="canada"?"Recent stories from selected Canadian news outlets.":"Recent stories from selected international news outlets."} Newest coverage first, with similar headlines grouped. Checks automatically while this page is open. This is a snapshot of coverage, not a fact check or a global popularity ranking.</p>
       <p className="small muted">Powered by <a href="https://freenewsapi.io/" target="_blank" rel="noopener noreferrer">FreeNewsApi.io</a>. Open the original publisher for the full story. Some outlets may require a subscription.</p>
       {result?.updatedAt?<p className="small muted">Last checked: {new Date(result.updatedAt).toLocaleString()}{result.stale?" · Showing the last available update.":""}</p>:null}
     </div>
