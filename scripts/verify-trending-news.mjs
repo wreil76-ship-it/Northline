@@ -56,11 +56,13 @@ await writeFile(mock,[
   ' if(url.searchParams.get("language")!=="en"||url.searchParams.get("order_by")!=="recent"||(!isWorld&&url.searchParams.get("country")!=="CA")||![0,10,20].includes(offset))throw new Error("unsafe query");',
   ' appendFileSync('+JSON.stringify(logPath)+',isWorld?"world\\n":"canada\\n");',
   ' if(process.env.NEWS_RATE_LIMIT_FIXTURE==="1")return Response.json({status:"error"},{status:429,headers:{"Retry-After":"3600"}});',
+  ' if(process.env.NEWS_PARTIAL_FIXTURE==="1"&&!isWorld&&offset===10)return Response.json({error:"fixture private response marker"},{status:503});',
   ' const data=offset===0?(isWorld?world:ca):[];return Response.json({data:data.map(({uuid,publisher,title,published_at})=>({uuid,publisher,title,published_at})),meta:{returned:data.length}});',
   ' }',
   ' const selected=[...ca,...world].find(row=>row.uuid===url.searchParams.get("uuid"));',
   ' if(!selected)throw new Error("unexpected detail lookup");',
   ' appendFileSync('+JSON.stringify(logPath)+',"detail-"+Number(selected.uuid.slice(-2))+"\\n");',
+  ' if(process.env.NEWS_PARTIAL_FIXTURE==="1"&&selected.uuid===id(1))return Response.json({error:"fixture private response marker"},{status:503});',
   ' return Response.json({data:selected});',
   '};'
 ].join("\n"));
@@ -92,6 +94,16 @@ try{
     assert.equal((await req("mutedreader","/api/news?region=canada")).unavailable,true);
     assert.deepEqual((await readFile(logPath,"utf8")).trim().split("\n"),["canada"]);
     console.log("Provider 429 stops both regions and does not retry.");
+  } else if(process.env.NEWS_PARTIAL_FIXTURE==="1") {
+    const result=await req("reader","/api/news?region=canada");
+    assert.equal(result.unavailable,false);
+    assert.ok(result.stories.flatMap(s=>s.articles).some(a=>a.source==="Global News"));
+    assert.equal(JSON.stringify(result).includes("DO_NOT_EXPOSE"),false);
+    assert.match(log,/\[giver-news\]/);
+    assert.match(log,/"status":503/);
+    assert.equal(log.includes("fixture private response marker"),false);
+    assert.equal(log.includes("fixture-only-news-key"),false);
+    console.log("Partial provider failures retain verified original links; only safe diagnostic fields logged.");
   } else {
   const [a,b]=await Promise.all([req("reader","/api/news?region=canada"),req("mutedreader","/api/news?region=canada")]);
   assert.equal(a.unavailable,false);
@@ -104,7 +116,7 @@ try{
   assert.match(b.stories[0].articles[0].title,/hockey/);
   const w=await req("reader","/api/news?region=world");
   assert.equal(w.stories[0].articles[0].source,"Reuters");
-  assert.deepEqual((await readFile(logPath,"utf8")).trim().split("\n"),["canada","canada","canada","detail-1","detail-2","detail-4","detail-3","detail-5","detail-8","world","world","world","detail-10"]);
+  assert.deepEqual((await readFile(logPath,"utf8")).trim().split("\n"),["canada","canada","detail-1","detail-2","detail-4","detail-3","detail-5","detail-8","world","world","detail-10"]);
   const {chromium}=createRequire(resolve(process.env.PLAYWRIGHT_DRIVER_PATH,"package.json"))("playwright");
   browser=await chromium.launch({headless:true,args:["--no-sandbox"]});
   const context=await browser.newContext({viewport:{width:390,height:844},isMobile:true,hasTouch:true});
@@ -126,7 +138,7 @@ try{
   await page.getByText("Similar coverage from 2 outlets").waitFor();
   await page.getByRole("button",{name:"Refresh"}).click();
   await page.getByText("Similar coverage from 2 outlets").waitFor();
-  assert.deepEqual((await readFile(logPath,"utf8")).trim().split("\n"),["canada","canada","canada","detail-1","detail-2","detail-4","detail-3","detail-5","detail-8","world","world","world","detail-10"]);
+  assert.deepEqual((await readFile(logPath,"utf8")).trim().split("\n"),["canada","canada","detail-1","detail-2","detail-4","detail-3","detail-5","detail-8","world","world","detail-10"]);
   await context.close();
   console.log("News tests passed: adult/session authorization, URL allowlist, muted phrases, source diversity, shared request cache, real mobile navigation and privacy.");
   }

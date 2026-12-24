@@ -11,6 +11,7 @@ const OUTLETS = {
 } as const;
 const MAX_AGE = 48 * 60 * 60_000;
 const FRESH = 30 * 60_000;
+const FAILURE_RETRY = 5 * 60_000;
 const MAX_REQUESTS_PER_UTC_DAY = 1500;
 const PAGE_SIZE = 10;
 const PAGES_PER_REFRESH = 3;
@@ -59,7 +60,7 @@ function validUUID(id:unknown):id is string {
 }
 export function parseNewsListings(payload:unknown,region:NewsRegion,now=Date.now()):Listing[] {
   const rows=record(payload).data;
-  if(!Array.isArray(rows))throw new Error("Invalid news list");
+  if(!Array.isArray(rows))throw new NewsProviderError("news","invalid_list");
   const result:Listing[]=[];
   for(const item of rows.slice(0,PAGE_SIZE)){
     const row=record(item),source=canonicalPublisher(row.publisher,region),publishedAt=parsePublished(row.published_at,now),title=safeTitle(row.title);
@@ -100,10 +101,19 @@ export function groupNews(articles: NewsArticle[], muted: string[] = [], now = D
 // Per-process request budget and strict serial provider calls. The provider also enforces its own limits.
 let quotaDay="",quotaCount=0,providerRetryAt=0,nextRequestAt=0;
 let requestLane:Promise<unknown>=Promise.resolve();
+// Log only bounded diagnostic fields, never upstream bodies, headers, keys or account data.
+type FailureReason="http"|"timeout"|"network"|"invalid_json"|"body_limit"|"invalid_list"|"invalid_details"|"quota";
+class NewsProviderError extends Error {
+  constructor(readonly stage:"news"|"details"|"refresh",readonly reason:FailureReason,readonly status?:number) { super("News provider unavailable"); }
+}
+function reportFailure(region:NewsRegion,err:unknown) {
+  const failure=err instanceof NewsProviderError?{stage:err.stage,reason:err.reason,status:err.status}:{stage:"refresh",reason:"network"};
+  console.warn("[giver-news]",JSON.stringify({region,...failure}));
+}
 function reserveRequest(now:number){
   const day=new Date(now).toISOString().slice(0,10);
   if(day!==quotaDay){quotaDay=day;quotaCount=0;}
-  if(now<providerRetryAt||quotaCount>=MAX_REQUESTS_PER_UTC_DAY)throw new Error("News quota unavailable");
+  if(now<providerRetryAt||quotaCount>=MAX_REQUESTS_PER_UTC_DAY)throw new NewsProviderError("refresh","quota");
   quotaCount++;
 }
 function noteRateLimit(response:Response,now:number){
@@ -114,20 +124,22 @@ function noteRateLimit(response:Response,now:number){
 }
 async function requestJson(path:"news"|"details",params:URLSearchParams,key:string):Promise<unknown>{
   const run=requestLane.then(async()=>{
-    if(Date.now()<providerRetryAt)throw new Error("News provider backoff");
+    if(Date.now()<providerRetryAt)throw new NewsProviderError(path,"quota");
     const wait=nextRequestAt-Date.now();if(wait>0)await new Promise<void>(resolve=>setTimeout(resolve,wait));
-    reserveRequest(Date.now());nextRequestAt=Date.now()+650;
+    reserveRequest(Date.now());nextRequestAt=Date.now()+1100;
     const url=new URL("https://api.freenewsapi.io/v1/"+path);url.search=params.toString();
-    const response=await fetch(url,{redirect:"error",credentials:"omit",cache:"no-store",signal:AbortSignal.timeout(5000),headers:{accept:"application/json","x-api-key":key}});
+    let response:Response;
+    try {response=await fetch(url,{redirect:"error",credentials:"omit",cache:"no-store",signal:AbortSignal.timeout(8000),headers:{accept:"application/json","x-api-key":key}});}
+    catch(err){throw new NewsProviderError(path,err instanceof Error && (err.name==="TimeoutError"||err.name==="AbortError")?"timeout":"network");}
     if(response.status===429)noteRateLimit(response,Date.now());
-    if(!response.ok||!response.body)throw new Error("News feed unavailable");
+    if(!response.ok||!response.body)throw new NewsProviderError(path,"http",response.status);
     const reader=response.body.getReader(),decoder=new TextDecoder();
     let bytes=0,text="";
     try{
-      while(true){const{done,value}=await reader.read();if(done)break;bytes+=value.byteLength;if(bytes>256_000){await reader.cancel();throw new Error("News feed too large");}text+=decoder.decode(value,{stream:true});}
+      while(true){const{done,value}=await reader.read();if(done)break;bytes+=value.byteLength;if(bytes>256_000){await reader.cancel();throw new NewsProviderError(path,"body_limit",response.status);}text+=decoder.decode(value,{stream:true});}
       text+=decoder.decode();
     }finally{reader.releaseLock();}
-    return JSON.parse(text);
+    try {return JSON.parse(text);} catch {throw new NewsProviderError(path,"invalid_json",response.status);}
   });
   requestLane=run.then(()=>undefined,()=>undefined);
   return run;
@@ -135,23 +147,35 @@ async function requestJson(path:"news"|"details",params:URLSearchParams,key:stri
 async function fetchArticles(region:NewsRegion,key:string):Promise<NewsArticle[]>{
   const seen=new Set<string>(),listings:Listing[]=[];
   for(let page=0;page<PAGES_PER_REFRESH;page++){
-    const params=new URLSearchParams({language:"en",order_by:"recent",offset:String(page*PAGE_SIZE)});
+    const params=new URLSearchParams({language:"en"});
     if(region==="canada")params.set("country","CA");else params.set("topic","world");
-    const rows=parseNewsListings(await requestJson("news",params,key),region);
-    for(const row of rows)if(!seen.has(row.uuid)){seen.add(row.uuid);listings.push(row);}
-    if(listings.length>=DETAILS_PER_REFRESH)break;
+    params.set("order_by","recent");params.set("offset",String(page*PAGE_SIZE));
+    try {
+      const payload=await requestJson("news",params,key);
+      const rows=parseNewsListings(payload,region);
+      for(const row of rows)if(!seen.has(row.uuid)){seen.add(row.uuid);listings.push(row);}
+      const metadata=record(record(payload).meta);
+      if(listings.length>=DETAILS_PER_REFRESH || metadata.has_more===false || (Array.isArray(record(payload).data) && (record(payload).data as unknown[]).length===0))break;
+    }catch(err){
+      if(page===0 || listings.length===0 || providerRetryAt>Date.now())throw err;
+      reportFailure(region,err);break;
+    }
   }
   // Give each outlet one place first, then fill remaining from newest listings.
   const selected:Listing[]=[],outlets=new Set<string>();
   for(const row of listings){if(!outlets.has(row.source)){outlets.add(row.source);selected.push(row);}}
   for(const row of listings)if(!selected.includes(row))selected.push(row);
-  const results:NewsArticle[]=[],links=new Set<string>();
+  const results:NewsArticle[]=[],links=new Set<string>();let detailFailures=0;
   for(const row of selected.slice(0,DETAILS_PER_REFRESH)){
     // The provider's list omits original links. Fetch detail only for eligible list rows.
     // Never retain body, images, descriptions or author fields, even temporarily in cache.
-    const detail=parseNewsDetail(await requestJson("details",new URLSearchParams({uuid:row.uuid}),key),row,region);
-    if(detail&&!links.has(detail.url)){links.add(detail.url);results.push(detail);}
+    try {
+      const detail=parseNewsDetail(await requestJson("details",new URLSearchParams({uuid:row.uuid}),key),row,region);
+      if(detail&&!links.has(detail.url)){links.add(detail.url);results.push(detail);}
+    }catch(err){detailFailures++;reportFailure(region,err);if(providerRetryAt>Date.now())break;}
+    if(detailFailures>=2)break;
   }
+  if(!results.length && detailFailures>0)throw new NewsProviderError("details","invalid_details");
   return results.sort((a,b)=>b.publishedAt.localeCompare(a.publishedAt));
 }
 type Cached = { articles:NewsArticle[]; updatedAt:number; retryAt:number; pending?:Promise<void>; expiration?:ReturnType<typeof setTimeout> };
@@ -169,8 +193,8 @@ export async function getNews(region:NewsRegion,muted:string[]):Promise<NewsResu
     entry.pending ??= fetchArticles(region,key).then(articles=>{
       entry.articles=articles;entry.updatedAt=Date.now();entry.retryAt=entry.updatedAt+FRESH;
       entry.expiration=setTimeout(()=>clear(entry),FRESH);entry.expiration.unref();
-    }).catch(()=>{
-      clear(entry);entry.retryAt=Math.max(Date.now()+FRESH,providerRetryAt);
+    }).catch(err=>{
+      reportFailure(region,err);clear(entry);entry.retryAt=Math.max(Date.now()+FAILURE_RETRY,providerRetryAt);
     }).finally(()=>{entry.pending=undefined});
     await entry.pending;
   }
