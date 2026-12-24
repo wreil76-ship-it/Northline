@@ -60,6 +60,8 @@ export type FeedPost = {
     body: string;
     authorHandle: string;
     authorName: string;
+    cabinId: string | null;
+    cabinName: string | null;
     authorFounderBadge: boolean;
     authorAvatarColor: string;
     authorAvatarUrl: string | null;
@@ -115,6 +117,8 @@ type PostRow = {
   boosted: boolean;
   bookmarked: boolean;
   quote_body: string | null;
+  quote_cabin_id: string | null;
+  quote_cabin_name: string | null;
   quote_handle: string | null;
   quote_name: string | null;
   quote_founder_badge: boolean | null;
@@ -151,7 +155,7 @@ const POST_SELECT = `
   (select count(*) from post_views v where v.post_id = p.id)::text as view_count,
   exists(select 1 from boosts b where b.post_id = p.id and b.user_id = $1) as boosted,
   exists(select 1 from bookmarks bm where bm.post_id = p.id and bm.user_id = $1) as bookmarked,
-  qp.body as quote_body, qu.handle as quote_handle, qu.display_name as quote_name, qu.founder_badge as quote_founder_badge,
+  qp.body as quote_body, qp.cabin_id as quote_cabin_id, (select name from cabins where id=qp.cabin_id) as quote_cabin_name, qu.handle as quote_handle, qu.display_name as quote_name, qu.founder_badge as quote_founder_badge,
   qu.avatar_color as quote_avatar_color, qu.avatar_id as quote_avatar_id,
   qp.hidden as quote_hidden, qp.removed as quote_removed, qp.media_id as quote_media_id, qm.mime as quote_media_mime, qm.review_status as quote_media_review_status, qp.giphy_id as quote_giphy_id,
   (select coalesce(jsonb_agg(jsonb_build_object('id', pm.id, 'review_status', pm.review_status) order by pp.position), '[]'::jsonb) from post_photos pp join media pm on pm.id=pp.media_id where pp.post_id=qp.id and pm.owner_id=qp.author_id and pm.mime='image/webp') as quote_extra_photos,
@@ -233,6 +237,8 @@ export function mapPost(row: PostRow, boostedBy: string | null = null): FeedPost
           body: row.quote_removed ? "" : (row.quote_body ?? ""),
           authorHandle: row.quote_handle ?? "",
           authorName: row.quote_name ?? "",
+          cabinId: row.quote_hidden || row.quote_removed ? null : row.quote_cabin_id,
+          cabinName: row.quote_hidden || row.quote_removed ? null : row.quote_cabin_name,
           authorFounderBadge: Boolean(row.quote_founder_badge),
           authorAvatarColor: row.quote_avatar_color ?? "#3d4a5c",
           authorAvatarUrl: avatarUrl(row.quote_handle ?? "", row.quote_avatar_id),
@@ -251,6 +257,8 @@ const UNAVAILABLE_QUOTE = {
   body: "Quoted post unavailable.",
   authorHandle: "",
   authorName: "",
+  cabinId: null,
+  cabinName: null,
   authorFounderBadge: false,
   authorAvatarColor: "#3d4a5c",
   authorAvatarUrl: null,
@@ -410,7 +418,7 @@ export async function getFeed(opts: {
       `select * from (
          select ${POST_SELECT}, null::text as boosted_by, p.created_at as sort_at
          ${POST_JOINS}
-         where p.removed = false and p.hidden = false and p.reply_to_id is null
+         where p.removed = false and p.hidden = false and p.reply_to_id is null and p.cabin_id is null
            and (
              p.author_id = $1
              or exists (select 1 from follows f where f.follower_id = $1 and f.followee_id = p.author_id and f.status = 'accepted')
@@ -425,7 +433,7 @@ export async function getFeed(opts: {
          ${POST_JOINS}
          join boosts b on b.post_id = p.id
          join users bu on bu.id = b.user_id
-         where p.removed = false and p.hidden = false and p.reply_to_id is null
+         where p.removed = false and p.hidden = false and p.reply_to_id is null and p.cabin_id is null
            and b.user_id <> p.author_id
            and exists (select 1 from follows f where f.follower_id = $1 and f.followee_id = b.user_id and f.status = 'accepted')
            and ($2::text is null or lower(p.province) = lower($2))
@@ -461,7 +469,7 @@ export async function getFeed(opts: {
   const rows = await sql<PostRow>(
     `select ${POST_SELECT}
      ${POST_JOINS}
-     where p.removed = false and p.hidden = false and p.reply_to_id is null
+     where p.removed = false and p.hidden = false and p.reply_to_id is null and p.cabin_id is null
        and ($2::text is null or lower(p.province) = lower($2))
            and ($4::text is null or p.province ~* $4)
        and ${visibilitySql("$1")}
@@ -792,7 +800,7 @@ export async function searchAll(viewer: SessionUser, query: string) {
 function canadianDiscoverySql() {
   return `
     and p.removed = false and p.hidden = false and not u.suspended
-    and p.reply_to_id is null and p.quote_of_id is null
+    and p.reply_to_id is null and p.quote_of_id is null and p.cabin_id is null
     and coalesce(cardinality(p.pii_flags), 0) = 0
     and p.created_at > now() - interval '7 days'
     and u.created_at <= now() - interval '24 hours'
