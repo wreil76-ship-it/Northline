@@ -61,3 +61,33 @@ jobs:
       - name: Native UI flows with synthetic transport only
         working-directory: android
         run: gradle --no-daemon connectedDebugAndroidTest
+
+      - name: Export tested unsigned bundle and synthetic screenshots
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/giver-android-candidate"
+          cp android/app/build/outputs/bundle/release/app-release.aab "$RUNNER_TEMP/giver-android-candidate/giver-unsigned.aab"
+          adb="$ANDROID_HOME/platform-tools/adb"
+          for name in giver-feed giver-alerts; do
+            "$adb" pull "/data/local/tmp/$name.png" "$RUNNER_TEMP/giver-android-candidate/$name.png"
+            "$adb" shell rm "/data/local/tmp/$name.png"
+          done
+          python3 - <<'PY'
+          import os, struct, pathlib, hashlib
+          path=pathlib.Path(os.environ["RUNNER_TEMP"])/"giver-android-candidate"
+          for p in path.glob("*.png"):
+              data=p.read_bytes()
+              assert data[:8]==b"\x89PNG\r\n\x1a\n"
+              width,height=struct.unpack(">II",data[16:24])
+              assert width>=320 and height>=320
+              print(f"{p.name}: {width}x{height}")
+          sha=hashlib.sha256((path/"giver-unsigned.aab").read_bytes()).hexdigest()
+          (path/"sha256.txt").write_text(sha+"  giver-unsigned.aab\n")
+          PY
+      - name: Retain candidate for owner-authorized signing
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: giver-android-tested-unsigned
+          path: ${{ runner.temp }}/giver-android-candidate/
+          if-no-files-found: error
+          retention-days: 14

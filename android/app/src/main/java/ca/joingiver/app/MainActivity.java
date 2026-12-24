@@ -299,6 +299,14 @@ public final class MainActivity extends ComponentActivity {
             for(int i=0;i<items.length();i++){JSONObject n=items.optJSONObject(i);if(n==null)continue;LinearLayout box=card(content);JSONObject actor=Contract.alertActor(n);
                 if(actor!=null)add(box,button(actor.optString("displayName")+" @"+actor.optString("handle")+" • View profile",()->profile(actor.optString("handle"),actor),false));
                 else add(box,label("A member",16,MUTED));
+                if(actor!=null&&actor.has("followStatus")&&viewer!=null&&!actor.optString("id").equals(viewer.optString("id"))){
+                    String follow=actor.optString("followStatus","");
+                    if("accepted".equals(follow)||"pending".equals(follow))add(box,label("accepted".equals(follow)?"Following":"Requested",14,MUTED));
+                    else if(actor.isNull("followStatus")){
+                        String handle=actor.optString("handle"),id=actor.optString("id");
+                        add(box,button("Follow @"+handle,()->mutate(()->api.write("/api/users/"+Contract.handle(handle)+"/relate",GiverApi.json("action","follow","notificationActorId",id)),this::alerts),false));
+                    }
+                }
                 String kind=n.optString("kind");String action=kind.equals("radar")?"posted · On my radar":kind.equals("follower")?"followed you":kind.equals("reply")?"replied to your post":kind.equals("mention")?"mentioned you":kind.equals("boost")?"boosted your post":"reacted to your post";
                 add(box,label((n.optBoolean("unread")?"● ":"")+action,16,TEXT));String post=n.optString("postId");if(!kind.equals("follower")&&Contract.validId(post))add(box,button("Open post",()->thread(post),false));
             }
