@@ -39,6 +39,22 @@ final class FollowerAlertContractTests: XCTestCase {
         XCTAssertNil(old.followerDestination)
     }
 
+    func testNotificationFollowRequiresAuthorizedActorAndServerCapability() throws {
+        let raw = #"{"id":"opaque","kind":"follower","postId":null,"handle":"visibleactor","displayName":"Actor","createdAt":"now","actorProfile":{"id":"00000000-0000-4000-8000-000000000005","handle":"visibleactor","displayName":"Actor","followStatus":null}}"#
+        let decoder = JSONDecoder()
+        let open = try decoder.decode(AlertEntry.self, from: Data(raw.utf8))
+        XCTAssertEqual(open.followActor?.handle, "visibleactor")
+        XCTAssertNil(open.followActor?.followStatus)
+        for status in ["accepted", "pending"] {
+            let updated = raw.replacingOccurrences(of: #""followStatus":null"#, with: "\"followStatus\":\"\(status)\"")
+            XCTAssertEqual(try decoder.decode(AlertEntry.self, from: Data(updated.utf8)).followActor?.followStatus, status)
+        }
+        let old = raw.replacingOccurrences(of: #", "followStatus":null"#.replacingOccurrences(of: " ", with: ""), with: "")
+        XCTAssertNil(try decoder.decode(AlertEntry.self, from: Data(old.utf8)).followActor)
+        let mismatch = raw.replacingOccurrences(of: #""handle":"visibleactor","displayName":"Actor","followStatus"#, with: #""handle":"otheractor","displayName":"Actor","followStatus"#)
+        XCTAssertNil(try decoder.decode(AlertEntry.self, from: Data(mismatch.utf8)).followActor)
+    }
+
     func testReactionAlertExposesSeparateAuthorizedProfileAndPostDestinations() throws {
         let raw = #"{"id":"reaction:opaque","kind":"reaction","reaction":"like","postId":"00000000-0000-4000-8000-000000000007","handle":"visibleactor","displayName":"Actor","createdAt":"now","unread":true,"actorProfile":{"id":"00000000-0000-4000-8000-000000000005","handle":"visibleactor","displayName":"Actor"}}"#
         let decoder = JSONDecoder()
