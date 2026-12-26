@@ -29,7 +29,7 @@ export default async function CharterPage() {
       <ul>
         <li>We collect account details (including your email, handle and display name), content and attachments you share, direct messages, reactions, follows, blocks, safety actions, and session records to run the service.</li>
         <li>You can export your data as JSON from the Privacy & Security Center on the website. You can optionally share a general location, such as a city or province. We do not access your GPS to personalize the feed.</li>
-        <li>You can delete your account in Privacy settings on the website or iPhone app. Deletion removes the account and its associated posts, messages, sessions and related records from the active service. Other members’ reports are separate safety records: they may contain the reported content or a selected message and can remain after account deletion to support abuse investigations, safety and legal obligations. Access to report evidence is restricted to authorized reviewers. Protected operational backups may also persist according to backup retention. Contact Giv’er Support if you have a question or request about retained information.</li>
+        <li>You can delete your account in Privacy settings on the website or in the iPhone or Android app. Deletion removes the account and its associated posts, messages, sessions and related records from the active service. Other members’ reports are separate safety records: they may contain the reported content or a selected message and can remain after account deletion to support abuse investigations, safety and legal obligations. Access to report evidence is restricted to authorized reviewers. Protected operational backups may also persist according to backup retention. Contact Giv’er Support if you have a question or request about retained information.</li>
         <li>Passwords are stored with scrypt. Sessions use HttpOnly cookies. We do not keep plaintext credentials. Session records include a client user-agent and timestamps. We use short-lived IP-based rate-limit records to protect sign-in, signup and recovery from abuse.</li>
         <li>New accounts receive one-time recovery codes for password reset. Only salted hashes of those codes are stored.</li>
         <li>You can limit account visibility, hide your Crew and Crowd lists, and opt out of search indexing.</li>
@@ -85,6 +85,17 @@ export default async function CharterPage() {
         <li>Moderators can hide or remove posts, warn or suspend accounts, or dismiss a report with a written reason.</li>
         <li>The person who filed a report can see its status and outcome in Safety Center.</li>
       </ul>
+      <h2 id="child-safety">Child Safety Standards</h2>
+      <p>Giv’er prohibits child sexual abuse and exploitation (CSAE), including grooming, coercion,
+        sexual exploitation, trafficking, and child sexual abuse material (CSAM), whether real or generated.
+        Do not request, share, distribute, or link to such material.</p>
+      <p>To report suspected child safety violations, use Report on the relevant post, profile or received
+        message and choose the closest reason, or contact <Link href="/support#child-safety">Giv’er Support</Link>.
+        Include only the minimum necessary context, such as a post reference. Do not download, copy, forward,
+        or attach suspected illegal material. For immediate danger, contact local emergency services.</p>
+      <p>Authorized reviewers assess child safety reports, restrict access to prohibited content and accounts,
+        and take action as appropriate, including reporting to relevant authorities and preserving information
+        when required by law. We do not ask members to collect suspected illegal material.</p>
       <h2>Feedback and support</h2>
       <p>App feedback is voluntary. The iPhone app creates an editable email draft with the text you choose
         to provide and, if available, the app version. It does not attach private logs, screenshots or account
