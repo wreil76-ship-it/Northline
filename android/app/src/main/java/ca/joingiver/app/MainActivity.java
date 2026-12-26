@@ -283,13 +283,17 @@ public final class MainActivity extends ComponentActivity {
         LinearLayout.LayoutParams avatarParams=new LinearLayout.LayoutParams(dp(44),dp(44));avatarParams.setMarginEnd(dp(10));header.addView(portrait,avatarParams);
         loadPortrait(portrait,author,handle);
         LinearLayout identity=column();header.addView(identity,new LinearLayout.LayoutParams(0,-2,1));
-        TextView display=label(name,17,TEXT);display.setTypeface(null,Typeface.BOLD);display.setMaxLines(2);display.setEllipsize(TextUtils.TruncateAt.END);add(identity,display);
-        LinearLayout metadata=horizontal();String province=author.isNull("province")?"":author.optString("province","");
+        LinearLayout nameRow=horizontal();TextView display=label(name,17,TEXT);display.setTypeface(null,Typeface.BOLD);display.setMaxLines(2);display.setEllipsize(TextUtils.TruncateAt.END);
+        nameRow.addView(display,new LinearLayout.LayoutParams(-2,-2));if(author.optBoolean("founderBadge")){
+            // Reserve badge width without stretching the name to the right edge.
+            ((LinearLayout.LayoutParams)display.getLayoutParams()).width=0;
+            ((LinearLayout.LayoutParams)display.getLayoutParams()).weight=1;
+            TextView badge=label("1st 100",12,GOLD_INK);badge.setTypeface(null,Typeface.BOLD);badge.setGravity(Gravity.CENTER);badge.setPadding(dp(7),dp(3),dp(7),dp(3));badge.setBackground(bg(GOLD,12));
+            LinearLayout.LayoutParams badgeParams=new LinearLayout.LayoutParams(-2,-2);badgeParams.setMarginStart(dp(4));nameRow.addView(badge,badgeParams);
+        }else{((LinearLayout.LayoutParams)display.getLayoutParams()).width=-1;}
+        add(identity,nameRow);String province=author.isNull("province")?"":author.optString("province","");
         TextView username=label(Contract.validHandle(handle)?"@"+handle+(province.isEmpty()?"":" · "+province):"",13,MUTED);
-        username.setSingleLine(true);username.setEllipsize(TextUtils.TruncateAt.END);metadata.addView(username,new LinearLayout.LayoutParams(0,-2,1));
-        if(author.optBoolean("founderBadge")){
-            TextView badge=label("1st 100",12,GOLD_INK);badge.setTypeface(null,Typeface.BOLD);badge.setGravity(Gravity.CENTER);badge.setPadding(dp(7),dp(3),dp(7),dp(3));badge.setBackground(bg(GOLD,12));metadata.addView(badge,new LinearLayout.LayoutParams(-2,-2));
-        }add(identity,metadata);
+        username.setSingleLine(true);username.setEllipsize(TextUtils.TruncateAt.END);add(identity,username);
         if(Contract.validHandle(handle)){View.OnClickListener openProfile=v->{if(!busy)profile(handle,null);};identity.setOnClickListener(openProfile);portrait.setOnClickListener(openProfile);identity.setContentDescription("View profile of "+name+" @"+handle);portrait.setContentDescription("View profile of "+name);}
         header.addView(flatButton("Open",MUTED,()->thread(id)),new LinearLayout.LayoutParams(-2,-2));add(box,header);space(box,6);
         String posted="";
@@ -299,10 +303,10 @@ public final class MainActivity extends ComponentActivity {
         TextView body=label(p.optString("body"),17,TEXT);body.setLineSpacing(dp(2),1.04f);body.setTextIsSelectable(true);add(box,body);
         if(!p.isNull("mediaId")||!p.isNull("giphyId")) { String review=p.optString("mediaReviewStatus","approved"); if(review.equals("approved")||review.equals("null")) add(box,label("Attachment playback is not yet supported in this Android beta.",13,MUTED)); else add(box,label("Attachment unavailable or awaiting safety review.",13,MUTED)); }
         JSONObject q=p.optJSONObject("quote");
-        if(q!=null){LinearLayout quoted=card(box);if(Contract.visibleQuote(q)){
+        if(q!=null){LinearLayout quoted=card(box);quoted.setBackground(bordered(BG,10,LINE));if(Contract.visibleQuote(q)){
             add(quoted,label("Quoted post • "+q.optString("authorName"),14,MUTED));add(quoted,label(q.optString("body"),15,TEXT));
             if(!q.isNull("editedAt"))add(quoted,label("Edited",13,MUTED));
-            add(quoted,button("Open original",()->thread(q.optString("id")),false));
+            LinearLayout quoteActions=horizontal();quoteActions.setGravity(Gravity.END);quoteActions.addView(flatButton("Open original",MUTED,()->thread(q.optString("id"))),new LinearLayout.LayoutParams(-2,-2));add(quoted,quoteActions);
         }else add(quoted,label("Original post unavailable.",14,MUTED));}
         JSONObject note=p.optJSONObject("contextNote");if(note!=null)add(box,label("Context note: "+note.optString("body"),14,MUTED));
         space(box,4);LinearLayout actions=horizontal();
@@ -447,19 +451,33 @@ public final class MainActivity extends ComponentActivity {
     private void alerts(){
         screen("Notifications",true,false);authenticated(()->api.get("/api/notifications?followers=1&radar=1"),r->{
             JSONArray items=r.optJSONArray("items");if(items==null||items.length()==0){add(content,label("No notifications yet.",16,MUTED));return;}
-            for(int i=0;i<items.length();i++){JSONObject n=items.optJSONObject(i);if(n==null)continue;LinearLayout box=card(content);JSONObject actor=Contract.alertActor(n);
-                if(actor!=null)add(box,button(actor.optString("displayName")+" @"+actor.optString("handle")+" • View profile",()->profile(actor.optString("handle"),actor),false));
-                else add(box,label("A member",16,MUTED));
+            for(int i=0;i<items.length();i++){
+                JSONObject n=items.optJSONObject(i);if(n==null)continue;LinearLayout box=card(content);JSONObject actor=Contract.alertActor(n);
+                boolean unread=n.optBoolean("unread");String kind=n.optString("kind");
+                String action=kind.equals("radar")?"posted · On my radar":kind.equals("follower")?"followed you":kind.equals("reply")?"replied to your post":kind.equals("mention")?"mentioned you":kind.equals("boost")?"boosted your post":"reacted to your post";
+                LinearLayout item=horizontal();item.setGravity(Gravity.TOP);String name=actor==null?"A member":actor.optString("displayName","A member"),handle=actor==null?"":actor.optString("handle");
+                FrameLayout portrait=new FrameLayout(this);portrait.setBackground(bg(0xff394653,28));portrait.setClipToOutline(true);
+                TextView initials=label(name.isEmpty()?"?":name.substring(0,name.offsetByCodePoints(0,1)).toUpperCase(java.util.Locale.ROOT),19,TEXT);initials.setGravity(Gravity.CENTER);initials.setTypeface(null,Typeface.BOLD);
+                portrait.addView(initials,new FrameLayout.LayoutParams(-1,-1));
+                LinearLayout.LayoutParams portraitParams=new LinearLayout.LayoutParams(dp(44),dp(44));portraitParams.setMarginEnd(dp(10));item.addView(portrait,portraitParams);
+                LinearLayout textColumn=column();item.addView(textColumn,new LinearLayout.LayoutParams(0,-2,1));
+                TextView display=label(name,16,TEXT);display.setTypeface(null,Typeface.BOLD);display.setMaxLines(2);display.setEllipsize(TextUtils.TruncateAt.END);add(textColumn,display);
+                if(actor!=null){
+                    TextView handleText=label("@"+handle,13,MUTED);handleText.setSingleLine(true);handleText.setEllipsize(TextUtils.TruncateAt.END);add(textColumn,handleText);
+                    View.OnClickListener go=v->{if(!busy)profile(handle,actor);};textColumn.setOnClickListener(go);portrait.setOnClickListener(go);textColumn.setContentDescription("View profile of "+name+" @"+handle);
+                    loadPortrait(portrait,actor,handle);
+                }
+                add(textColumn,label((unread?"● ":"")+action,15,unread?TEXT:MUTED));
                 if(actor!=null&&actor.has("followStatus")&&viewer!=null&&!actor.optString("id").equals(viewer.optString("id"))){
                     String follow=actor.optString("followStatus","");
-                    if("accepted".equals(follow)||"pending".equals(follow))add(box,label("accepted".equals(follow)?"Following":"Requested",14,MUTED));
+                    if("accepted".equals(follow)||"pending".equals(follow)){TextView state=label("accepted".equals(follow)?"Following":"Requested",13,MUTED);state.setPadding(dp(6),dp(10),0,0);item.addView(state,new LinearLayout.LayoutParams(-2,-2));}
                     else if(actor.isNull("followStatus")){
-                        String handle=actor.optString("handle"),id=actor.optString("id");
-                        add(box,button("Follow @"+handle,()->mutate(()->api.write("/api/users/"+Contract.handle(handle)+"/relate",GiverApi.json("action","follow","notificationActorId",id)),this::alerts),false));
+                        String id=actor.optString("id");Button followButton=button("Follow",()->mutate(()->api.write("/api/users/"+Contract.handle(handle)+"/relate",GiverApi.json("action","follow","notificationActorId",id)),this::alerts),false);
+                        followButton.setContentDescription("Follow @"+handle);followButton.setTextSize(13);item.addView(followButton,new LinearLayout.LayoutParams(-2,-2));
                     }
-                }
-                String kind=n.optString("kind");String action=kind.equals("radar")?"posted · On my radar":kind.equals("follower")?"followed you":kind.equals("reply")?"replied to your post":kind.equals("mention")?"mentioned you":kind.equals("boost")?"boosted your post":"reacted to your post";
-                add(box,label((n.optBoolean("unread")?"● ":"")+action,16,TEXT));String post=n.optString("postId");if(!kind.equals("follower")&&Contract.validId(post))add(box,button("Open post",()->thread(post),false));
+                }add(box,item);
+                String postId=n.optString("postId");if(!kind.equals("follower")&&Contract.validId(postId)){LinearLayout actions=horizontal();actions.setGravity(Gravity.END);actions.addView(flatButton("Open post",MUTED,()->thread(postId)),new LinearLayout.LayoutParams(-2,-2));add(box,actions);}
+                if(unread){View line=new View(this);line.setBackgroundColor(RED);box.addView(line,new LinearLayout.LayoutParams(-1,dp(2)));}
             }
             String through=r.optString("through");if(!through.isEmpty())add(content,button("Mark notifications read",()->mutate(()->api.write("/api/notifications?followers=1&radar=1",GiverApi.json("through",through)),this::alerts),false));
         });
