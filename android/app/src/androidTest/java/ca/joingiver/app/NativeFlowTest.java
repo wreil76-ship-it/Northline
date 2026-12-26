@@ -22,12 +22,12 @@ public class NativeFlowTest {
     private static final String VIEWER="00000000-0000-4000-8000-000000000001", ACTOR="00000000-0000-4000-8000-000000000005", POST="00000000-0000-4000-8000-000000000007", ORIGINAL="00000000-0000-4000-8000-000000000008";
     private static final class Fixture implements GiverApi.Transport {
         volatile JSONObject submitted;
-        volatile boolean profileOpened, radar, pinned, followed;
+        volatile boolean profileOpened, radar, pinned, followed, portraitRequested;
         volatile String ownBody="My own post", ownEdited=null;
         final String ownDeadline=java.time.Instant.now().plusSeconds(300).toString();
         JSONObject ownPost() throws Exception {return GiverApi.json("id",ORIGINAL,"body",ownBody,"hidden",false,"removed",false,"author",viewer(),"replyToId",JSONObject.NULL,"editUntil",ownDeadline,"editedAt",ownEdited==null?JSONObject.NULL:ownEdited); }
         JSONObject viewer() throws Exception {return GiverApi.json("id",VIEWER,"handle","testviewer","displayName","Test viewer","agePolicy",GiverApi.json("access","normal"));}
-        JSONObject actor() throws Exception {return GiverApi.json("id",ACTOR,"handle","testactor","displayName","Test actor");}
+        JSONObject actor() throws Exception {return GiverApi.json("id",ACTOR,"handle","testactor","displayName","Test actor","founderBadge",true,"avatarId",ORIGINAL);}
         JSONObject post() throws Exception {return GiverApi.json("id",POST,"body","Synthetic Canadian post","hidden",false,"removed",false,"author",actor(),"reaction",JSONObject.NULL,"likeCount",2,"replyCount",0,"quote",GiverApi.json("id",ORIGINAL,"body","Synthetic original","authorName","Test actor","unavailable",false,"removed",false,"hidden",false));}
         @Override public JSONObject request(String method,String path,JSONObject payload,String token)throws Exception{
             if(path.equals("/api/auth/login"))return GiverApi.json("ok",true);
@@ -49,6 +49,12 @@ public class NativeFlowTest {
             if(path.equals("/api/posts/"+ORIGINAL))return GiverApi.json("post",GiverApi.json("id",ORIGINAL,"body","Original opened","hidden",false,"removed",false,"author",actor()),"replies",new JSONArray());
             throw new AssertionError("Unexpected synthetic API route: "+path);
         }
+        @Override public byte[] avatar(String path)throws Exception{
+            assertEquals("/api/avatars/testactor?v="+ORIGINAL,path);portraitRequested=true;
+            android.graphics.Bitmap photo=android.graphics.Bitmap.createBitmap(32,32,android.graphics.Bitmap.Config.ARGB_8888);
+            photo.eraseColor(0xff4c7396);java.io.ByteArrayOutputStream out=new java.io.ByteArrayOutputStream();
+            photo.compress(android.graphics.Bitmap.CompressFormat.PNG,100,out);photo.recycle();return out.toByteArray();
+        }
         @Override public void clear(){}
     }
     private View find(View root,String text,boolean hint){
@@ -67,8 +73,32 @@ public class NativeFlowTest {
     private void edit(ActivityScenario<MainActivity> scenario,String hint,String text){
         scenario.onActivity(a->{View v=find(a.getWindow().getDecorView(),hint,true);assertTrue(v instanceof EditText);((EditText)v).setText(text);});
     }
+    private View findClickable(View root,String text){
+        if(root instanceof TextView&&root.isClickable()&&text.contentEquals(((TextView)root).getText()))return root;
+        if(root instanceof ViewGroup){ViewGroup g=(ViewGroup)root;for(int i=0;i<g.getChildCount();i++){View v=findClickable(g.getChildAt(i),text);if(v!=null)return v;}}
+        return null;
+    }
     private void click(ActivityScenario<MainActivity> scenario,String title){
-        scenario.onActivity(a->{View v=find(a.getWindow().getDecorView(),title,false);assertNotNull(title,v);assertTrue(v.performClick());});
+        scenario.onActivity(a->{View v=findClickable(a.getWindow().getDecorView(),title);assertNotNull(title,v);assertTrue(v.performClick());});
+    }
+    private boolean hasPortrait(View root){
+        if(root instanceof android.widget.ImageView&&((android.widget.ImageView)root).getDrawable()!=null&&root.getParent() instanceof android.widget.FrameLayout)return true;
+        if(root instanceof ViewGroup){ViewGroup g=(ViewGroup)root;for(int i=0;i<g.getChildCount();i++)if(hasPortrait(g.getChildAt(i)))return true;}
+        return false;
+    }
+    private void checkFeedLayout(ActivityScenario<MainActivity> scenario,Fixture fixture)throws Exception{
+        awaitText(scenario,"1st 100");
+        scenario.onActivity(a->{
+            for(String title:new String[]{"Home","Search","Alerts","Messages","Saved","Privacy"}){
+                View button=findClickable(a.getWindow().getDecorView(),title);assertNotNull(title,button);
+                android.graphics.Rect bounds=new android.graphics.Rect();assertTrue(title,button.getGlobalVisibleRect(bounds));
+                assertTrue(title+" is clipped",bounds.width()>=button.getWidth()-2&&bounds.height()>=button.getHeight()-2);
+                assertTrue(((TextView)button).getCompoundDrawables()[1]!=null);
+            }
+            assertTrue(findClickable(a.getWindow().getDecorView(),"Home").isSelected());
+        });
+        for(int i=0;i<60;i++){AtomicBoolean visible=new AtomicBoolean();scenario.onActivity(a->visible.set(hasPortrait(a.getWindow().getDecorView())));if(visible.get()){assertTrue(fixture.portraitRequested);return;}Thread.sleep(100);}
+        fail("Synthetic profile portrait never rendered");
     }
     private void screenshot(String name)throws Exception{
         assertTrue(name.equals("giver-feed")||name.equals("giver-alerts"));
@@ -85,7 +115,7 @@ public class NativeFlowTest {
         try(ActivityScenario<MainActivity> scenario=ActivityScenario.launch(MainActivity.class)){
             scenario.onActivity(a->{try{Field f=MainActivity.class.getDeclaredField("api");f.setAccessible(true);f.set(a,new GiverApi(fixture));}catch(Exception e){throw new AssertionError(e);}});
             edit(scenario,"Handle or email","testviewer");edit(scenario,"Password","synthetic password");click(scenario,"Sign in");
-            awaitText(scenario,"Synthetic Canadian post");screenshot("giver-feed");
+            awaitText(scenario,"Synthetic Canadian post");checkFeedLayout(scenario,fixture);screenshot("giver-feed");
             edit(scenario,"What’s the word, eh?","👍🏽 🇨🇦");click(scenario,"Full Send");
             for(int i=0;i<60&&fixture.submitted==null;i++)Thread.sleep(100);
             assertNotNull(fixture.submitted);assertEquals("👍🏽 🇨🇦",fixture.submitted.getString("body"));
