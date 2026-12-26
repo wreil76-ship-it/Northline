@@ -85,7 +85,9 @@ try {
   await req("viewer","/api/cabins/unknown","GET",undefined,404);
   await membership("viewer","unknown","POST",404);
   const allCabins=(await listing("viewer")).cabins;
-  assert.equal(allCabins.length,7);
+  assert.equal(allCabins.length,8);
+  assert.deepEqual(allCabins.find(c=>c.id==="books"),{id:"books",name:"Books",description:"Books, reading recommendations, reviews, writing and Canadian authors. Be mindful of spoilers.",icon:"📚",joined:false});
+  await post("viewer","Books requires membership",{cabinId:"books"},403);
   assert.deepEqual(allCabins.find(c=>c.id==="cinema"),{id:"cinema",name:"Cinema",description:"Movies, TV shows, reviews, recommendations and everything cinema. Be mindful of spoilers.",icon:"🎬",joined:false});
   await post("viewer","Cinema requires membership",{cabinId:"cinema"},403);
   assert.ok((await listing("viewer")).cabins.every(c=>!c.joined));
@@ -160,10 +162,22 @@ try {
     await page.getByText("Cinema movie discussion fixture",{exact:true}).waitFor();
     await page.getByRole("button",{name:"Leave Cabin"}).click();
     await page.getByRole("button",{name:"Join Cabin"}).waitFor();
+    await page.getByRole("link",{name:"← Cabins"}).click();
+    await page.getByRole("heading",{name:/Cabins/}).first().waitFor();
+    await page.getByRole("link",{name:/Books/}).click();
+    await page.getByRole("heading",{name:/Books/}).waitFor();
+    await page.getByRole("button",{name:"Join Cabin"}).click();
+    await page.getByRole("button",{name:"Leave Cabin"}).waitFor();
+    await page.getByRole("textbox",{name:"Write a post"}).fill("Books recommendation fixture");
+    await page.getByRole("button",{name:"Full Send"}).click();
+    await page.getByText("Books recommendation fixture",{exact:true}).waitFor();
+    await page.getByRole("button",{name:"Leave Cabin"}).click();
+    await page.getByRole("button",{name:"Join Cabin"}).waitFor();
     await page.goto(base+"/");
     await page.getByText("General fixture",{exact:true}).waitFor();
     assert.equal(await page.getByText("Mobile recipe fixture",{exact:true}).count(),0);
     assert.equal(await page.getByText("Cinema movie discussion fixture",{exact:true}).count(),0);
+    assert.equal(await page.getByText("Books recommendation fixture",{exact:true}).count(),0);
     await context.close();
     assert.equal((await cabin("viewer","cooking")).cabin.joined,false);
     assert.equal((await cabin("viewer","cooking")).posts[0].body,"Mobile recipe fixture");
@@ -172,6 +186,11 @@ try {
     assert.equal(cinema.posts[0].body,"Cinema movie discussion fixture");
     assert.equal(cinema.posts[0].cabinName,"Cinema");
     assert.equal((await cabin("otheractor","cinema")).cabin.joined,false);
+    const books=await cabin("viewer","books");
+    assert.equal(books.cabin.joined,false);
+    assert.equal(books.posts[0].body,"Books recommendation fixture");
+    assert.equal(books.posts[0].cabinName,"Books");
+    assert.equal((await cabin("otheractor","books")).cabin.joined,false);
     assert.ok(!(await cabin("viewer","gaming")).posts.length);
   }
   console.log("Cabins checks passed: private memberships, auth, CSRF, join/leave, post scope, privacy, blocks/mutes, removal, mobile UI.");
