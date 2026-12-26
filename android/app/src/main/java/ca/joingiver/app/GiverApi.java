@@ -17,6 +17,7 @@ final class GiverApi {
     }
     interface Transport {
         JSONObject request(String method, String path, JSONObject body, String csrf) throws Exception;
+        default byte[] avatar(String path) throws Exception { return null; }
         void clear();
     }
     private static final class HttpsTransport implements Transport {
@@ -72,6 +73,25 @@ final class GiverApi {
                 return value;
             } finally { connection.disconnect(); }
         }
+        @Override public byte[] avatar(String path)throws Exception {
+            URI uri=URI.create(ORIGIN+path);
+            if(!"https".equals(uri.getScheme())||!"joingiver.ca".equals(uri.getHost())||uri.getPort()!=-1||!uri.getRawPath().startsWith("/api/avatars/")||uri.getFragment()!=null)return null;
+            HttpsURLConnection connection=(HttpsURLConnection)uri.toURL().openConnection();
+            connection.setInstanceFollowRedirects(false);connection.setUseCaches(false);connection.setConnectTimeout(6500);connection.setReadTimeout(8000);
+            connection.setRequestProperty("Accept","image/jpeg,image/png,image/webp,image/gif");
+            connection.setRequestProperty("Cache-Control","no-store");
+            for(Map.Entry<String,List<String>> entry:cookies.get(uri,Collections.emptyMap()).entrySet())
+                for(String value:entry.getValue())connection.addRequestProperty(entry.getKey(),value);
+            final int max=2*1024*1024;
+            try{
+                if(connection.getResponseCode()!=200||connection.getContentLength()>max)return null;
+                String mime=connection.getContentType();if(mime==null||!Arrays.asList("image/jpeg","image/png","image/webp","image/gif").contains(mime.split(";")[0].trim().toLowerCase(Locale.ROOT)))return null;
+                try(InputStream in=connection.getInputStream();ByteArrayOutputStream out=new ByteArrayOutputStream()){
+                    byte[] buffer=new byte[8192];int n,total=0;
+                    while((n=in.read(buffer))!=-1){if((total+=n)>max)return null;out.write(buffer,0,n);}return out.toByteArray();
+                }
+            }finally{connection.disconnect();}
+        }
         @Override public void clear() { cookies.getCookieStore().removeAll(); }
     }
     private final Transport transport;
@@ -85,6 +105,10 @@ final class GiverApi {
         catch (Failure e) { if (e.status == 401) clear(); throw e; }
     }
     JSONObject get(String path) throws Exception { return request("GET", path, null, false); }
+    byte[] avatar(String handle,String avatarId)throws Exception {
+        if(!Contract.validHandle(handle)||!Contract.validId(avatarId))return null;
+        return transport.avatar("/api/avatars/"+Contract.handle(handle)+"?v="+Contract.id(avatarId));
+    }
     JSONObject write(String path, JSONObject body) throws Exception { return request("POST", path, body, true); }
     JSONObject me() throws Exception {
         JSONObject result = get("/api/me");

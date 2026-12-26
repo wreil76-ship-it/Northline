@@ -7,6 +7,17 @@ import android.content.Intent;
 import android.content.ActivityNotFoundException;
 import android.graphics.Color;
 import android.graphics.Typeface;
+import android.graphics.Canvas;
+import android.graphics.Paint;
+import android.graphics.Path;
+import android.graphics.Rect;
+import android.graphics.RectF;
+import android.graphics.ColorFilter;
+import android.graphics.PixelFormat;
+import android.graphics.drawable.Drawable;
+import android.graphics.drawable.RippleDrawable;
+import android.content.res.ColorStateList;
+import android.text.TextUtils;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Bundle;
@@ -22,8 +33,9 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 public final class MainActivity extends ComponentActivity {
-    private static final int BG=0xff11151c, CARD=0xff181f29, TEXT=0xfff3f5f8, MUTED=0xffaab6c4, RED=0xffff6674;
+    private static final int BG=0xff10141b, CARD=0xff181f28, TEXT=0xfff3f5f8, MUTED=0xffaab6c4, RED=0xffb84150, ACCENT=0xffff7c88, LINE=0xff303945, GOLD=0xffffd675, GOLD_INK=0xff30200a;
     private final ExecutorService executor=Executors.newSingleThreadExecutor();
+    private final java.util.concurrent.ThreadPoolExecutor avatarExecutor=new java.util.concurrent.ThreadPoolExecutor(2,2,30,java.util.concurrent.TimeUnit.SECONDS,new java.util.concurrent.ArrayBlockingQueue<>(24),new java.util.concurrent.ThreadPoolExecutor.DiscardPolicy());
     private GiverApi api=new GiverApi();
     private JSONObject viewer;
     private LinearLayout root, content;
@@ -48,7 +60,7 @@ public final class MainActivity extends ComponentActivity {
         loginScreen();
     }
     @Override protected void onDestroy() {
-        destroyed=true; executor.shutdownNow(); super.onDestroy();
+        destroyed=true; executor.shutdownNow(); avatarExecutor.shutdownNow(); super.onDestroy();
     }
     private int dp(float n) { return Math.round(n*getResources().getDisplayMetrics().density); }
     private LinearLayout column() { LinearLayout l=new LinearLayout(this); l.setOrientation(LinearLayout.VERTICAL); return l; }
@@ -56,12 +68,17 @@ public final class MainActivity extends ComponentActivity {
     private TextView label(String text,int size,int color) {
         TextView v=new TextView(this);v.setText(text);v.setTextSize(size);v.setTextColor(color);v.setPadding(0,dp(3),0,dp(3));return v;
     }
-    private TextView heading(String text) { TextView t=label(text,20,TEXT); t.setTypeface(null,Typeface.BOLD);return t; }
+    private TextView heading(String text) { TextView t=label(text,22,TEXT); t.setTypeface(null,Typeface.BOLD);return t; }
+    private GradientDrawable bordered(int color,int radius,int stroke){GradientDrawable d=bg(color,radius);d.setStroke(dp(1),stroke);return d;}
+    private Drawable touch(int color,int radius,int stroke){return new RippleDrawable(ColorStateList.valueOf(0x22ffffff),stroke==0?bg(color,radius):bordered(color,radius,stroke),bg(Color.WHITE,radius));}
+    private void divider(LinearLayout container){View v=new View(this);v.setBackgroundColor(LINE);container.addView(v,new LinearLayout.LayoutParams(-1,dp(1)));}
     private void add(LinearLayout l, View v) { l.addView(v,new LinearLayout.LayoutParams(-1,-2)); }
     private void space(LinearLayout l,int height){View v=new View(this);l.addView(v,new LinearLayout.LayoutParams(1,dp(height)));}
     private Button button(String title,Runnable click,boolean emphasized) {
         Button b=new Button(this);b.setText(title);b.setAllCaps(false);b.setTextSize(14);b.setMinHeight(dp(48));b.setMinimumHeight(dp(48));
-        b.setTextColor(emphasized?BG:TEXT);b.setBackgroundTintList(android.content.res.ColorStateList.valueOf(emphasized?RED:0xff303a48));
+        b.setMinWidth(0);b.setMinimumWidth(0);b.setElevation(0);b.setStateListAnimator(null);
+        b.setTypeface(null,Typeface.BOLD);b.setTextColor(TEXT);b.setBackgroundTintList(null);
+        b.setBackground(touch(emphasized?RED:BG,24,emphasized?0:LINE));b.setPadding(dp(14),dp(9),dp(14),dp(9));
         b.setOnClickListener(v->{if(!busy)click.run();});return b;
     }
     private LinearLayout row(LinearLayout container) {
@@ -72,15 +89,58 @@ public final class MainActivity extends ComponentActivity {
     private void action(LinearLayout l,String text,Runnable f) {
         Button b=button(text,f,false);LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-2,-2);p.setMarginEnd(dp(4));l.addView(b,p);
     }
+    private Button flatButton(String title,int color,Runnable click){
+        Button b=button(title,click,false);b.setTypeface(null,Typeface.NORMAL);b.setTextColor(color);
+        b.setBackground(touch(Color.TRANSPARENT,12,0));b.setPadding(dp(4),dp(4),dp(4),dp(4));return b;
+    }
+    private LinearLayout horizontal(){LinearLayout l=new LinearLayout(this);l.setOrientation(LinearLayout.HORIZONTAL);l.setGravity(Gravity.CENTER_VERTICAL);return l;}
+    private void compact(LinearLayout row,String title,int color,Runnable click){
+        Button b=flatButton(title,color,click);b.setTextSize(13);b.setGravity(Gravity.CENTER);
+        row.addView(b,new LinearLayout.LayoutParams(0,dp(48),1));
+    }
+    private void pill(LinearLayout row,String title,boolean selected,Runnable click){
+        Button b=button(title,click,selected);b.setSelected(selected);LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-2,-2);p.setMarginEnd(dp(8));row.addView(b,p);
+    }
+    private Drawable navigationIcon(String name,int color){
+        Drawable icon=new Drawable(){
+            final Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG);
+            @Override public void draw(Canvas canvas){
+                Rect b=getBounds();canvas.save();canvas.translate(b.left,b.top);canvas.scale(b.width()/24f,b.height()/24f);
+                paint.setColor(color);paint.setStyle(Paint.Style.STROKE);paint.setStrokeWidth(1.9f);paint.setStrokeCap(Paint.Cap.ROUND);paint.setStrokeJoin(Paint.Join.ROUND);
+                Path p=new Path();
+                switch(name){
+                    case "Home":p.moveTo(3,11);p.lineTo(12,3);p.lineTo(21,11);p.moveTo(6,9);p.lineTo(6,21);p.lineTo(10,21);p.lineTo(10,15);p.lineTo(14,15);p.lineTo(14,21);p.lineTo(18,21);p.lineTo(18,9);canvas.drawPath(p,paint);break;
+                    case "Search":canvas.drawCircle(10,10,6.5f,paint);canvas.drawLine(15,15,21,21,paint);break;
+                    case "Alerts":p.moveTo(5,17);p.lineTo(7,14);p.lineTo(7,9);p.cubicTo(7,2,17,2,17,9);p.lineTo(17,14);p.lineTo(19,17);p.close();canvas.drawPath(p,paint);canvas.drawArc(new RectF(9,17,15,22),0,180,false,paint);break;
+                    case "Messages":canvas.drawRoundRect(new RectF(3,5,21,19),3,3,paint);p.moveTo(4,7);p.lineTo(12,13);p.lineTo(20,7);canvas.drawPath(p,paint);break;
+                    case "Saved":p.moveTo(7,3);p.lineTo(17,3);p.lineTo(17,21);p.lineTo(12,17);p.lineTo(7,21);p.close();canvas.drawPath(p,paint);break;
+                    default:p.moveTo(12,3);p.lineTo(20,6);p.lineTo(19,14);p.quadTo(17,19,12,21);p.quadTo(7,19,5,14);p.lineTo(4,6);p.close();canvas.drawPath(p,paint);break;
+                }
+                canvas.restore();
+            }
+            @Override public void setAlpha(int a){paint.setAlpha(a);}
+            @Override public void setColorFilter(ColorFilter f){paint.setColorFilter(f);}
+            @Override public int getOpacity(){return PixelFormat.TRANSLUCENT;}
+        };
+        icon.setBounds(0,0,dp(22),dp(22));return icon;
+    }
+    private void navigationItem(LinearLayout nav,String name,boolean selected,Runnable click){
+        int color=selected?ACCENT:MUTED;Button b=flatButton(name,color,click);b.setTypeface(null,selected?Typeface.BOLD:Typeface.NORMAL);b.setTextSize(11);
+        b.setSelected(selected);b.setGravity(Gravity.CENTER);b.setSingleLine(true);b.setEllipsize(TextUtils.TruncateAt.END);
+        b.setCompoundDrawables(null,navigationIcon(name,color),null,null);b.setCompoundDrawablePadding(dp(3));
+        b.setPadding(dp(1),dp(6),dp(1),dp(4));nav.addView(b,new LinearLayout.LayoutParams(0,dp(61),1));
+    }
     private EditText field(String hint,int lines,boolean password){
         EditText e=new EditText(this);e.setHint(hint);e.setTextColor(TEXT);e.setHintTextColor(MUTED);e.setTextSize(16);
         e.setInputType(InputType.TYPE_CLASS_TEXT | (password?InputType.TYPE_TEXT_VARIATION_PASSWORD:lines>1?InputType.TYPE_TEXT_FLAG_MULTI_LINE|InputType.TYPE_TEXT_FLAG_CAP_SENTENCES:0));
         e.setMinLines(lines);e.setMaxLines(lines>1?8:1);e.setSaveEnabled(false);
+        e.setBackgroundTintList(null);e.setBackground(bordered(BG,12,LINE));e.setPadding(dp(12),dp(12),dp(12),dp(12));
+        if(lines>1)e.setGravity(Gravity.TOP|Gravity.START);
         if(password) e.setAutofillHints(View.AUTOFILL_HINT_PASSWORD);
         return e;
     }
     private void screen(String title,boolean nav,boolean secure) {
-        currentTitle=title;
+        currentTitle=title;avatarExecutor.getQueue().clear();
         if(secure)getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);
         root=column();root.setBackgroundColor(BG);
@@ -92,17 +152,27 @@ public final class MainActivity extends ComponentActivity {
             }else view.setPadding(insets.getSystemWindowInsetLeft(),insets.getSystemWindowInsetTop(),insets.getSystemWindowInsetRight(),insets.getSystemWindowInsetBottom());
             return insets;
         });
-        LinearLayout header=column();header.setPadding(dp(16),dp(6),dp(16),dp(6));
-        if(!title.isEmpty())add(header,heading(title));
-        status=label("",13,MUTED);status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);add(header,status);add(root,header);
+        LinearLayout header=column();header.setPadding(dp(16),dp(8),dp(16),dp(8));header.setBackgroundColor(CARD);
+        LinearLayout titleRow=horizontal();
+        TextView titleLabel=heading(title.isEmpty()?"Home":title);
+        if(title.isEmpty())titleLabel.setTypeface(Typeface.create("serif",Typeface.BOLD));
+        titleRow.addView(titleLabel,new LinearLayout.LayoutParams(0,-2,1));
+        if(title.isEmpty()&&nav)titleRow.addView(flatButton("Refresh",MUTED,this::home),new LinearLayout.LayoutParams(-2,-2));
+        add(header,titleRow);
+        status=label("",13,MUTED);status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);status.setVisibility(View.GONE);
+        status.addTextChangedListener(new android.text.TextWatcher(){
+            public void beforeTextChanged(CharSequence text,int start,int count,int after){}
+            public void onTextChanged(CharSequence text,int start,int before,int count){status.setVisibility(text.length()==0?View.GONE:View.VISIBLE);}
+            public void afterTextChanged(android.text.Editable e){}
+        });add(header,status);add(root,header);divider(root);
         scroll=new ScrollView(this);scroll.setFillViewport(true);scroll.setVerticalScrollBarEnabled(false);
-        content=column();content.setPadding(dp(16),0,dp(16),dp(12));scroll.addView(content,new ScrollView.LayoutParams(-1,-2));
+        content=column();content.setPadding(dp(12),dp(6),dp(12),dp(16));scroll.addView(content,new ScrollView.LayoutParams(-1,-2));
         root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
         if(nav){
-            LinearLayout bottom=row(root);
-            action(bottom,"Home",this::home);action(bottom,"Search",this::searchScreen);
-            action(bottom,"Alerts",this::alerts);action(bottom,"Messages",this::messages);
-            action(bottom,"Saved",this::saved);action(bottom,"Privacy",this::privacy);
+            divider(root);LinearLayout bottom=horizontal();bottom.setBackgroundColor(CARD);
+            navigationItem(bottom,"Home",title.isEmpty(),this::home);navigationItem(bottom,"Search",title.equals("Search")||title.startsWith("Trending"),this::searchScreen);
+            navigationItem(bottom,"Alerts",title.equals("Notifications"),this::alerts);navigationItem(bottom,"Messages",title.equals("Messages")||title.startsWith("Conversation •"),this::messages);
+            navigationItem(bottom,"Saved",title.equals("Saved"),this::saved);navigationItem(bottom,"Privacy",title.equals("Privacy and Safety"),this::privacy);add(root,bottom);
         }
         setContentView(root);root.requestApplyInsets();
     }
@@ -179,10 +249,10 @@ public final class MainActivity extends ComponentActivity {
     }
     private void home(){
         screen("",true,false); refresh=this::home;
-        LinearLayout filters=row(content);action(filters,tab.equals("latest")?"Latest ✓":"Latest",()->{tab="latest";home();});
-        action(filters,tab.equals("following")?"Following ✓":"Following",()->{tab="following";home();});
-        action(filters,canada?"Canada only ✓":"Canada only",()->{canada=!canada;home();});action(filters,"Trending",this::trending);
-        action(filters,"Refresh",this::home);space(content,8);
+        LinearLayout filters=row(content);pill(filters,"Latest",tab.equals("latest"),()->{tab="latest";home();});
+        pill(filters,"Following",tab.equals("following"),()->{tab="following";home();});pill(filters,"Trending",false,this::trending);
+        space(content,5);LinearLayout region=row(content);pill(region,"Anywhere",!canada,()->{canada=false;home();});
+        pill(region,"🇨🇦 Canada only",canada,()->{canada=true;home();});space(content,6);divider(content);space(content,6);
         composer(content,"What’s the word, eh?",null,null,this::home);
         LinearLayout feed=column();add(content,feed);
         authenticated(()->api.feed(tab,canada),r->renderPosts(feed,r.optJSONArray("posts"),this::home));
@@ -190,12 +260,13 @@ public final class MainActivity extends ComponentActivity {
     private LinearLayout card(LinearLayout parent){LinearLayout box=column();box.setPadding(dp(12),dp(12),dp(12),dp(12));box.setBackground(bg(CARD,12));
         LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-1,-2);p.setMargins(0,dp(6),0,dp(6));parent.addView(box,p);return box;}
     private void composer(LinearLayout parent,String hint,String reply,String quote,Runnable after){
-        LinearLayout box=card(parent);EditText draft=field(hint,3,false);add(box,draft);
-        add(box,button("Full Send",()->{
+        LinearLayout box=card(parent);EditText draft=field(hint,3,false);add(box,draft);space(box,8);
+        LinearLayout composeActions=horizontal();composeActions.setGravity(Gravity.END|Gravity.CENTER_VERTICAL);
+        composeActions.addView(button("Full Send",()->{
             String body=draft.getText().toString().trim();
             if(body.isEmpty()){status.setText("Write something first.");return;}
             mutate(()->api.publish(body,reply,quote),()->{draft.setText("");after.run();});
-        },true));
+        },true),new LinearLayout.LayoutParams(-2,-2));add(box,composeActions);
     }
     private void renderPosts(LinearLayout parent,JSONArray posts,Runnable after){
         if(posts==null||posts.length()==0){add(parent,label("No posts here yet.",16,MUTED));return;}
@@ -203,35 +274,78 @@ public final class MainActivity extends ComponentActivity {
     }
     private void post(LinearLayout parent,JSONObject p,Runnable after){
         JSONObject author=p.optJSONObject("author");String id=p.optString("id"), handle=author.optString("handle");
-        LinearLayout box=card(parent);String badge=author.optBoolean("founderBadge")?"  🥇 1st 100":"";
-        if(Contract.validHandle(handle))add(box,button(author.optString("displayName")+" @"+handle+badge,()->profile(handle,null),false));
-        else add(box,label("A member",15,MUTED));
-        if(!p.isNull("editedAt"))add(box,label("Edited",13,MUTED));
-        TextView body=label(p.optString("body"),17,TEXT);body.setTextIsSelectable(true);add(box,body);
+        LinearLayout box=card(parent);
+        LinearLayout header=horizontal();header.setGravity(Gravity.TOP);
+        String name=Contract.validHandle(handle)?author.optString("displayName","A member"):"A member";
+        TextView avatar=label(name.isEmpty()?"?":name.substring(0,name.offsetByCodePoints(0,1)).toUpperCase(java.util.Locale.ROOT),20,TEXT);
+        avatar.setGravity(Gravity.CENTER);avatar.setTypeface(null,Typeface.BOLD);avatar.setBackground(bg(0xff394653,28));
+        FrameLayout portrait=new FrameLayout(this);portrait.setBackground(bg(0xff394653,28));portrait.setClipToOutline(true);portrait.addView(avatar,new FrameLayout.LayoutParams(-1,-1));
+        LinearLayout.LayoutParams avatarParams=new LinearLayout.LayoutParams(dp(44),dp(44));avatarParams.setMarginEnd(dp(10));header.addView(portrait,avatarParams);
+        loadPortrait(portrait,author,handle);
+        LinearLayout identity=column();header.addView(identity,new LinearLayout.LayoutParams(0,-2,1));
+        LinearLayout nameRow=horizontal();TextView display=label(name,17,TEXT);display.setTypeface(null,Typeface.BOLD);display.setMaxLines(2);display.setEllipsize(TextUtils.TruncateAt.END);
+        nameRow.addView(display,new LinearLayout.LayoutParams(-2,-2));if(author.optBoolean("founderBadge")){
+            // Reserve badge width without stretching the name to the right edge.
+            ((LinearLayout.LayoutParams)display.getLayoutParams()).width=0;
+            ((LinearLayout.LayoutParams)display.getLayoutParams()).weight=1;
+            TextView badge=label("1st 100",12,GOLD_INK);badge.setTypeface(null,Typeface.BOLD);badge.setGravity(Gravity.CENTER);badge.setPadding(dp(7),dp(3),dp(7),dp(3));badge.setBackground(bg(GOLD,12));
+            LinearLayout.LayoutParams badgeParams=new LinearLayout.LayoutParams(-2,-2);badgeParams.setMarginStart(dp(4));nameRow.addView(badge,badgeParams);
+        }else{((LinearLayout.LayoutParams)display.getLayoutParams()).width=-1;}
+        add(identity,nameRow);String province=author.isNull("province")?"":author.optString("province","");
+        TextView username=label(Contract.validHandle(handle)?"@"+handle+(province.isEmpty()?"":" · "+province):"",13,MUTED);
+        username.setSingleLine(true);username.setEllipsize(TextUtils.TruncateAt.END);add(identity,username);
+        if(Contract.validHandle(handle)){View.OnClickListener openProfile=v->{if(!busy)profile(handle,null);};identity.setOnClickListener(openProfile);portrait.setOnClickListener(openProfile);identity.setContentDescription("View profile of "+name+" @"+handle);portrait.setContentDescription("View profile of "+name);}
+        header.addView(flatButton("Open",MUTED,()->thread(id)),new LinearLayout.LayoutParams(-2,-2));add(box,header);space(box,6);
+        String posted="";
+        try{long created=java.time.Instant.parse(p.optString("createdAt")).toEpochMilli();posted=android.text.format.DateUtils.getRelativeTimeSpanString(created,System.currentTimeMillis(),android.text.format.DateUtils.MINUTE_IN_MILLIS).toString();}catch(Exception ignored){}
+        if(!p.isNull("editedAt"))posted+=(posted.isEmpty()?"":" · ")+"Edited";
+        if(!posted.isEmpty())add(box,label(posted,13,MUTED));
+        TextView body=label(p.optString("body"),17,TEXT);body.setLineSpacing(dp(2),1.04f);body.setTextIsSelectable(true);add(box,body);
         if(!p.isNull("mediaId")||!p.isNull("giphyId")) { String review=p.optString("mediaReviewStatus","approved"); if(review.equals("approved")||review.equals("null")) add(box,label("Attachment playback is not yet supported in this Android beta.",13,MUTED)); else add(box,label("Attachment unavailable or awaiting safety review.",13,MUTED)); }
         JSONObject q=p.optJSONObject("quote");
-        if(q!=null){LinearLayout quoted=card(box);if(Contract.visibleQuote(q)){
+        if(q!=null){LinearLayout quoted=card(box);quoted.setBackground(bordered(BG,10,LINE));if(Contract.visibleQuote(q)){
             add(quoted,label("Quoted post • "+q.optString("authorName"),14,MUTED));add(quoted,label(q.optString("body"),15,TEXT));
             if(!q.isNull("editedAt"))add(quoted,label("Edited",13,MUTED));
-            add(quoted,button("Open original",()->thread(q.optString("id")),false));
+            LinearLayout quoteActions=horizontal();quoteActions.setGravity(Gravity.END);quoteActions.addView(flatButton("Open original",MUTED,()->thread(q.optString("id"))),new LinearLayout.LayoutParams(-2,-2));add(quoted,quoteActions);
         }else add(quoted,label("Original post unavailable.",14,MUTED));}
         JSONObject note=p.optJSONObject("contextNote");if(note!=null)add(box,label("Context note: "+note.optString("body"),14,MUTED));
-        LinearLayout actions=row(box);
-        action(actions,(p.isNull("reaction")?"👍":"Reacted")+" "+p.optInt("likeCount"),()->mutate(()->api.react(id,"reaction",p.isNull("reaction")?"like":null),after));
-        action(actions,"Reply "+p.optInt("replyCount"),()->inlineComposer(box,"Write a reply",id,null,after));
-        action(actions,"Quote",()->inlineComposer(box,"Quote post",null,id,after));
-        action(actions,"Open",()->thread(id));
-        LinearLayout extra=row(box);action(extra,p.optBoolean("boosted")?"Undo boost":"Boost",()->mutate(()->api.react(id,"boost",null),after));
-        action(extra,p.optBoolean("bookmarked")?"Remove saved":"Save",()->mutate(()->api.react(id,"bookmark",null),after));
+        space(box,4);LinearLayout actions=horizontal();
+        compact(actions,"👍 "+p.optInt("likeCount"),p.isNull("reaction")?MUTED:ACCENT,()->mutate(()->api.react(id,"reaction",p.isNull("reaction")?"like":null),after));
+        compact(actions,p.optBoolean("boosted")?"↻ Undo":"↻ Boost",p.optBoolean("boosted")?ACCENT:MUTED,()->mutate(()->api.react(id,"boost",null),after));
+        compact(actions,"Reply "+p.optInt("replyCount"),MUTED,()->inlineComposer(box,"Write a reply",id,null,after));
+        compact(actions,p.optBoolean("bookmarked")?"Saved":"Save",p.optBoolean("bookmarked")?ACCENT:MUTED,()->mutate(()->api.react(id,"bookmark",null),after));add(box,actions);
+        divider(box);
+        LinearLayout extra=horizontal();
+        compact(extra,"Quote",MUTED,()->inlineComposer(box,"Quote post",null,id,after));
         long remaining=Contract.editRemaining(p,viewer);
         if(remaining>0){
-            Button edit=button("Edit post",()->inlineEdit(box,p,after),false);
-            extra.addView(edit,new LinearLayout.LayoutParams(-2,-2));
+            Button edit=flatButton("Edit post",ACCENT,()->inlineEdit(box,p,after));edit.setTextSize(13);
+            extra.addView(edit,new LinearLayout.LayoutParams(0,dp(48),1));
             edit.postDelayed(()->edit.setVisibility(View.GONE),remaining);
         }
-        if(viewer!=null && author.optString("id").equals(viewer.optString("id")))action(extra,"Delete",()->confirm("Delete post?","This removes the post from Giv’er.",()->mutate(()->{api.deletePost(id);return new JSONObject();},after)));
-        else action(extra,"Report",()->report("post",id));
-        if(Contract.validHandle(handle) && viewer!=null && !handle.equals(viewer.optString("handle")))action(extra,"Block",()->confirm("Block @"+handle+"?","This will restrict interactions with this account.",()->mutate(()->{api.relate(handle,"block");return new JSONObject();},this::home)));
+        if(viewer!=null && author.optString("id").equals(viewer.optString("id")))compact(extra,"Delete",ACCENT,()->confirm("Delete post?","This removes the post from Giv’er.",()->mutate(()->{api.deletePost(id);return new JSONObject();},after)));
+        else compact(extra,"Report",MUTED,()->report("post",id));
+        if(Contract.validHandle(handle) && viewer!=null && !handle.equals(viewer.optString("handle")))compact(extra,"Block",MUTED,()->confirm("Block @"+handle+"?","This will restrict interactions with this account.",()->mutate(()->{api.relate(handle,"block");return new JSONObject();},this::home)));add(box,extra);
+    }
+    private void loadPortrait(FrameLayout target,JSONObject author,String handle){
+        String avatarId=author.optString("avatarId","");if(!Contract.validHandle(handle)||!Contract.validId(avatarId)||viewer==null)return;
+        LinearLayout owningScreen=root;GiverApi owningApi=api;String viewerId=viewer.optString("id");
+        avatarExecutor.execute(()->{
+            try{
+                byte[] bytes=owningApi.avatar(handle,avatarId);if(bytes==null||bytes.length==0)return;
+                android.graphics.BitmapFactory.Options bounds=new android.graphics.BitmapFactory.Options();bounds.inJustDecodeBounds=true;
+                android.graphics.BitmapFactory.decodeByteArray(bytes,0,bytes.length,bounds);
+                if(bounds.outWidth<=0||bounds.outHeight<=0||bounds.outWidth>4096||bounds.outHeight>4096)return;
+                android.graphics.BitmapFactory.Options options=new android.graphics.BitmapFactory.Options();
+                options.inSampleSize=1;while(Math.max(bounds.outWidth,bounds.outHeight)/options.inSampleSize>192)options.inSampleSize*=2;
+                android.graphics.Bitmap image=android.graphics.BitmapFactory.decodeByteArray(bytes,0,bytes.length,options);if(image==null)return;
+                runOnUiThread(()->{
+                    if(destroyed||api!=owningApi||root!=owningScreen||viewer==null||!viewerId.equals(viewer.optString("id"))||!Contract.normalAccess(viewer)||!target.isAttachedToWindow()){image.recycle();return;}
+                    ImageView photo=new ImageView(this);photo.setScaleType(ImageView.ScaleType.CENTER_CROP);photo.setImageBitmap(image);
+                    photo.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);target.addView(photo,new FrameLayout.LayoutParams(-1,-1));
+                });
+            }catch(Exception ignored){/* Keep initials if the server rejects or cannot supply the image. */}
+        });
     }
     private void inlineEdit(LinearLayout card,JSONObject post,Runnable after){
         final String tag="inline-post-edit";
@@ -337,19 +451,33 @@ public final class MainActivity extends ComponentActivity {
     private void alerts(){
         screen("Notifications",true,false);authenticated(()->api.get("/api/notifications?followers=1&radar=1"),r->{
             JSONArray items=r.optJSONArray("items");if(items==null||items.length()==0){add(content,label("No notifications yet.",16,MUTED));return;}
-            for(int i=0;i<items.length();i++){JSONObject n=items.optJSONObject(i);if(n==null)continue;LinearLayout box=card(content);JSONObject actor=Contract.alertActor(n);
-                if(actor!=null)add(box,button(actor.optString("displayName")+" @"+actor.optString("handle")+" • View profile",()->profile(actor.optString("handle"),actor),false));
-                else add(box,label("A member",16,MUTED));
+            for(int i=0;i<items.length();i++){
+                JSONObject n=items.optJSONObject(i);if(n==null)continue;LinearLayout box=card(content);JSONObject actor=Contract.alertActor(n);
+                boolean unread=n.optBoolean("unread");String kind=n.optString("kind");
+                String action=kind.equals("radar")?"posted · On my radar":kind.equals("follower")?"followed you":kind.equals("reply")?"replied to your post":kind.equals("mention")?"mentioned you":kind.equals("boost")?"boosted your post":"reacted to your post";
+                LinearLayout item=horizontal();item.setGravity(Gravity.TOP);String name=actor==null?"A member":actor.optString("displayName","A member"),handle=actor==null?"":actor.optString("handle");
+                FrameLayout portrait=new FrameLayout(this);portrait.setBackground(bg(0xff394653,28));portrait.setClipToOutline(true);
+                TextView initials=label(name.isEmpty()?"?":name.substring(0,name.offsetByCodePoints(0,1)).toUpperCase(java.util.Locale.ROOT),19,TEXT);initials.setGravity(Gravity.CENTER);initials.setTypeface(null,Typeface.BOLD);
+                portrait.addView(initials,new FrameLayout.LayoutParams(-1,-1));
+                LinearLayout.LayoutParams portraitParams=new LinearLayout.LayoutParams(dp(44),dp(44));portraitParams.setMarginEnd(dp(10));item.addView(portrait,portraitParams);
+                LinearLayout textColumn=column();item.addView(textColumn,new LinearLayout.LayoutParams(0,-2,1));
+                TextView display=label(name,16,TEXT);display.setTypeface(null,Typeface.BOLD);display.setMaxLines(2);display.setEllipsize(TextUtils.TruncateAt.END);add(textColumn,display);
+                if(actor!=null){
+                    TextView handleText=label("@"+handle,13,MUTED);handleText.setSingleLine(true);handleText.setEllipsize(TextUtils.TruncateAt.END);add(textColumn,handleText);
+                    View.OnClickListener go=v->{if(!busy)profile(handle,actor);};textColumn.setOnClickListener(go);portrait.setOnClickListener(go);textColumn.setContentDescription("View profile of "+name+" @"+handle);
+                    loadPortrait(portrait,actor,handle);
+                }
+                add(textColumn,label((unread?"● ":"")+action,15,unread?TEXT:MUTED));
                 if(actor!=null&&actor.has("followStatus")&&viewer!=null&&!actor.optString("id").equals(viewer.optString("id"))){
                     String follow=actor.optString("followStatus","");
-                    if("accepted".equals(follow)||"pending".equals(follow))add(box,label("accepted".equals(follow)?"Following":"Requested",14,MUTED));
+                    if("accepted".equals(follow)||"pending".equals(follow)){TextView state=label("accepted".equals(follow)?"Following":"Requested",13,MUTED);state.setPadding(dp(6),dp(10),0,0);item.addView(state,new LinearLayout.LayoutParams(-2,-2));}
                     else if(actor.isNull("followStatus")){
-                        String handle=actor.optString("handle"),id=actor.optString("id");
-                        add(box,button("Follow @"+handle,()->mutate(()->api.write("/api/users/"+Contract.handle(handle)+"/relate",GiverApi.json("action","follow","notificationActorId",id)),this::alerts),false));
+                        String id=actor.optString("id");Button followButton=button("Follow",()->mutate(()->api.write("/api/users/"+Contract.handle(handle)+"/relate",GiverApi.json("action","follow","notificationActorId",id)),this::alerts),false);
+                        followButton.setContentDescription("Follow @"+handle);followButton.setTextSize(13);item.addView(followButton,new LinearLayout.LayoutParams(-2,-2));
                     }
-                }
-                String kind=n.optString("kind");String action=kind.equals("radar")?"posted · On my radar":kind.equals("follower")?"followed you":kind.equals("reply")?"replied to your post":kind.equals("mention")?"mentioned you":kind.equals("boost")?"boosted your post":"reacted to your post";
-                add(box,label((n.optBoolean("unread")?"● ":"")+action,16,TEXT));String post=n.optString("postId");if(!kind.equals("follower")&&Contract.validId(post))add(box,button("Open post",()->thread(post),false));
+                }add(box,item);
+                String postId=n.optString("postId");if(!kind.equals("follower")&&Contract.validId(postId)){LinearLayout actions=horizontal();actions.setGravity(Gravity.END);actions.addView(flatButton("Open post",MUTED,()->thread(postId)),new LinearLayout.LayoutParams(-2,-2));add(box,actions);}
+                if(unread){View line=new View(this);line.setBackgroundColor(RED);box.addView(line,new LinearLayout.LayoutParams(-1,dp(2)));}
             }
             String through=r.optString("through");if(!through.isEmpty())add(content,button("Mark notifications read",()->mutate(()->api.write("/api/notifications?followers=1&radar=1",GiverApi.json("through",through)),this::alerts),false));
         });
