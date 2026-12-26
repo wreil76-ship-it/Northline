@@ -27,11 +27,15 @@ export function PwaSupport() {
   const [visible, setVisible] = useState(false);
 
   useEffect(() => {
-    if ("serviceWorker" in navigator) {
-      navigator.serviceWorker.register("/sw.js").catch(() => undefined);
-    }
+    try {
+      if ("serviceWorker" in navigator) {
+        navigator.serviceWorker.register("/sw.js").catch(() => undefined);
+      }
+    } catch { /* optional in embedded browsers */ }
 
-    if (isStandalone() || localStorage.getItem(DISMISS_KEY) === "1") return;
+    let dismissed = false;
+    try { dismissed = localStorage.getItem(DISMISS_KEY) === "1"; } catch { /* storage may be unavailable */ }
+    if (isStandalone() || dismissed) return;
 
     if (isIos()) {
       setIosHint(true);
@@ -49,7 +53,7 @@ export function PwaSupport() {
   }, []);
 
   function dismiss() {
-    localStorage.setItem(DISMISS_KEY, "1");
+    try { localStorage.setItem(DISMISS_KEY, "1"); } catch { /* dismiss for this page */ }
     setVisible(false);
   }
 
