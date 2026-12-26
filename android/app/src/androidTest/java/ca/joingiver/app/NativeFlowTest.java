@@ -74,7 +74,7 @@ public class NativeFlowTest {
         scenario.onActivity(a->{View v=find(a.getWindow().getDecorView(),hint,true);assertTrue(v instanceof EditText);((EditText)v).setText(text);});
     }
     private View findClickable(View root,String text){
-        if(root instanceof TextView&&root.isClickable()&&text.contentEquals(((TextView)root).getText()))return root;
+        if(root.isClickable()&&((root.getContentDescription()!=null&&text.contentEquals(root.getContentDescription()))||(root instanceof TextView&&text.contentEquals(((TextView)root).getText()))))return root;
         if(root instanceof ViewGroup){ViewGroup g=(ViewGroup)root;for(int i=0;i<g.getChildCount();i++){View v=findClickable(g.getChildAt(i),text);if(v!=null)return v;}}
         return null;
     }
@@ -120,11 +120,11 @@ public class NativeFlowTest {
             for(int i=0;i<60&&fixture.submitted==null;i++)Thread.sleep(100);
             assertNotNull(fixture.submitted);assertEquals("👍🏽 🇨🇦",fixture.submitted.getString("body"));
             awaitText(scenario,"Synthetic Canadian post");click(scenario,"Open original");awaitText(scenario,"Original opened");
-            click(scenario,"Alerts");awaitText(scenario,"Test actor @testactor • View profile");screenshot("giver-alerts");
+            click(scenario,"Alerts");awaitText(scenario,"Test actor");screenshot("giver-alerts");
             click(scenario,"Follow @testactor");awaitText(scenario,"Following");assertTrue(fixture.followed);assertFalse(fixture.profileOpened);
-            click(scenario,"Test actor @testactor • View profile");awaitText(scenario,"@testactor");assertTrue(fixture.profileOpened);
+            click(scenario,"View profile of Test actor @testactor");awaitText(scenario,"@testactor");assertTrue(fixture.profileOpened);
             awaitText(scenario,"◎ Radar");click(scenario,"◎ Radar");awaitText(scenario,"◎ On my radar");assertTrue(fixture.radar);
-            click(scenario,"Alerts");awaitText(scenario,"● posted · On my radar");click(scenario,"Test actor @testactor • View profile");awaitText(scenario,"◎ On my radar");click(scenario,"◎ On my radar");awaitText(scenario,"◎ Radar");assertFalse(fixture.radar);
+            click(scenario,"Alerts");awaitText(scenario,"● posted · On my radar");click(scenario,"View profile of Test actor @testactor");awaitText(scenario,"◎ On my radar");click(scenario,"◎ On my radar");awaitText(scenario,"◎ Radar");assertFalse(fixture.radar);
             click(scenario,"Home");awaitText(scenario,"Synthetic Canadian post");click(scenario,"Privacy");awaitText(scenario,"My profile");click(scenario,"My profile");awaitText(scenario,"Pin to profile");click(scenario,"Pin to profile");awaitText(scenario,"📌 Pinned post");assertTrue(fixture.pinned);click(scenario,"Unpin from profile");awaitText(scenario,"Pin to profile");assertFalse(fixture.pinned);
             awaitText(scenario,"Edit post");click(scenario,"Edit post");edit(scenario,"Edit post text","My corrected post");click(scenario,"Save changes");awaitText(scenario,"My corrected post");awaitText(scenario,"Edited");assertEquals("My corrected post",fixture.ownBody);
         }
