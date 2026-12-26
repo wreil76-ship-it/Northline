@@ -53,6 +53,7 @@ export function AppFrame({ children }: { children: React.ReactNode }) {
   const router = useRouter();
   const [me, setMe] = useState<Me | null>(null);
   const [ready, setReady] = useState(false);
+  const [startupProblem, setStartupProblem] = useState(false);
   const [theme, setTheme] = useState<"dark" | "light">("dark");
   const [query, setQuery] = useState("");
   const [trendingState, setTrendingState] = useState<{ accountId: string; tags: Array<{ tag: string; uses: number }> } | null>(null);
@@ -104,15 +105,45 @@ export function AppFrame({ children }: { children: React.ReactNode }) {
   }
 
   useEffect(() => {
-    const saved = localStorage.getItem("nl-theme");
+    // Some embedded/private browsers deny optional storage. The site must still
+    // open; authentication remains entirely server-side.
+    let saved: string | null = null;
+    try { saved = localStorage.getItem("nl-theme"); } catch { /* default theme */ }
     const next = saved === "light" ? "light" : "dark";
     setTheme(next);
     document.documentElement.dataset.theme = next;
     if (passwordResetPage) { setReady(true); return; }
-    ensureCsrf()
-      .then(refresh)
-      .catch(() => setMe(null))
-      .finally(() => setReady(true));
+    // /api/me both supplies the existing account and establishes the CSRF
+    // cookie. One request suffices. Bound startup independently of fetch so
+    // an embedded browser or unstable connection cannot trap the landing page.
+    const controller = new AbortController();
+    let active = true;
+    const timer = window.setTimeout(() => {
+      if (!active) return;
+      controller.abort();
+      setMe(null);
+      setStartupProblem(true);
+      setReady(true);
+    }, 12000);
+    void api<{ user: Me | null }>("/api/me", { cache: "no-store", signal: controller.signal })
+      .then(({ user }) => {
+        if (active && !controller.signal.aborted) setMe(user);
+      })
+      .catch(() => {
+        if (active && !controller.signal.aborted) {
+          setMe(null);
+          setStartupProblem(true);
+        }
+      })
+      .finally(() => {
+        window.clearTimeout(timer);
+        if (active && !controller.signal.aborted) setReady(true);
+      });
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+      controller.abort();
+    };
   }, []);
 
   useEffect(() => {
@@ -185,7 +216,7 @@ export function AppFrame({ children }: { children: React.ReactNode }) {
   function toggleTheme() {
     const next = theme === "dark" ? "light" : "dark";
     setTheme(next);
-    localStorage.setItem("nl-theme", next);
+    try { localStorage.setItem("nl-theme", next); } catch { /* use the theme for this page */ }
     document.documentElement.dataset.theme = next;
   }
 
@@ -205,8 +236,8 @@ export function AppFrame({ children }: { children: React.ReactNode }) {
     return (
       <>
         <PwaSupport />
-        {pathname === "/" ? <div className="landing"><LandingHero /><div className="empty" role="status">Opening Giv’er…</div></div>
-          : <div className="empty" role="status">Opening Giv’er…</div>}
+        {pathname === "/" ? <div className="landing"><LandingHero /><OpeningHelp /></div>
+          : <OpeningHelp />}
       </>
     );
   }
@@ -215,7 +246,7 @@ export function AppFrame({ children }: { children: React.ReactNode }) {
     return (
       <MeContext.Provider value={value}>
         <PwaSupport />
-        <Landing onAuthed={refresh} theme={theme} onToggleTheme={toggleTheme} />
+        <Landing onAuthed={refresh} theme={theme} onToggleTheme={toggleTheme} startupProblem={startupProblem} />
       </MeContext.Provider>
     );
   }
@@ -401,14 +432,20 @@ export function AppFrame({ children }: { children: React.ReactNode }) {
   );
 }
 
+function OpeningHelp() {
+  return <div className="empty" role="status"><p>Opening Giv’er…</p><p className="small muted">If this page stays here, open joingiver.ca directly in Safari, Chrome, or your usual browser.</p><a href="/">Reload Giv’er</a></div>;
+}
+
 function Landing({
   onAuthed,
   theme,
   onToggleTheme,
+  startupProblem,
 }: {
   onAuthed: () => Promise<void>;
   theme: string;
   onToggleTheme: () => void;
+  startupProblem: boolean;
 }) {
   const [mode, setMode] = useState<"in" | "up" | "reset" | "codes">("in");
   const [error, setError] = useState("");
@@ -504,6 +541,7 @@ function Landing({
           </h2>
           <button className="ghost" onClick={onToggleTheme}>{theme === "dark" ? "Light" : "Dark"}</button>
         </div>
+        {startupProblem && <p className="small muted" role="status">Could not check your session. Try signing in, or reload Giv’er in your usual browser.</p>}
         {mode === "in" ? (
           <form
             onSubmit={(e) => {

@@ -138,6 +138,43 @@ try {
   if(process.env.PLAYWRIGHT_DRIVER_PATH) {
     const {chromium}=createRequire(resolve(process.env.PLAYWRIGHT_DRIVER_PATH,"package.json"))("playwright");
     browser=await chromium.launch({headless:true,args:["--no-sandbox"],executablePath:process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE});
+    // The iPad report showed the server-rendered landing hero with the client
+    // stuck in "Opening Giv’er…". Reproduce optional web storage denial, then
+    // a hung session request. These browser tests use a tablet viewport and
+    // synthetic local data, not an actual iPad or the X browser.
+    const tablet=await browser.newContext({viewport:{width:1024,height:768},isMobile:true,hasTouch:true,userAgent:"Mozilla/5.0 (iPad; CPU OS 17_6 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.6 Mobile/15E148 Safari/604.1"});
+    await tablet.route("**/*",r=>new URL(r.request().url()).origin===base?r.continue():r.abort());
+    await tablet.addInitScript(() => {
+      Object.defineProperty(window,"localStorage",{get(){throw new DOMException("Storage blocked","SecurityError");}});
+    });
+    const tabletPage=await tablet.newPage();
+    await tabletPage.goto(base+"/");
+    await tabletPage.getByRole("heading",{name:"Sign in",exact:true}).waitFor();
+    await tabletPage.getByRole("textbox",{name:"Email or @username"}).waitFor();
+    assert.equal(await tabletPage.getByText("Opening Giv’er…",{exact:true}).count(),0);
+    assert.equal(await tabletPage.getByText("General fixture",{exact:true}).count(),0);
+    const dismiss=tabletPage.getByRole("button",{name:"Not now",exact:true});
+    if(await dismiss.isVisible()) await dismiss.click();
+    await tabletPage.getByRole("button",{name:"Light",exact:true}).click();
+    assert.equal(await tabletPage.locator("html").getAttribute("data-theme"),"light");
+    await tablet.close();
+    const stalled=await browser.newContext({viewport:{width:1024,height:768},isMobile:true,hasTouch:true});
+    await stalled.route("**/*",r=>new URL(r.request().url()).origin===base?r.continue():r.abort());
+    await stalled.addInitScript(() => {
+      const original=window.fetch.bind(window);
+      window.fetch=(input,init)=>{
+        const url=new URL(typeof input==="string"?input:input instanceof URL?input.href:input.url,location.href);
+        if(url.origin===location.origin&&url.pathname==="/api/me") return new Promise(()=>{});
+        return original(input,init);
+      };
+    });
+    const stalledPage=await stalled.newPage();
+    await stalledPage.goto(base+"/");
+    await stalledPage.getByText("Opening Giv’er…",{exact:true}).waitFor();
+    await stalledPage.getByRole("heading",{name:"Sign in",exact:true}).waitFor({timeout:20000});
+    await stalledPage.getByText(/Could not check your session/).waitFor();
+    assert.equal(await stalledPage.getByText("General fixture",{exact:true}).count(),0);
+    await stalled.close();
     const context=await browser.newContext({viewport:{width:390,height:844},isMobile:true,hasTouch:true});
     await context.addCookies([{name:"nl_session",value:tokens.viewer,url:base},{name:"nl_csrf",value:csrf,url:base}]);
     await context.route("**/*",r=>new URL(r.request().url()).origin===base?r.continue():r.abort());
