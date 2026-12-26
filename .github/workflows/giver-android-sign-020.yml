@@ -1,0 +1,81 @@
+name: Sign exact Giv’er Android 0.2.0 beta
+on:
+  push:
+    branches: [dot/android-sign-0.2.0]
+    paths: ['.github/workflows/giver-android-sign-020.yml']
+permissions:
+  actions: read
+  contents: read
+concurrency:
+  group: giver-android-sign-020
+  cancel-in-progress: false
+jobs:
+  sign:
+    if: github.ref == 'refs/heads/dot/android-sign-0.2.0'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: giver-android-signing
+    steps:
+      - name: Retrieve only the verified emulator-tested artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          umask 077
+          cd "$RUNNER_TEMP"
+          curl -fLsS --retry 2 -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" https://api.github.com/repos/wreil76-ship-it/Northline/actions/artifacts/17933858627 -o giver-artifact.json
+          python3 - <<'PY'
+          import json
+          with open("giver-artifact.json") as f: a=json.load(f)
+          assert a["id"]==17933858627 and a["name"]=="giver-android-tested-unsigned" and not a["expired"]
+          assert a["workflow_run"]["id"]==52004806200 and a["workflow_run"]["head_sha"]=="b32868cb67925ffcb354927503f3b781d1f2adb5"
+          assert a["digest"]=="sha256:9a98fa01e8dacac66bd3c7b0faa25de097c5bc8b6f2d0dbf52def0eba5f13144"
+          PY
+          curl -fLsS --retry 2 -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" https://api.github.com/repos/wreil76-ship-it/Northline/actions/artifacts/17933858627/zip -o giver-verified.zip
+          echo "9a98fa01e8dacac66bd3c7b0faa25de097c5bc8b6f2d0dbf52def0eba5f13144  giver-verified.zip" | sha256sum -c -
+          unzip -p giver-verified.zip giver-unsigned.aab > giver-unsigned.aab
+          echo "999771f0b1c2742735495dd9ef2498340ead1dffdf119cdf7f915b6fab0bd52c  giver-unsigned.aab" | sha256sum -c -
+      - name: Sign exact bundle with existing protected upload key and verify signer
+        env:
+          UPLOAD_P12: ${{ secrets.GIVER_ANDROID_UPLOAD_KEY_P12 }}
+          UPLOAD_PASSWORD: ${{ secrets.GIVER_ANDROID_UPLOAD_PASSWORD }}
+        run: |
+          set -euo pipefail
+          set +x
+          umask 077
+          export PATH="$JAVA_HOME_17_X64/bin:$PATH"
+          dir="$(mktemp -d "$RUNNER_TEMP/giver-key.XXXXXX")"
+          trap 'rm -rf "$dir"' EXIT
+          test -n "$UPLOAD_P12" && test -n "$UPLOAD_PASSWORD"
+          printf '%s' "$UPLOAD_P12" | base64 --decode > "$dir/upload.p12"
+          unset UPLOAD_P12
+          keytool -exportcert -keystore "$dir/upload.p12" -storetype PKCS12 -storepass:env UPLOAD_PASSWORD -alias giver-upload > "$dir/cert.der"
+          echo "145470dde9c2ea63e0474693e532c934403c732fb251c45eb45f68fa74db45f6  $dir/cert.der" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/giver-signed-020"
+          jarsigner -keystore "$dir/upload.p12" -storetype PKCS12 -storepass:env UPLOAD_PASSWORD -signedjar "$RUNNER_TEMP/giver-signed-020/giver-0.2.0-v2-play-upload.aab" "$RUNNER_TEMP/giver-unsigned.aab" giver-upload
+          unset UPLOAD_PASSWORD
+          jarsigner -verify "$RUNNER_TEMP/giver-signed-020/giver-0.2.0-v2-play-upload.aab"
+          keytool -printcert -jarfile "$RUNNER_TEMP/giver-signed-020/giver-0.2.0-v2-play-upload.aab" | grep -F "14:54:70:DD:E9:C2:EA:63:E0:47:46:93:E5:32:C9:34:40:3C:73:2F:B2:51:C4:5E:B4:5F:68:FA:74:DB:45:F6"
+          python3 - <<'PY'
+          import os,re,zipfile
+          from pathlib import Path
+          p=Path(os.environ["RUNNER_TEMP"])
+          with zipfile.ZipFile(p/"giver-unsigned.aab") as u,zipfile.ZipFile(p/"giver-signed-020/giver-0.2.0-v2-play-upload.aab") as s:
+              old=set(u.namelist());new=set(s.namelist())
+              assert old <= new
+              for name in old:
+                  if name.upper()!="META-INF/MANIFEST.MF": assert u.read(name)==s.read(name),name
+              for name in new-old:
+                  assert re.fullmatch(r"META-INF/(MANIFEST\.MF|[A-Z0-9_-]+\.(SF|RSA|DSA|EC))",name,re.I),name
+              assert "base/manifest/AndroidManifest.xml" in old
+          print("All original application bundle entries verified")
+          PY
+          cd "$RUNNER_TEMP/giver-signed-020"
+          sha256sum giver-0.2.0-v2-play-upload.aab > sha256.txt
+      - name: Retain only signed Android bundle and digest
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: giver-android-0.2.0-play-upload
+          path: ${{ runner.temp }}/giver-signed-020/
+          if-no-files-found: error
+          retention-days: 14
