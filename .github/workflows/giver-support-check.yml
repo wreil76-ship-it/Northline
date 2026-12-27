@@ -5,6 +5,9 @@ on:
       - 'src/app/support/**'
       - 'src/app/charter/**'
       - 'src/components/AppFrame.tsx'
+      - 'src/components/PwaSupport.tsx'
+      - 'public/manifest.webmanifest'
+      - 'scripts/verify-install-browser.mjs'
       - '.github/workflows/giver-support-check.yml'
 permissions:
   contents: read
@@ -15,7 +18,12 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
       - run: npm ci && npm run typecheck && npm run build
-      - name: Signed-out support and privacy URLs
+      - name: Install isolated mobile browser driver
+        run: |
+          mkdir -p "$RUNNER_TEMP/giver-install-browser"
+          npm install --prefix "$RUNNER_TEMP/giver-install-browser" --no-save --package-lock=false playwright@1.64.1
+          "$RUNNER_TEMP/giver-install-browser/node_modules/.bin/playwright" install chromium --with-deps
+      - name: Signed-out support, privacy and installation UI
         run: |
           export DATA_DIR="$(mktemp -d)"
           export PORT=3000
@@ -42,3 +50,4 @@ jobs:
           curl --fail --silent "$base/sitemap.xml" > /tmp/giver-sitemap.xml
           grep -F 'https://joingiver.ca/charter' /tmp/giver-sitemap.xml
           ! grep -F '/support' /tmp/giver-sitemap.xml
+          BASE_URL="$base" PLAYWRIGHT_DRIVER_PATH="$RUNNER_TEMP/giver-install-browser" node scripts/verify-install-browser.mjs
