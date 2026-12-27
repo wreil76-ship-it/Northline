@@ -5,6 +5,7 @@ import { createPost } from "@/lib/social";
 import { scheduleNativePush, scheduleRadarPush } from "@/lib/native-push";
 import { publicationSafetyProblem } from "@/lib/publication-safety";
 import { cleanText, extractMentions } from "@/lib/text";
+import {protectPublicLinks,PUBLIC_LINK_WARNING} from "@/lib/public-link-privacy";
 
 export async function publishPostRequest(request: Request, cabinId?: string) {
   const session = await requireUser(request, { mutate: true });
@@ -13,7 +14,9 @@ export async function publishPostRequest(request: Request, cabinId?: string) {
   if (limited) return limited;
   const body = await readJson(request);
   if (!body) return error("Invalid request.", 400);
-  const postBody = cleanText(body.body, 2000);
+  const protectedBody=protectPublicLinks(cleanText(body.body,2000));
+  if(protectedBody.blocked)return error(PUBLIC_LINK_WARNING,422);
+  const postBody=protectedBody.text;
   if (publicationSafetyProblem(postBody)) {
     return error("This post appears to violate the safety rules and cannot be published. Edit it to remove the objectionable material. To report abuse, use the Report control.", 422);
   }

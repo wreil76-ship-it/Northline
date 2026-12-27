@@ -3,6 +3,7 @@ on:
   pull_request:
     paths:
       - 'src/lib/social-video.ts'
+      - 'src/lib/public-link-privacy.ts'
       - 'src/lib/facebook-share.ts'
       - 'src/lib/tiktok-share.ts'
       - 'src/app/api/tiktok/**'

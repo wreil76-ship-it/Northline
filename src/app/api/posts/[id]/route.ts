@@ -6,6 +6,7 @@ import { editPost } from "@/lib/edit-post";
 import { isNewAccount, socialRateResponse } from "@/lib/social-abuse";
 import { publicationSafetyProblem } from "@/lib/publication-safety";
 import { cleanText, extractMentions } from "@/lib/text";
+import {protectPublicLinks,PUBLIC_LINK_WARNING} from "@/lib/public-link-privacy";
 
 export async function GET(request: Request, context: { params: Promise<{ id: string }> }) {
   const session = await requireUser(request);
@@ -40,7 +41,11 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
       input.expectedEditedAt !== null && (typeof input.expectedEditedAt !== "string" || !Number.isFinite(Date.parse(input.expectedEditedAt))))) {
     return error("Invalid edit.",400);
   }
-  const body = cleanText(input.body,2001);
+  const cleaned=cleanText(input.body,2001);
+  if (cleaned.length > 2000)return error("Posts can be up to 2,000 characters.",400);
+  const protectedBody=protectPublicLinks(cleaned);
+  if(protectedBody.blocked)return error(PUBLIC_LINK_WARNING,422);
+  const body=protectedBody.text;
   if (body.length > 2000) return error("Posts can be up to 2,000 characters.",400);
   if (publicationSafetyProblem(body)) return error("This post appears to violate the safety rules and cannot be published. Edit it to remove the objectionable material.",422);
   const maxMentions = isNewAccount(session.user) ? 10 : 20;
