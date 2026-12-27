@@ -203,8 +203,8 @@ final class ProfileEditorUITests: XCTestCase {
         XCTAssertTrue(publish.waitForExistence(timeout:10) && publish.isEnabled)
         publish.tap()
         let posted=app.staticTexts.containing(NSPredicate(format:"label CONTAINS %@","A synthetic Jukebox reply")).firstMatch
-        if !posted.exists {roomBottom.press(forDuration:0.08,thenDragTo:roomTop)}
-        XCTAssertTrue(posted.waitForExistence(timeout:15))
+        XCTAssertTrue(posted.waitForExistence(timeout:20))
+        XCTAssertTrue(posted.isHittable,"The new direct reply is revealed in the discussion after posting")
         XCTAssertTrue(player.exists && player.isHittable)
         XCTAssertTrue(close.exists && close.isHittable)
         close.tap()

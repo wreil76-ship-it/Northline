@@ -2034,6 +2034,7 @@ struct JukeboxScreen: View {
     @State private var activeAppleKey:String?
     @State private var discussionID:String?
     @State private var restoreTrackID:String?
+    @State private var revealReplyID:String?
     @State private var playerToken=UUID()
     @State private var viewportSize:CGSize = .zero
     @State private var presenceTab=UUID().uuidString.lowercased()
@@ -2061,6 +2062,14 @@ struct JukeboxScreen: View {
                                 await Task.yield()
                                 if new != nil { proxy.scrollTo("jukebox-active-discussion",anchor:.top) }
                                 else if old != nil, let restoreTrackID { proxy.scrollTo("jukebox-track-" + restoreTrackID,anchor:.top); self.restoreTrackID=nil }
+                            }
+                        }
+                        .onChange(of:revealReplyID) { _,id in
+                            guard let id else{return}
+                            Task { @MainActor in
+                                await Task.yield()
+                                proxy.scrollTo("jukebox-reply-" + id,anchor:.top)
+                                if revealReplyID == id {revealReplyID=nil}
                             }
                         }
                 }
@@ -2164,7 +2173,10 @@ struct JukeboxScreen: View {
         if let discussionID,!tracks.contains(where:{$0.id == discussionID && $0.validDiscussionTrack}) {self.discussionID=nil}
     }
     private func discussion(_ track:JukeboxTrack)->some View {
-        JukeboxTrackDiscussion(model:model,member:member,track:track,onBlocked:{author in
+        JukeboxTrackDiscussion(model:model,member:member,track:track,onOwnReply:{id in
+            guard roomVisible,phase == .active else{return}
+            revealReplyID=id
+        },onBlocked:{author in
             hiddenAuthors.insert(author.id);revalidateSelection();Task{await load()}
         },onUnavailable:{
             if discussionID == track.id {discussionID=nil}
@@ -2256,22 +2268,28 @@ private struct JukeboxTrackDiscussion:View {
     @ObservedObject var model:AppModel
     let member:Member
     let track:JukeboxTrack
+    let onOwnReply:(String)->Void
     let onBlocked:(Member)->Void
     let onUnavailable:()->Void
     @Environment(\.scenePhase) private var phase
     @State private var thread:ThreadResponse?
     @State private var issue:String?
     @State private var requestID=UUID()
+    @State private var replyIDsBeforeOwnPost:Set<String>?
     var body:some View {
         VStack(alignment:.leading,spacing:8) {
             Text("Discuss this song").font(.headline).accessibilityIdentifier("jukebox-discussion-title")
             Text(track.title + " · Replies stay with this track in the Music Cabin.").font(.caption).foregroundStyle(GiverColors.muted)
             if let thread {
-                PostTile(model:model,member:member,post:thread.post,replyInitiallyOpen:true,didBlock:{author in onBlocked(author);onUnavailable()},didReply:{Task{await refresh()}})
+                PostTile(model:model,member:member,post:thread.post,replyInitiallyOpen:true,didBlock:{author in onBlocked(author);onUnavailable()},didReply:{
+                    replyIDsBeforeOwnPost=Set(thread.replies.map(\.id))
+                    Task{await refresh()}
+                })
                 Text("Replies").font(.subheadline.bold())
                 if thread.replies.isEmpty {Text("No replies yet. Start the conversation.").font(.caption).foregroundStyle(GiverColors.muted)}
                 ForEach(thread.replies.filter{!model.deletedPostIDs.contains($0.id)}) {reply in
                     PostTile(model:model,member:member,post:reply,didBlock:{author in onBlocked(author);Task{await refresh()}},didReply:{Task{await refresh()}})
+                        .id("jukebox-reply-" + reply.id)
                 }
             }else if let issue{Text(issue).font(.caption).foregroundStyle(GiverColors.warning)}
             else{ProgressView("Loading discussion…")}
@@ -2286,7 +2304,7 @@ private struct JukeboxTrackDiscussion:View {
                 }
             }
             .onChange(of:model.deletedPostIDs) { _,ids in if ids.contains(track.id){onUnavailable()} }
-            .onDisappear{requestID=UUID();thread=nil}
+            .onDisappear{requestID=UUID();thread=nil;replyIDsBeforeOwnPost=nil}
     }
     private func refresh() async {
         let request=UUID();requestID=request
@@ -2295,8 +2313,13 @@ private struct JukeboxTrackDiscussion:View {
             let result=try await model.api.thread(track.id)
             guard !Task.isCancelled,requestID == request,model.member?.id == member.id,phase == .active else{return}
             guard JukeboxDiscussionPolicy.matchesTrack(result.post,id:track.id) else{thread=nil;onUnavailable();return}
-            thread=ThreadResponse(post:result.post,parent:nil,replies:JukeboxDiscussionPolicy.directReplies(result.replies,id:track.id))
+            let direct=JukeboxDiscussionPolicy.directReplies(result.replies,id:track.id)
+            thread=ThreadResponse(post:result.post,parent:nil,replies:direct)
             issue=nil
+            if let prior=replyIDsBeforeOwnPost,let ownReply=direct.last(where:{$0.author.id == member.id && !prior.contains($0.id)}) {
+                replyIDsBeforeOwnPost=nil
+                onOwnReply(ownReply.id)
+            }
         }catch {
             guard !Task.isCancelled,requestID == request,model.member?.id == member.id else{return}
             thread=nil;issue="This discussion is unavailable.";onUnavailable()
