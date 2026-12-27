@@ -69,14 +69,16 @@ public final class MainActivity extends ComponentActivity {
     private final android.os.Handler videoHandler=new android.os.Handler(android.os.Looper.getMainLooper());
     private final Runnable videoScan=this::scanVideoCards;
     private boolean foreground;
-    private boolean videoPreference(String owner){
+    private String videoPreferenceKey(String owner,boolean tikTok){return (tikTok?"tiktok-v1:":"v1:")+owner;}
+    private boolean videoPreference(String owner,boolean tikTok){
         if(!Contract.validId(owner))return false;
-        try{return getSharedPreferences("giver-external-video",MODE_PRIVATE).getBoolean("v1:"+owner,false);}catch(ClassCastException ignored){return false;}
+        try{return getSharedPreferences("giver-external-video",MODE_PRIVATE).getBoolean(videoPreferenceKey(owner,tikTok),false);}catch(ClassCastException ignored){return false;}
     }
-    private void videoPreference(String owner,boolean enabled){
+    private void videoPreference(String owner,boolean tikTok,boolean enabled){
         if(!Contract.validId(owner)||viewer==null||!owner.equals(viewer.optString("id")))return;
-        getSharedPreferences("giver-external-video",MODE_PRIVATE).edit().putBoolean("v1:"+owner,enabled).apply();
+        getSharedPreferences("giver-external-video",MODE_PRIVATE).edit().putBoolean(videoPreferenceKey(owner,tikTok),enabled).apply();
         for(VideoCard card:new java.util.ArrayList<>(videoCards)){
+            if(card.video.isTikTok()!=tikTok)continue;
             if(!enabled&&card.active&&card.automatic)card.stop(false);
             if(enabled)card.closed=false;
             card.update();
@@ -93,11 +95,11 @@ public final class MainActivity extends ComponentActivity {
         if(!foreground||destroyed)return;
         for(VideoCard card:new java.util.ArrayList<>(videoCards)){
             if(card.active&&(!card.current()||!card.visible()))card.stop(false);
-            else if(card.active&&card.automatic&&!videoPreference(card.owner))card.stop(false);
+            else if(card.active&&card.automatic&&!videoPreference(card.owner,card.video.isTikTok()))card.stop(false);
         }
         for(VideoCard card:new java.util.ArrayList<>(videoCards)){
             if(activeVideos()>=2)break;
-            if(!card.active&&!card.closed&&card.current()&&card.visible()&&videoPreference(card.owner))card.start(true);
+            if(!card.active&&!card.closed&&card.current()&&card.visible()&&videoPreference(card.owner,card.video.isTikTok()))card.start(true);
         }
     }
     private void clearVideoCards(){
@@ -137,18 +139,19 @@ public final class MainActivity extends ComponentActivity {
             this.video=video;this.owner=owner;this.screen=root;
             holder=card(parent);holder.setTag("external-video-card");holder.setBackground(bordered(BG,12,LINE));
             holder.setContentDescription(video.provider+" shared content");
-            TextView title=label(video.provider+("Facebook".equals(video.provider)?" video":" post"),16,TEXT);title.setTypeface(null,Typeface.BOLD);
+            TextView title=label(video.provider+" "+video.kind(),16,TEXT);title.setTypeface(null,Typeface.BOLD);
             add(holder,title);add(holder,flatButton("Open original ↗",ACCENT,()->{
                 if(current())openExternalVideo(video);
             }));
-            disclosure=label("Loading connects your device to "+video.provider+", which may receive your IP address and playback activity. "+
-                (video.shortLink?"Giv’er first checks this shortened public link with Facebook. ":"")+"Giv’er doesn’t send your account details.",13,MUTED);
+            disclosure=label("Loading connects your device to "+video.provider+", which may receive your IP address, device and request details, and viewing activity under its own privacy policy. "+
+                (video.shortLink?"Giv’er first checks this shortened public link with "+video.provider+". ":"")+"Giv’er doesn’t send your account details.",13,MUTED);
             add(holder,disclosure);
-            loadButton=button("Load "+video.provider+("Facebook".equals(video.provider)?" video":" post"),()->start(false),true);
+            loadButton=button("Load "+video.provider+" "+video.kind(),()->start(false),true);
             add(holder,loadButton);
-            alwaysButton=button("Always show external videos",()->confirm("Always show external videos?",
-                "Players will load when visible, and eligible Facebook videos may play automatically. Meta may receive your IP address and playback activity. You can switch this off in Privacy.",()->{
-                    if(current())videoPreference(owner,true);
+            alwaysButton=button(video.automaticLabel(),()->confirm(video.automaticLabel()+"?",
+                (video.isTikTok()?"TikTok players load when visible but require a tap to play. TikTok":"Facebook and Instagram players load when visible; eligible Facebook videos may play automatically. Meta")+
+                " may receive your IP address, device details and viewing activity under its privacy policy. You can switch this off in Privacy.",()->{
+                    if(current())videoPreference(owner,video.isTikTok(),true);
                 }),false);add(holder,alwaysButton);
             playerBox=column();add(holder,playerBox);
             progress=label("",13,MUTED);progress.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);add(holder,progress);
@@ -167,16 +170,16 @@ public final class MainActivity extends ComponentActivity {
         void update(){
             disclosure.setVisibility(active?View.GONE:View.VISIBLE);
             loadButton.setVisibility(active?View.GONE:View.VISIBLE);
-            alwaysButton.setVisibility(active||videoPreference(owner)?View.GONE:View.VISIBLE);
+            alwaysButton.setVisibility(active||videoPreference(owner,video.isTikTok())?View.GONE:View.VISIBLE);
             playerBox.setVisibility(active&&player!=null?View.VISIBLE:View.GONE);
             progress.setVisibility(active?View.VISIBLE:View.GONE);
-            if(active)progress.setText(resolving?"Checking the public link with Facebook…":error.isEmpty()?
+            if(active)progress.setText(resolving?"Checking the public link with "+video.provider+"…":error.isEmpty()?
                 "If this player is blank, private, restricted or unavailable, retry or open the original.":error);
             retryButton.setVisibility(active&&!resolving?View.VISIBLE:View.GONE);
             closeButton.setVisibility(active?View.VISIBLE:View.GONE);
         }
         void start(boolean auto){
-            if(!current()||active||(auto&&(!videoPreference(owner)||!visible()||closed)))return;
+            if(!current()||active||(auto&&(!videoPreference(owner,video.isTikTok())||!visible()||closed)))return;
             if(!auto){
                 // A deliberate tap takes priority over automatic players and bounds WebView use.
                 for(VideoCard other:new java.util.ArrayList<>(videoCards))if(other!=this&&other.active)other.stop(true);
@@ -198,14 +201,14 @@ public final class MainActivity extends ComponentActivity {
                             }});
                             return;
                         }
-                        result=client.resolveFacebookShare(video);
+                        result=client.resolveExternalShare(video);
                     }catch(GiverApi.Failure e){expired=e.status==401;}catch(Exception ignored){}
                     SocialVideo answer=result;boolean signedOut=expired;
                     runOnUiThread(()->{
                         if(ticket!=generation||client!=api||!current()||!active)return;
                         if(signedOut){viewer=null;loginScreen();status.setText("Please sign in again.");return;}
                         resolving=false;resolved=answer;
-                        if(answer==null){error="Facebook did not provide a public embed for this link. Retry or open the original.";update();}
+                        if(answer==null){error=video.provider+" did not provide a public embed for this link. Retry or open the original.";update();}
                         else showPlayer(answer,ticket);
                     });
                 });
@@ -840,10 +843,15 @@ public final class MainActivity extends ComponentActivity {
             add(content,button(pair[0]+(pair[1].equals(viewer.optString("dmPolicy"))?" ✓":""),()->mutate(()->api.request("PATCH","/api/me",GiverApi.json("dmPolicy",pair[1]),true),this::privacy),false));
         add(content,heading("External videos"));
         String owner=viewer.optString("id");
-        CheckBox videos=new CheckBox(this);videos.setText("Always show external videos");videos.setTextColor(TEXT);
-        videos.setChecked(videoPreference(owner));add(content,videos);
-        add(content,label("Off by default. Players load when visible and eligible Facebook videos may autoplay. Meta may receive your IP address and playback activity. This setting is for this account on this device only.",13,MUTED));
-        videos.setOnCheckedChangeListener((button,enabled)->videoPreference(owner,enabled));
+        CheckBox videos=new CheckBox(this);videos.setText("Always show Facebook and Instagram videos");videos.setTextColor(TEXT);
+        videos.setChecked(videoPreference(owner,false));add(content,videos);
+        add(content,label("Off by default. Players load when visible and eligible Facebook videos may autoplay. Meta may receive your IP address, device and request details, and viewing activity under its own privacy policy.",13,MUTED));
+        videos.setOnCheckedChangeListener((button,enabled)->videoPreference(owner,false,enabled));
+        CheckBox tikTok=new CheckBox(this);tikTok.setText("Always show TikTok videos");tikTok.setTextColor(TEXT);
+        tikTok.setChecked(videoPreference(owner,true));add(content,tikTok);
+        add(content,label("Off by default. TikTok players load when visible but require a tap to play. TikTok may receive your IP address, device and request details, and viewing activity under its own privacy policy. The preferences are separate and apply only to this account on this device.",13,MUTED));
+        tikTok.setOnCheckedChangeListener((button,enabled)->videoPreference(owner,true,enabled));
+        add(content,button("External video privacy details",()->site("/charter"),false));
         add(content,button("Account privacy settings (website)",()->site("/settings"),false));
         add(content,button("Safety reports",()->{screen("My reports",true,false);authenticated(()->api.get("/api/reports"),r->{JSONArray a=r.optJSONArray("reports");if(a!=null)for(int i=0;i<a.length();i++){JSONObject x=a.optJSONObject(i);if(x!=null)add(content,label(x.optString("category")+" • "+x.optString("status"),16,TEXT));}});},false));
         add(content,button("Giv’er support",()->site("/support"),false));
@@ -856,7 +864,7 @@ public final class MainActivity extends ComponentActivity {
             .setMessage("This removes your account and posts. Moderation evidence and protected backups may remain under the privacy policy.")
             .setView(typed).setNegativeButton("Cancel",null).setPositiveButton("Delete account",(d,w)->{
                 if(!handle.equals(typed.getText().toString())){status.setText("Handle did not match.");return;}
-                load(()->{api.deleteAccount(handle);return new JSONObject();},r->{getSharedPreferences("giver-external-video",MODE_PRIVATE).edit().remove("v1:"+viewer.optString("id")).apply();viewer=null;loginScreen();status.setText("Account deleted.");});
+                load(()->{api.deleteAccount(handle);return new JSONObject();},r->{getSharedPreferences("giver-external-video",MODE_PRIVATE).edit().remove(videoPreferenceKey(viewer.optString("id"),false)).remove(videoPreferenceKey(viewer.optString("id"),true)).apply();viewer=null;loginScreen();status.setText("Account deleted.");});
             }).show();
     }
     private void confirm(String title,String msg,Runnable action){

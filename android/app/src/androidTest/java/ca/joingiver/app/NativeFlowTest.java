@@ -25,7 +25,7 @@ public class NativeFlowTest {
         volatile boolean profileOpened, radar, pinned, followed, portraitRequested;
         volatile String postBody="Synthetic Canadian post",resolveUrl;
         volatile int resolveRequests;
-        volatile String requestedShort;
+        volatile String requestedShort,resolvePath;
         volatile String ownBody="My own post", ownEdited=null;
         volatile String name="Test viewer",bio="Original bio",province="",avatarId=null;
         volatile byte[] uploaded;volatile boolean failPhotoOnce;
@@ -45,8 +45,8 @@ public class NativeFlowTest {
                 assertEquals("fixture-token",token);avatarId=null;return GiverApi.json("ok",true,"avatarId",JSONObject.NULL);
             }
             if(path.equals("/api/feed?tab=latest"))return GiverApi.json("posts",new JSONArray().put(post()));
-            if(path.equals("/api/facebook/resolve-share")&&method.equals("POST")){
-                assertEquals("fixture-token",token);assertEquals(1,payload.length());requestedShort=payload.getString("url");resolveRequests++;
+            if((path.equals("/api/facebook/resolve-share")||path.equals("/api/tiktok/resolve-share"))&&method.equals("POST")){
+                assertEquals("fixture-token",token);assertEquals(1,payload.length());requestedShort=payload.getString("url");resolvePath=path;resolveRequests++;
                 return GiverApi.json("url",resolveUrl==null?JSONObject.NULL:resolveUrl);
             }
             if(path.equals("/api/posts")&&method.equals("POST")){
@@ -180,10 +180,25 @@ public class NativeFlowTest {
                 assertNotNull(findClickable(a.getWindow().getDecorView(),"Open original ↗"));
             });
             scrollTo(scenario,"Close player");click(scenario,"Close player");awaitText(scenario,"Load Facebook video");assertTrue(released.get()>=1);
-            click(scenario,"Privacy");awaitText(scenario,"Always show external videos");click(scenario,"Always show external videos");
+            click(scenario,"Privacy");awaitText(scenario,"Always show Facebook and Instagram videos");click(scenario,"Always show Facebook and Instagram videos");
             click(scenario,"Home");awaitText(scenario,fixture.postBody);
             scrollTo(scenario,"Open original ↗");awaitText(scenario,"Synthetic official player");assertTrue(auto.get());
-            click(scenario,"Privacy");awaitText(scenario,"Always show external videos");click(scenario,"Always show external videos");
+            click(scenario,"Privacy");awaitText(scenario,"Always show Facebook and Instagram videos");
+            // Existing Meta consent must not connect to TikTok.
+            fixture.postBody="TikTok https://vm.tiktok.com/AbCd1234/?tracking=discard";
+            fixture.resolveUrl="https://www.tiktok.com/@synthetic/video/1234567890123456789?tracking=discard";
+            int beforeTikTok=created.get(),beforeShort=fixture.resolveRequests;
+            click(scenario,"Home");awaitText(scenario,"Load TikTok video");
+            assertEquals(beforeTikTok,created.get());assertEquals(beforeShort,fixture.resolveRequests);
+            scrollTo(scenario,"Load TikTok video");click(scenario,"Load TikTok video");awaitText(scenario,"Synthetic official player");
+            assertEquals("/api/tiktok/resolve-share",fixture.resolvePath);assertEquals("https://vm.tiktok.com/AbCd1234/",fixture.requestedShort);
+            assertEquals("https://www.tiktok.com/@synthetic/video/1234567890123456789",chosen.get().url);assertFalse(auto.get());
+            assertTrue(chosen.get().frame(true).contains("autoplay=0"));
+            click(scenario,"Privacy");awaitText(scenario,"Always show TikTok videos");click(scenario,"Always show TikTok videos");
+            click(scenario,"Home");awaitText(scenario,fixture.postBody);scrollTo(scenario,"Open original ↗");awaitText(scenario,"Synthetic official player");
+            assertTrue(auto.get());assertTrue(chosen.get().frame(true).contains("autoplay=0"));
+            click(scenario,"Privacy");awaitText(scenario,"Always show Facebook and Instagram videos");
+            click(scenario,"Always show Facebook and Instagram videos");click(scenario,"Always show TikTok videos");
             int before=created.get();int resolutions=fixture.resolveRequests;
             fixture.postBody="Instagram https://www.instagram.com/reel/Abc123/?igsh=discard";
             click(scenario,"Home");awaitText(scenario,"Load Instagram post");

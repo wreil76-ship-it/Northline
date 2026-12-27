@@ -29,6 +29,29 @@ public class SocialVideoTest {
         assertNull(SocialVideo.resolvedFacebook("https://www.instagram.com/reel/Abc123/"));
         assertNull(SocialVideo.resolvedFacebook(share.url));
     }
+    @Test public void tikTokOfficialPlayerAndSafeShortLinksNeverAutoplay(){
+        SocialVideo video=SocialVideo.first("Watch https://www.tiktok.com/@synthetic/video/1234567890123456789?tracking=discard");
+        assertNotNull(video);assertTrue(video.isTikTok());assertEquals("https://www.tiktok.com/@synthetic/video/1234567890123456789",video.url);
+        assertEquals("https://www.tiktok.com/player/v1/1234567890123456789?autoplay=0&controls=1&description=1&music_info=1",video.frame(true));
+        for(String url:new String[]{"https://vm.tiktok.com/Abcd1234/","https://vt.tiktok.com/Abcd1234/","https://www.tiktok.com/t/Abcd1234/"}){
+            SocialVideo shortLink=SocialVideo.parse(url+"?tracking=discard");assertNotNull(shortLink);assertTrue(shortLink.shortLink);assertTrue(shortLink.isTikTok());assertEquals(url,shortLink.url);
+            assertNull(SocialVideo.resolved("TikTok",shortLink.url));
+        }
+        assertNull(SocialVideo.resolved("TikTok","https://www.facebook.com/reel/123/"));
+        assertNull(SocialVideo.parse("https://www.tiktok.com.evil.example/@synthetic/video/123"));
+        assertNull(SocialVideo.parse("https://www.tiktok.com/@synthetic/photo/123"));
+        assertNull(SocialVideo.parse("https://www.tiktok.com/player/v1/123"));
+        assertNull(SocialVideo.parse("https://vm.tiktok.com:444/Abcd1234/"));
+        assertTrue(ExternalVideoPlayer.allowedFrameNavigation(video.frame,video));
+        assertFalse(ExternalVideoPlayer.allowedFrameNavigation("https://www.tiktok.com/player/v1/1234567890123456789?autoplay=1",video));
+        assertFalse(ExternalVideoPlayer.allowedFrameNavigation("https://www.tiktok.com/player/v1/1234567890123456789?playlist=123",video));
+        assertFalse(ExternalVideoPlayer.allowedFrameNavigation("https://www.tiktok.com/player/v1/9876",video));
+        assertFalse(ExternalVideoPlayer.allowedResource("https://facebook.com",video.provider));
+        assertTrue(ExternalVideoPlayer.allowedResource("https://p19-sign.tiktokcdn-us.com/synthetic",video.provider));
+        String html=ExternalVideoPlayer.html(video,false);
+        assertTrue(html.contains("https://www.tiktok.com/player/v1/"));assertTrue(html.contains("autoplay=0"));
+        assertFalse(html.contains("allow=\"fullscreen; autoplay\""));
+    }
     @Test public void officialMobileRedirectAndSandboxAreBounded(){
         SocialVideo post=SocialVideo.parse("https://www.facebook.com/story.php?story_fbid=123&id=456");
         String mobile="https://m.facebook.com/plugins/video.php?href=https%3A%2F%2Fwww.facebook.com%2FReel%2F2692135247906552%2F";

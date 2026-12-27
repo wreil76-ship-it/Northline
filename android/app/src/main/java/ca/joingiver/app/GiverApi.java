@@ -160,10 +160,11 @@ final class GiverApi {
         if(!result.optBoolean("ok",false)||!result.has("avatarId")||!result.isNull("avatarId"))throw new IOException("Invalid photo removal response.");
         return result;
     }
-    SocialVideo resolveFacebookShare(SocialVideo video) throws Exception {
-        if(video==null||!video.shortLink||!"Facebook".equals(video.provider))throw new Failure(400,"Invalid Facebook share link.");
-        JSONObject result=write("/api/facebook/resolve-share",json("url",video.url));
-        return result.isNull("url")?null:SocialVideo.resolvedFacebook(result.optString("url"));
+    SocialVideo resolveExternalShare(SocialVideo video) throws Exception {
+        if(video==null||!video.shortLink||(!"Facebook".equals(video.provider)&&!video.isTikTok()))throw new Failure(400,"Invalid video share link.");
+        String path=video.isTikTok()?"/api/tiktok/resolve-share":"/api/facebook/resolve-share";
+        JSONObject result=write(path,json("url",video.url));
+        return result.isNull("url")?null:SocialVideo.resolved(video.provider,result.optString("url"));
     }
     JSONObject profile(String handle) throws Exception { return get("/api/users/"+Contract.handle(handle)+"?tab=posts"); }
     JSONObject thread(String id) throws Exception { return get("/api/posts/"+Contract.id(id)); }

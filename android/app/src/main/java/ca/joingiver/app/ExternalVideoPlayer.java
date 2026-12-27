@@ -86,6 +86,7 @@ final class ExternalVideoPlayer implements MainActivity.InlinePlayer {
             host=host.toLowerCase(Locale.ROOT);
             if("Facebook".equals(provider))return domain(host,"facebook.com")||domain(host,"fbcdn.net");
             if("Instagram".equals(provider))return domain(host,"instagram.com")||domain(host,"cdninstagram.com")||domain(host,"fbcdn.net")||domain(host,"facebook.com");
+            if("TikTok".equals(provider))return domain(host,"tiktok.com")||domain(host,"tiktokcdn.com")||domain(host,"tiktokcdn-us.com")||domain(host,"tiktokcdn-eu.com")||domain(host,"tiktokv.com");
         }catch(IllegalArgumentException ignored){}
         return false;
     }
@@ -104,6 +105,12 @@ final class ExternalVideoPlayer implements MainActivity.InlinePlayer {
                 String href=hrefs.get(0).replaceFirst("^https://www\\.facebook\\.com/Reel/","https://www.facebook.com/reel/");
                 return SocialVideo.resolvedFacebook(href)!=null;
             }
+            if(original.isTikTok()&&host.equals("www.tiktok.com")){
+                if(!URI.create(original.frame).getRawPath().equals(path))return false;
+                java.util.List<String> autoplay=SocialVideo.values(uri,"autoplay");
+                return (autoplay.isEmpty()||(autoplay.size()==1&&"0".equals(autoplay.get(0))))&&
+                    SocialVideo.values(uri,"playlist").isEmpty()&&SocialVideo.values(uri,"listType").isEmpty()&&SocialVideo.values(uri,"list").isEmpty();
+            }
             if("Instagram".equals(original.provider)&&host.equals("www.instagram.com")){
                 String expected=URI.create(original.frame).getRawPath();
                 return expected.equals(path)||(expected+"captioned/").equals(path);
@@ -113,7 +120,7 @@ final class ExternalVideoPlayer implements MainActivity.InlinePlayer {
     }
     static String html(SocialVideo video,boolean autoplay){
         String frame=video.frame(autoplay).replace("&","&amp;").replace("\"","&quot;").replace("<","&lt;").replace(">","&gt;");
-        String host="Facebook".equals(video.provider)?"https://www.facebook.com/plugins/video.php https://www.facebook.com/plugins/post.php https://m.facebook.com/plugins/video.php https://m.facebook.com/plugins/post.php":"https://www.instagram.com";
+        String host="Facebook".equals(video.provider)?"https://www.facebook.com/plugins/video.php https://www.facebook.com/plugins/post.php https://m.facebook.com/plugins/video.php https://m.facebook.com/plugins/post.php":video.isTikTok()?"https://www.tiktok.com/player/v1/":"https://www.instagram.com";
         return "<!doctype html><html><head><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"+
             "<meta name=\"referrer\" content=\"no-referrer\"><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; frame-src "+host+"; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'\">"+
             "<style>html,body{margin:0;width:100%;height:100%;background:#10141b}iframe{display:block;width:100%;height:100%;border:0;background:#10141b}</style></head><body>"+
