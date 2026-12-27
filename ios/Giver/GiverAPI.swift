@@ -12,8 +12,10 @@ struct Member: Decodable, Identifiable {
     let id, handle, displayName: String
     let avatarColor, avatarUrl, followStatus, province, replyPolicy, dmPolicy, warningNote, role: String?
     let isAdmin: Bool?
-    let visibility, mentionPolicy: String?
-    let hideFollowLists, searchIndexable: Bool?
+    var visibility: String? = nil
+    var mentionPolicy: String? = nil
+    var hideFollowLists: Bool? = nil
+    var searchIndexable: Bool? = nil
     let founderBadge: Bool?
     let agePolicy: AgePolicyState?
     var canModerate: Bool { role == "moderator" || isAdmin == true }
