@@ -87,10 +87,13 @@ export default async function CharterPage() {
         in Privacy at any time. On the website, supported Do Not Track and Global Privacy Control signals
         keep automatic external players off. On iPhone, automatic loading requires iOS 18 or later and is off
         when Reduce Motion is enabled. The manual Load option is available in supported app versions.</p>
-      <p>If a Facebook or TikTok link is shortened, Giv’er sends only the normalized public link to the relevant
-        provider after you permit loading, to follow its public redirect and check official embed metadata.
-        A small shared cache expires within five minutes. No Giv’er account identity or post text is sent to
-        the provider in that check.</p>
+      <p>Some copied sharing URLs can reveal the sharer’s account or contain tracking or private access details.
+        Giv’er rejects known opaque social share links in new public posts, replies and contextual notes,
+        hides affected legacy links from public-facing views, and locally removes recognized tracking parameters
+        from direct public links while retaining content identifiers. We do not contact the provider to resolve
+        these opaque links. Use a direct public video, Reel or page link instead. This does not remove
+        the original creator or page owner’s public attribution, personal information people put in media,
+        or every possible tracking or identity mechanism.</p>
       <p>Loading an official player connects your browser or app directly to Meta (Facebook and Instagram)
         or TikTok. The provider may receive your IP address, public link and browser and device information even if
         you do not start playback, as well as any viewing and playback activity. Providers may use cookies or

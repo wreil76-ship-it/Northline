@@ -5,6 +5,7 @@ import { hitRateLimit } from "@/lib/rate-limit";
 import { blockedEitherWay, canViewAuthor, canViewPost } from "@/lib/social";
 import { validDmId } from "@/lib/direct-messages";
 import { cleanText } from "@/lib/text";
+import {publicLinkText} from "@/lib/public-link-privacy";
 
 import { publicAgeSql } from "@/lib/age-policy";
 import { REPORT_CATEGORY_VALUES } from "@/lib/report-categories";
@@ -48,13 +49,13 @@ export async function GET(request: Request) {
       id: row.id,
       target_type: row.target_type,
       category: row.category,
-      details: row.details,
+      details: publicLinkText(row.details??""),
       status: row.status,
       outcome: row.outcome,
-      moderator_note: row.moderator_note,
+      moderator_note: row.moderator_note===null?null:publicLinkText(row.moderator_note),
       created_at: row.created_at,
       resolved_at: row.resolved_at,
-      post_body: postBody,
+      post_body: postBody===null?null:publicLinkText(postBody),
       target_handle: row.target_handle,
     });
   }

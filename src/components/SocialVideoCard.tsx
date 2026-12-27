@@ -1,13 +1,13 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { firstSocialVideo, parseSocialVideo, type SocialVideo } from "@/lib/social-video";
-import { api } from "@/lib/client";
+import { firstSocialVideo, type SocialVideo } from "@/lib/social-video";
+import {publicLinkText} from "@/lib/public-link-privacy";
 import { setExternalVideoPreference, useExternalVideoPreference } from "./ExternalVideoPreference";
 
 export function SocialVideoCard({text,memberId}:{text:string;memberId:string}) {
-  const video=firstSocialVideo(text);
-  return video?<ConsentPlayer key={memberId+":"+video.url} video={video} memberId={memberId}/>:null;
+  const video=firstSocialVideo(publicLinkText(text));
+  return video&&!video.short?<ConsentPlayer key={memberId+":"+video.url} video={video} memberId={memberId}/>:null;
 }
 
 function ConsentPlayer({video,memberId}:{video:SocialVideo;memberId:string}) {
@@ -20,7 +20,6 @@ function ConsentPlayer({video,memberId}:{video:SocialVideo;memberId:string}) {
   const [visible,setVisible]=useState(false);
   const [attempt,setAttempt]=useState(0);
   const [message,setMessage]=useState("");
-  const [resolved,setResolved]=useState<SocialVideo|null|undefined>(undefined);
   const card=useRef<HTMLElement>(null);
   useEffect(()=>{
     if(mode!=="on"||!card.current||!window.IntersectionObserver){setVisible(false);return;}
@@ -31,18 +30,8 @@ function ConsentPlayer({video,memberId}:{video:SocialVideo;memberId:string}) {
   },[mode]);
   const auto=mode==="on"&&visible&&!closed&&!manual;
   const loaded=manual||auto;
-  useEffect(()=>{
-    if(!loaded||!video.short||resolved!==undefined)return;
-    const controller=new AbortController();
-    const endpoint=video.provider==="TikTok"?"/api/tiktok/resolve-share":"/api/facebook/resolve-share";
-    api<{url:string|null}>(endpoint,{method:"POST",body:JSON.stringify({url:video.url}),signal:controller.signal})
-      .then(result=>{if(controller.signal.aborted)return;const parsed=result.url?parseSocialVideo(result.url):null;setResolved(parsed?.provider===video.provider&&!parsed.short?parsed:null);})
-      .catch(()=>{if(!controller.signal.aborted)setResolved(null);});
-    return ()=>controller.abort();
-  },[loaded,video.short,video.url,video.provider,resolved]);
-  const chosen=video.short?resolved:video;
-  const player=chosen?(auto&&chosen.provider==="Facebook"&&!chosen.post?chosen.frame.replace("autoplay=false","autoplay=true"):chosen.frame):"";
-  const reload=()=>{if(resolved===null)setResolved(undefined);setManual(true);setClosed(false);setAttempt(x=>x+1);};
+  const player=auto&&video.provider==="Facebook"&&!video.post?video.frame.replace("autoplay=false","autoplay=true"):video.frame;
+  const reload=()=>{setManual(true);setClosed(false);setAttempt(x=>x+1);};
   const close=()=>{setManual(false);setClosed(true);};
 
   return <section ref={card} className="social-video-card" aria-label={video.provider+" shared content"}>
@@ -52,19 +41,13 @@ function ConsentPlayer({video,memberId}:{video:SocialVideo;memberId:string}) {
     </div>
     {!loaded?<div className="social-video-placeholder">
       <span className="social-video-icon" aria-hidden="true">▶</span>
-      <p className="small muted">Loading connects your device to {video.provider}, which may receive your IP address, link, device information and viewing activity, and use its own cookies and tracking technologies. {video.short?`For this shortened link, Giv’er first checks the public link with ${video.provider}. `:""}Giv’er doesn’t send your account details. <a href="/charter#external-videos">Privacy details</a>.</p>
+      <p className="small muted">Loading connects your device to {video.provider}, which may receive your IP address, link, device information and viewing activity, and use its own cookies and tracking technologies. Giv’er doesn’t send your account details. <a href="/charter#external-videos">Privacy details</a>.</p>
       <button type="button" className="primary" onClick={reload}>Load {video.provider} {label}</button>
       {mode==="off"?<button type="button" className="ghost" onClick={()=>{setClosed(false);setMessage(setExternalVideoPreference(memberId,true,group)?"":"This browser could not save your preference.");}}>{alwaysLabel}</button>:null}
       {mode==="signal"?<p className="small muted">Your browser’s privacy signal keeps automatic players off.</p>:null}
       {message?<p role="status" className="small muted">{message}</p>:null}
-    </div>:<>
-      {!player?<div className="social-video-footer">
-        <p className="small muted" role="status">{resolved===null?`${video.provider} did not provide a public embed for this link. Use Open original.`:`Checking the public link with ${video.provider}…`}</p>
-        {resolved===null?<button type="button" className="ghost" onClick={reload}>Retry player</button>:null}
-        <button type="button" className="ghost" onClick={close}>Close player</button>
-      </div>:<PlayerFrame key={player+":"+attempt} player={player} chosen={chosen!} auto={auto} retry={reload} close={close}/>}
+    </div>:<PlayerFrame key={player+":"+attempt} player={player} chosen={video} auto={auto} retry={reload} close={close}/>}
 
-    </>}
   </section>;
 }
 

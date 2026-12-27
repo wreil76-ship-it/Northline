@@ -6,6 +6,7 @@ import { cleanText } from "@/lib/text";
 import { detectPii } from "@/lib/pii";
 import { publicAgeSql } from "@/lib/age-policy";
 import { NOTE_ELIGIBLE, normalizeContextSource, validNoteId } from "@/lib/context-note-policy";
+import {protectPublicLinks,PUBLIC_LINK_WARNING} from "@/lib/public-link-privacy";
 
 export async function GET(request: Request) {
   const session = await requireUser(request);
@@ -26,12 +27,15 @@ export async function POST(request: Request) {
   const input = await readJson(request);
   const postId = input?.postId;
   if (!validNoteId(postId)) return error("Post not found.", 404);
-  const body = cleanText(input?.body, 501);
+  const protectedBody=protectPublicLinks(cleanText(input?.body,501));
+  const protectedSource=protectPublicLinks(typeof input?.sourceUrl==="string"?input.sourceUrl:"");
+  if(protectedBody.blocked||protectedSource.blocked)return error(PUBLIC_LINK_WARNING,422);
+  const body=protectedBody.text;
   if (body.length < 20 || body.length > 500) return error("Write a note between 20 and 500 characters.", 400);
   if (detectPii(body).length || /\b[\w.+-]+@[\w.-]+\.[a-z]{2,}\b/i.test(body)) {
     return error("Remove personal information before submitting your note.", 400);
   }
-  const source = normalizeContextSource(input?.sourceUrl);
+  const source = normalizeContextSource(protectedSource.text);
   if (!source) return error("Add a public HTTPS source link without any login information.", 400);
 
   const post = await sqlOne<{ author_id: string }>(

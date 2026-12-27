@@ -98,6 +98,47 @@ const oldTT=await resolveTikTokShare(ttShort,async(_u,o)=>o.method==="HEAD"?new 
 assert.equal(oldTT.url,tt);assert.ok(!oldTT.frame.includes("embed.js"));
 assert.equal(await resolveTikTokShare(ttShort,async(_u,o)=>o.method==="HEAD"?new Response(null,{status:302,headers:{location:tt}}):Response.json({...ttMetadata,html:"x".repeat(66000)})),null);
 
+
+// Local-only public share privacy checks: never contact a linked service.
+const privacySource=await readFile("src/lib/public-link-privacy.ts","utf8");
+const privacyModule=stripTypeScriptTypes(privacySource,{mode:"strip"}).replace('"./social-video"',JSON.stringify(pathToFileURL(resolve("src/lib/social-video.ts")).href));
+const {protectPublicLinks,PUBLIC_LINK_PLACEHOLDER,PUBLIC_LINK_WARNING}=await import("data:text/javascript;base64,"+Buffer.from(privacyModule).toString("base64"));
+for(const raw of [
+  "https://www.facebook.com/share/r/PrivateShareToken123/?mibextid=abc",
+  "[video](HTTPS://WWW.FACEBOOK.COM/SHARE/V/PrivateShareToken123/)",
+  "facebook.com/share/p/PrivateShareToken123/",
+  "//m.facebook.com/Share/R/PrivateShareToken123/",
+  "https://www.facebook.com/%73hare%2Fr%2FPrivateShareToken123%2F",
+  "https://fb.watch/PrivateShareToken123/",
+  "https://www.instagram.com/share/reel/PrivateShareToken123/",
+  "https://instagram.com/s/PrivateShareToken123/",
+  "https://vm.tiktok.com/PrivateShareToken123/",
+  "https://vt.tiktok.com/PrivateShareToken123/",
+  "https://www.tiktok.com/t/PrivateShareToken123/",
+  "https://example.invalid/wrapper?next=https%3A%2F%2Ffacebook.com%2Fshare%2Fr%2FPrivateShareToken123",
+  "https://example.invalid/file?access_token=PrivateShareToken123",
+  "https://example.invalid/path?email=PrivateShareToken123%40example.invalid",
+  "https://example.invalid/path?signature=PrivateShareToken123&utm_source=share",
+  "https://alice:PrivateShareToken123@example.invalid/path"
+]){
+  const cleaned=protectPublicLinks(raw);assert.equal(cleaned.blocked,true,raw);
+  assert.ok(cleaned.text.includes(PUBLIC_LINK_PLACEHOLDER));assert.ok(!cleaned.text.includes("PrivateShareToken123"),raw);
+}
+for(const [raw,expected] of [
+  ["https://www.facebook.com/reel/123456789012345/?rdid=private&share_url=https%3A%2F%2Ffacebook.com%2Fshare%2Fr%2Fprivate","https://www.facebook.com/reel/123456789012345/"],
+  ["https://www.facebook.com/story.php?story_fbid=123456789012345&id=456789012345&mibextid=private","https://www.facebook.com/story.php?story_fbid=123456789012345&id=456789012345"],
+  ["https://facebook.com/some-page/posts/public?rdid=private&id=42","https://facebook.com/some-page/posts/public?id=42"],
+  ["https://www.instagram.com/p/Synthetic123/?igsh=private","https://www.instagram.com/p/Synthetic123/"],
+  [tt+"?_t=private&sender_web_id=123",tt],
+  ["https://youtu.be/abcdefghijk?si=private&t=30","https://youtu.be/abcdefghijk?t=30"],
+  ["https://www.youtube.com/watch?v=abcdefghijk&list=PLabc&si=private","https://www.youtube.com/watch?v=abcdefghijk&list=PLabc"],
+  ["https://example.invalid/product?id=123&utm_source=private&color=red","https://example.invalid/product?id=123&color=red"],
+  ["https://facebook.com.evil.invalid/share/r/not-facebook","https://facebook.com.evil.invalid/share/r/not-facebook"],
+  ["https://example.invalid/resource?id=123&signature=keep","https://example.invalid/resource?id=123&signature=keep"]
+]){
+  assert.deepEqual(protectPublicLinks(raw),{blocked:false,text:expected},raw);
+}
+
 const dir=await mkdtemp(join(tmpdir(),"giver-embed-test-"));
 const db=new PGlite(join(dir,"db"));const users={},tokens={},posts={};
 try{
@@ -106,16 +147,25 @@ try{
     await db.exec(await readFile(join("migrations",file),"utf8"));
     await db.query("insert into schema_migrations values($1)",[file]);
   }
-  for(const h of ["author","reader"]){
+  for(const h of ["author","reader","privateauthor","blockedauthor","modreviewer"]){
     users[h]=randomUUID();tokens[h]=randomBytes(32).toString("base64url");
     await db.query("insert into users(id,handle,display_name,email,password_hash,created_at,age_band,age_declared_at) values($1,$2,$2,$3,'fixture-only',now()-interval '2 days','adult',now())",[users[h],h,h+"@fixture.invalid"]);
     await db.query("insert into sessions(user_id,token_hash) values($1,$2)",[users[h],createHash("sha256").update(tokens[h]).digest("hex")]);
   }
   for(const [kind,body,hidden,removed] of [
-    ["fb",fb,false,false],["ig",ig,false,false],["tt",tt,false,false],["ttShort",ttShort,false,false],["ttUnavailable",ttUnavailable,false,false],["ttHidden",tt,true,false],["ttRemoved",tt,false,true],["ttImpostor","https://tiktok.com.evil.invalid/@foo/video/123",false,false],["short",short,false,false],["mobileRedirect",mobileShort,false,false],["blank",blankVideo,false,false],["failedShort","https://www.facebook.com/share/v/Unavailable123/",false,false],["unsupported","https://facebook.com/share/p/Unknown123/",false,false],
+    ["fb",fb,false,false],["ig",ig,false,false],["tt",tt,false,false],["ttShort",ttShort,false,false],["ttUnavailable",ttUnavailable,false,false],["ttHidden",tt,true,false],["ttRemoved",tt,false,true],["ttImpostor","https://tiktok.com.evil.invalid/@foo/video/123",false,false],["short",short,false,false],["mobileRedirect",mobileCanonical,false,false],["blank",blankVideo,false,false],["failedShort","https://www.facebook.com/share/v/Unavailable123/",false,false],["unsupported","https://facebook.com/share/p/Unknown123/",false,false],["igShared","https://www.instagram.com/share/reel/LegacyIgToken123/",false,false],["mixedShared","A public message [reel](HTTPS://WWW.FACEBOOK.COM/SHARE/R/LegacyMixedToken123/) stays.",false,false],
     ["impostor","https://facebook.com.evil.invalid/reel/123456789012345",false,false],
     ["hidden",fb,true,false],["removed",ig,false,true],["two",fb+" "+ig,false,false]
   ])posts[kind]=(await db.query("insert into posts(author_id,body,hidden,removed) values($1,$2,$3,$4) returning id",[users.author,body,hidden,removed])).rows[0].id;
+  await db.query("update users set visibility='approved' where id=$1",[users.privateauthor]);
+  await db.query("update users set role='moderator' where id=$1",[users.modreviewer]);
+  await db.query("insert into blocks(blocker_id,blocked_id) values($1,$2)",[users.blockedauthor,users.reader]);
+  posts.privateShared=(await db.query("insert into posts(author_id,body) values($1,$2) returning id",[users.privateauthor,"https://www.facebook.com/share/r/PrivateOnlyToken123/"])).rows[0].id;
+  posts.blockedShared=(await db.query("insert into posts(author_id,body) values($1,$2) returning id",[users.blockedauthor,"https://www.facebook.com/share/r/BlockedOnlyToken123/"])).rows[0].id;
+  posts.legacyReply=(await db.query("insert into posts(author_id,body,reply_to_id) values($1,$2,$3) returning id",[users.author,"Reply https://www.facebook.com/share/r/LegacyReplyToken123/",posts.short])).rows[0].id;
+  posts.legacyQuote=(await db.query("insert into posts(author_id,body,quote_of_id) values($1,$2,$3) returning id",[users.author,"Quoting https://www.facebook.com/share/r/LegacyQuoteToken123/",posts.short])).rows[0].id;
+  await db.query("insert into reports(reporter_id,target_post_id,target_user_id,target_type,category,details) values($1,$2,$3,'post','doxxing','Synthetic report')",[users.reader,posts.short,users.author]);
+  await db.query("insert into context_notes(post_id,author_id,body,source_url,status) values($1,$2,$3,$4,'published')",[posts.short,users.reader,"A public contextual note with a sensitive link https://www.facebook.com/share/r/LegacyNoteToken123/","https://www.facebook.com/share/p/LegacySourceToken123/"]);
 }finally{await db.close();}
 const socket=createServer();await new Promise(done=>socket.listen(0,"127.0.0.1",done));
 const port=socket.address().port;await new Promise(done=>socket.close(done));
@@ -184,16 +234,56 @@ try{
   assert.equal((await context.request.post(base+"/api/facebook/resolve-share",{headers:{origin:base},data:{url:short}})).status(),403);
   for(const invalid of [tt,"https://evil.invalid/Synthetic123/",short])assert.equal((await context.request.post(base+"/api/tiktok/resolve-share",{headers:{origin:base,"x-csrf-token":decodeURIComponent(token)},data:{url:invalid}})).status(),400);
   assert.equal((await context.request.post(base+"/api/tiktok/resolve-share",{headers:{origin:base},data:{url:ttShort}})).status(),403);
-  await open("short");const shortCard=page.getByRole("region",{name:"Facebook shared content"});await shortCard.waitFor();
-  assert.equal(resolves.length,0);assert.equal(await shortCard.locator("iframe").count(),0);
-  await shortCard.getByRole("button",{name:"Load Facebook video"}).tap();
-  await page.frameLocator("iframe[title='Facebook embedded content']").getByText("Synthetic embed fixture (no remote video)").waitFor();
-  assert.equal(resolves.length,1);assert.match(resolves[0].url,/\/share\/v\/SyntheticShare123\/$/);
-  assert.match(await shortCard.locator("iframe").getAttribute("src"),/plugins\/post\.php/);
-  await shortCard.getByRole("button",{name:"Close player"}).tap();
-  await open("failedShort");await page.getByRole("button",{name:"Load Facebook video"}).tap();
-  await page.getByText("Facebook did not provide a public embed for this link.",{exact:false}).waitFor();
-  assert.equal(await page.locator("iframe").count(),0);
+  // Old app request contract fails closed and never resolves an opaque link.
+  for(const [provider,raw] of [["facebook",short],["tiktok",ttShort]]){
+    const paused=await context.request.post(base+"/api/"+provider+"/resolve-share",{headers:{origin:base,"x-csrf-token":decodeURIComponent(token)},data:{url:raw}});
+    assert.equal(paused.status(),200);assert.deepEqual(await paused.json(),{url:null});
+  }
+  for(const [kind,secret] of [["short","SyntheticShare123"],["failedShort","Unavailable123"],["unsupported","Unknown123"],["igShared","LegacyIgToken123"],["mixedShared","LegacyMixedToken123"],["ttShort","SyntheticTt123"],["ttUnavailable","UnavailableTt123"]]){
+    const before=external.length;await open(kind);
+    await page.getByText(PUBLIC_LINK_PLACEHOLDER,{exact:false}).waitFor();
+    assert.equal(await page.locator(".social-video-card").count(),0,kind);
+    assert.equal(await page.locator("iframe").count(),0,kind);
+    assert.ok(!(await page.locator("body").innerText()).includes(secret),kind);
+    assert.equal(await page.locator('a[href*="'+secret+'"]').count(),0,kind);
+    const detail=await context.request.get(base+"/api/posts/"+posts[kind]);assert.equal(detail.status(),200);
+    assert.ok(!(await detail.text()).includes(secret),kind+" native/API body");
+    assert.equal(external.length,before);assert.equal(resolves.length,0);assert.equal(ttResolves.length,0);
+  }
+  const headers={origin:base,"x-csrf-token":decodeURIComponent(token)};
+  for(const raw of ["[reel](HTTPS://WWW.FACEBOOK.COM/SHARE/R/NewPrivateToken123/)","https://www.facebook.com/share/p/NewPageToken123/","https://www.instagram.com/share/reel/NewIgToken123/","https://vt.tiktok.com/NewTtToken123/","https://example.invalid/download?access_token=NewAccessToken123"]){
+    const bad=await context.request.post(base+"/api/posts",{headers,data:{body:raw}});
+    assert.equal(bad.status(),422,raw);assert.equal((await bad.json()).error,PUBLIC_LINK_WARNING);
+  }
+  const badReply=await context.request.post(base+"/api/posts",{headers,data:{body:reelShortForTest(),replyToId:posts.short}});
+  assert.equal(badReply.status(),422);
+  function reelShortForTest(){return "https://www.facebook.com/share/r/NewReplyToken123/";}
+  const created=await context.request.post(base+"/api/posts",{headers,data:{body:"https://www.facebook.com/reel/123456789012345/?rdid=NewTrackToken123&mibextid=share&share_url=https%3A%2F%2Ffacebook.com%2Fshare%2Fr%2FNewTrackToken123"}});
+  assert.equal(created.status(),201);const directPost=(await created.json()).post;assert.equal(directPost.body,"https://www.facebook.com/reel/123456789012345/");
+  const editBad=await context.request.patch(base+"/api/posts/"+directPost.id,{headers,data:{body:reelShortForTest(),expectedEditedAt:null}});
+  assert.equal(editBad.status(),422);
+  const editGood=await context.request.patch(base+"/api/posts/"+directPost.id,{headers,data:{body:"https://youtu.be/abcdefghijk?si=NewTrackToken123&t=30",expectedEditedAt:null}});
+  assert.equal(editGood.status(),200);assert.equal((await editGood.json()).post.body,"https://youtu.be/abcdefghijk?t=30");
+  const quote=await context.request.post(base+"/api/posts",{headers,data:{body:"A normal quote",quoteOfId:posts.short}});
+  assert.equal(quote.status(),201);assert.ok(!(await quote.text()).includes("SyntheticShare123"));
+  const detail=await context.request.get(base+"/api/posts/"+posts.short);const detailText=await detail.text();
+  for(const secret of ["SyntheticShare123","LegacyReplyToken123","LegacyNoteToken123","LegacySourceToken123"])assert.ok(!detailText.includes(secret),secret);
+  const oldQuote=await context.request.get(base+"/api/posts/"+posts.legacyQuote);assert.equal(oldQuote.status(),200);const quoteText=await oldQuote.text();assert.ok(!quoteText.includes("LegacyQuoteToken123")&&!quoteText.includes("SyntheticShare123"));
+  for(const path of ["/api/feed","/api/users/author","/api/reports"]){
+    const res=await context.request.get(base+path);assert.equal(res.status(),200,path);const txt=await res.text();
+    for(const secret of ["SyntheticShare123","LegacyReplyToken123","LegacyQuoteToken123","LegacyNoteToken123","LegacySourceToken123","PrivateOnlyToken123","BlockedOnlyToken123"])assert.ok(!txt.includes(secret),path+" "+secret);
+  }
+  for(const query of ["SyntheticShare123","LegacyMixedToken123"]){const res=await context.request.get(base+"/api/search?q="+query);assert.deepEqual((await res.json()).posts,[],"legacy token association is not searchable");}
+  for(const kind of ["privateShared","blockedShared"]){const res=await context.request.get(base+"/api/posts/"+posts[kind]);assert.equal(res.status(),404,kind);}
+  // New notes must not publish opaque source links; authorized review evidence
+  // and the author's own data export retain stored material for recovery.
+  const note=await context.request.post(base+"/api/context-notes",{headers,data:{postId:posts.fb,body:"A reasonable synthetic contextual note for this public post.",sourceUrl:"https://www.facebook.com/share/p/NewNoteToken123/"}});
+  assert.equal(note.status(),422);
+  const ordinaryMod=await context.request.get(base+"/api/moderation");assert.equal(ordinaryMod.status(),403);
+  const staff=await browser.newContext();await staff.addCookies([{name:"nl_session",value:tokens.modreviewer,url:base}]);
+  const staffEvidence=await staff.request.get(base+"/api/moderation");assert.equal(staffEvidence.status(),200);assert.ok((await staffEvidence.text()).includes("SyntheticShare123"));await staff.close();
+  const owner=await browser.newContext();await owner.addCookies([{name:"nl_session",value:tokens.author,url:base}]);
+  const exported=await owner.request.get(base+"/api/export");assert.equal(exported.status(),200);assert.ok((await exported.text()).includes("SyntheticShare123"));await owner.close();
   await open("mobileRedirect");
   const redirected=page.getByRole("region",{name:"Facebook shared content"});await redirected.getByRole("button",{name:"Load Facebook video"}).tap();
   await page.frameLocator("iframe[title='Facebook embedded content']").getByText("Mobile redirect succeeded (no remote video)").waitFor();
@@ -218,7 +308,7 @@ try{
   await page.frameLocator("iframe[title='Facebook embedded content']").getByText("Synthetic embed fixture (no remote video)").waitFor();
   assert.match(await auto.getAttribute("src"),/autoplay=true/);
   await page.getByRole("button",{name:"Close player"}).tap();assert.equal(await auto.count(),0);
-  await open("short");await page.frameLocator("iframe[title='Facebook embedded content']").getByText("Synthetic embed fixture (no remote video)").waitFor();
+  await open("short");await page.getByText(PUBLIC_LINK_PLACEHOLDER,{exact:false}).waitFor();assert.equal(await page.locator("iframe").count(),0);assert.equal(resolves.length,0);
   await open("ig");await page.frameLocator("iframe[title='Instagram embedded content']").getByText("Synthetic embed fixture (no remote video)").waitFor();
   // Prior Meta consent is separate: TikTok still makes no request until chosen.
   assert.equal(await page.evaluate(id=>localStorage.getItem("giver-external-video-v1:"+id),users.reader),"1");
@@ -239,19 +329,12 @@ try{
   await ttCard.getByRole("button",{name:"Retry player"}).tap();
   await page.frameLocator("iframe[title='TikTok embedded content']").getByText("TikTok synthetic player (no remote video)").waitFor();
   await ttCard.getByRole("button",{name:"Close player"}).tap();assert.equal(await ttFrame.count(),0);
-  await open("ttShort");await ttCard.getByRole("button",{name:"Load TikTok video"}).waitFor();
-  assert.equal(ttResolves.length,0);
-  await ttCard.getByRole("button",{name:"Load TikTok video"}).tap();
-  await page.frameLocator("iframe[title='TikTok embedded content']").getByText("TikTok synthetic player (no remote video)").waitFor();
-  assert.deepEqual(ttResolves[0],{url:"https://vm.tiktok.com/SyntheticTt123/"});
-  await open("ttUnavailable");await ttCard.getByRole("button",{name:"Load TikTok video"}).tap();
-  await ttCard.getByText("TikTok did not provide a public embed for this link. Use Open original.").waitFor();
-  assert.equal(await page.locator("iframe").count(),0);
   // Explicit persisted opt-in loads only the TikTok player, which is still manual Play.
   await open("tt");await ttCard.getByRole("button",{name:"Always show TikTok videos"}).tap();
   await page.frameLocator("iframe[title='TikTok embedded content']").getByText("TikTok synthetic player (no remote video)").waitFor();
   assert.equal(new URL(await ttFrame.getAttribute("src")).searchParams.get("autoplay"),"0");
   assert.ok(!(await ttFrame.getAttribute("allow")).includes("autoplay"));
+  await open("ttShort");await page.getByText(PUBLIC_LINK_PLACEHOLDER,{exact:false}).waitFor();assert.equal(await ttFrame.count(),0);assert.equal(ttResolves.length,0);
   await page.goto(base+"/settings");
   const pref=page.getByRole("checkbox",{name:"Always show Facebook and Instagram videos"}),ttPref=page.getByRole("checkbox",{name:"Always show TikTok videos"});
   await pref.waitFor();assert.equal(await pref.isChecked(),true);assert.equal(await ttPref.isChecked(),true);
@@ -270,6 +353,7 @@ try{
   await page.getByRole("heading",{name:"Optional Facebook, Instagram and TikTok embeds"}).waitFor();
   assert.equal(await page.getByRole("link",{name:"TikTok Privacy Policy"}).getAttribute("href"),"https://www.tiktok.com/legal/privacy-policy?lang=en");
   assert.ok(await page.getByText("TikTok has its own separate choice",{exact:false}).isVisible());
+  assert.ok(await page.getByText("Giv’er rejects known opaque social share links",{exact:false}).isVisible());
   await page.goto(base+"/support");await page.getByRole("heading",{name:"External videos"}).waitFor();
   assert.ok(await page.locator('a[href="/charter#external-videos"]').isVisible());assert.equal(external.length,beforeDocs);
   // The browser privacy signal overrides both saved provider choices, without
@@ -301,6 +385,6 @@ try{
   const guest=await browser.newContext();await guest.route("**/*",r=>new URL(r.request().url()).origin===base?r.continue():r.abort());
   const guestPage=await guest.newPage();for(const kind of ["fb","tt"]){await guestPage.goto(base+"/p/"+posts[kind]);await guestPage.waitForTimeout(300);assert.equal(await guestPage.locator(".social-video-card").count(),0); }
   await guest.close();await context.close();
-  console.log("PASS: Facebook share and Safari mobile player redirects, bounded blank-player recovery, official story embed, strict TikTok short/parser metadata checks, independent provider and account consent, browser privacy signals, manual TikTok Play, strict provider parsing, tracking stripped, no requests before consent, synthetic inline frames, no Giv’er cookies/referrer, close and fallback links, private/hidden/removed safety, mobile layout.");
+  console.log("PASS: legacy opaque shares hidden with no provider requests, direct public link tracking cleanup, Safari mobile player redirects, bounded blank-player recovery, official story embed, strict TikTok short/parser metadata checks, independent provider and account consent, browser privacy signals, manual TikTok Play, strict provider parsing, tracking stripped, no requests before consent, synthetic inline frames, no Giv’er cookies/referrer, close and fallback links, private/hidden/removed safety, mobile layout.");
 }catch(e){console.error(log.slice(-6000));throw e;}
 finally{if(browser)await browser.close();app.kill("SIGTERM");await new Promise(done=>{if(app.exitCode!==null)done();else app.once("exit",done);});await rm(dir,{recursive:true,force:true});}

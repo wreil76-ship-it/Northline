@@ -13,6 +13,7 @@ import type { Reaction, ReactionCounts } from "@/lib/reactions";
 import { ReactionButton } from "./ReactionButton";
 import { PostPhoto } from "./PostPhoto";
 import { RichText, timeAgo } from "./RichText";
+import {publicLinkText,protectPublicLinks,PUBLIC_LINK_WARNING} from "@/lib/public-link-privacy";
 import { SocialVideoCard } from "./SocialVideoCard";
 import { ContextNoteCard, SuggestContextNote } from "./ContextNote";
 import { Composer } from "./Composer";
@@ -349,13 +350,14 @@ export function PostCard({
               onChange={e => {setEditBody(e.target.value);setConfirmEditPii(false);setEditError("");}} />
           </label>
           <p className="small muted">{editBody.length}/2000 · Attachments stay the same.</p>
+          {protectPublicLinks(editBody).blocked?<p className="small muted" role="alert">{PUBLIC_LINK_WARNING}</p>:null}
           {!canEdit ? <p role="status" className="small muted">The five-minute editing window has closed.</p> : null}
           {editError ? <p role="alert" className="small error">{editError}</p> : null}
           <div className="row">
-            <button type="button" className="primary" disabled={!canEdit || editSaving || editBody.length>2000} onClick={() => void saveEdit()}>{editSaving ? "Saving…" : confirmEditPii ? "Confirm and save" : "Save changes"}</button>
+            <button type="button" className="primary" disabled={!canEdit || editSaving || editBody.length>2000 || protectPublicLinks(editBody).blocked} onClick={() => void saveEdit()}>{editSaving ? "Saving…" : confirmEditPii ? "Confirm and save" : "Save changes"}</button>
             <button type="button" className="ghost" disabled={editSaving} onClick={() => setEditing(false)}>Cancel</button>
           </div>
-        </section> : <p><RichText text={post.body} /></p>}
+        </section> : <p><RichText text={publicLinkText(post.body)} /></p>}
         {me && !editing && !post.hidden && !post.removed ? <SocialVideoCard text={post.body} memberId={me.id} /> : null}
         {post.piiFlags.length > 0 ? <span className="badge warn">Personal-info safeguard flagged this post</span> : null}
         {post.hidden ? <span className="badge warn">Hidden by moderation</span> : null}
@@ -395,7 +397,7 @@ export function PostCard({
                 </Link>
               </div>
               {post.quote.cabinId && post.quote.cabinName ? <Link href={`/cabins/${encodeURIComponent(post.quote.cabinId)}`} className="badge">🛖 {post.quote.cabinName}</Link> : null}
-              <div className="quote-body"><RichText text={post.quote.body} /></div>
+              <div className="quote-body"><RichText text={publicLinkText(post.quote.body)} /></div>
               {post.quote.giphyId ? <GiphyMedia key={post.quote.giphyId} id={post.quote.giphyId} /> : null}
               {post.quote.mediaReviewStatus === "pending" ? <p className="small muted">Quoted attachment awaiting safety review.</p> : null}
               {post.quote.mediaReviewStatus === "rejected" ? <p className="small muted">Quoted attachment not approved for sharing.</p> : null}

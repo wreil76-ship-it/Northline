@@ -8,6 +8,7 @@ import { GifPicker } from "./GifPicker";
 import { MentionTextarea } from "./MentionTextarea";
 import type { Post } from "./PostCard";
 import { MAX_VIDEO_BYTES, MAX_VIDEO_DURATION, VIDEO_ACCEPT } from "@/lib/video-limits";
+import {protectPublicLinks,PUBLIC_LINK_WARNING} from "@/lib/public-link-privacy";
 
 export function Composer({
   replyToId,
@@ -46,6 +47,7 @@ export function Composer({
     if (focusOnMount) input.current?.focus({ preventScroll: true });
   }, [focusOnMount]);
 
+  const blockedLink=protectPublicLinks(body).blocked;
   const dirty = Boolean(body.trim() || selected.length || gif);
   useEffect(() => { onDraftStateChange?.({ dirty, busy }); }, [dirty, busy, onDraftStateChange]);
 
@@ -111,6 +113,7 @@ export function Composer({
 
   async function submit(confirmPii = false) {
     if (locked.current) return;
+    if(blockedLink){setError(PUBLIC_LINK_WARNING);return;}
     locked.current = true;
     onDraftStateChange?.({ dirty, busy: true });
     setBusy(true);
@@ -169,6 +172,7 @@ export function Composer({
         }}
         placeholder={replyToId ? "Write a reply" : quote ? "Add your comment" : "What’s the word, eh?"}
       />
+      {blockedLink?<p className="small muted" role="alert">{PUBLIC_LINK_WARNING}</p>:null}
       {gif ? <div className="media">
         <GiphyMedia key={String(gif.id)} id={String(gif.id)} selected={gif} />
         <div className="small muted">GIF attachment</div>
@@ -222,11 +226,11 @@ export function Composer({
         <div className="row">
           {onCancel ? <button className="ghost" type="button" disabled={busy} onClick={cancel}>Cancel</button> : null}
           {pii.length > 0 ? (
-            <button className="danger" type="button" disabled={busy} onClick={() => submit(true)}>
+            <button className="danger" type="button" disabled={busy||blockedLink} onClick={() => submit(true)}>
               Post anyway
             </button>
           ) : (
-            <button className="primary" type="button" disabled={busy} onClick={() => submit(false)}>
+            <button className="primary" type="button" disabled={busy||blockedLink} onClick={() => submit(false)}>
               {busy ? "Posting…" : replyToId ? "Reply" : quote ? "Post quote" : "Full Send"}
             </button>
           )}

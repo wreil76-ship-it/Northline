@@ -6,6 +6,7 @@ import { CANADIAN_LOCATION_PATTERN } from "./canadian-feed";
 import { publicAgeSql, adultContactSql } from "./age-policy";
 import type { SessionUser } from "./auth";
 import { extractHashtags, extractMentions } from "./text";
+import {protectPublicLinks,publicLinkText,PUBLIC_LINK_WARNING} from "./public-link-privacy";
 import { detectPii } from "./pii";
 import { MAX_POSTS } from "./limits";
 import { isGiphyId } from "./giphy-id";
@@ -196,10 +197,11 @@ const POST_JOINS = `
 `;
 
 export function mapPost(row: PostRow, boostedBy: string | null = null): FeedPost {
-  const source = normalizeContextSource(row.context_note_source);
+  const protectedSource=protectPublicLinks(row.context_note_source??"");
+  const source=protectedSource.blocked?null:normalizeContextSource(protectedSource.text);
   return {
     id: row.id,
-    body: row.removed ? "" : row.body,
+    body: row.removed ? "" : publicLinkText(row.body),
     createdAt: row.created_at,
     editedAt: row.removed || row.hidden ? null : row.edited_at ?? null,
     editUntil: row.edit_until ?? null,
@@ -211,7 +213,7 @@ export function mapPost(row: PostRow, boostedBy: string | null = null): FeedPost
     removed: row.removed,
     piiFlags: row.pii_flags ?? [],
     contextNote: row.context_note_id && row.context_note_body && source
-      ? { id: row.context_note_id, body: row.context_note_body, sourceUrl: source.url, sourceDomain: source.domain }
+      ? { id: row.context_note_id, body: publicLinkText(row.context_note_body), sourceUrl: source.url, sourceDomain: source.domain }
       : null,
     canSuggestNote: row.can_suggest_note,
     replyToId: row.reply_to_id,
@@ -245,7 +247,7 @@ export function mapPost(row: PostRow, boostedBy: string | null = null): FeedPost
     quote: row.quote_of_id
       ? {
           id: row.quote_of_id,
-          body: row.quote_removed ? "" : (row.quote_body ?? ""),
+          body: row.quote_removed ? "" : publicLinkText(row.quote_body ?? ""),
           editedAt: row.quote_removed || row.quote_hidden ? null : row.quote_edited_at ?? null,
           authorHandle: row.quote_handle ?? "",
           authorName: row.quote_name ?? "",
@@ -585,7 +587,9 @@ export async function createPost(opts: {
   giphyId?: unknown;
   confirmPii?: boolean;
 }): Promise<{ post?: FeedPost; error?: string; piiFlags?: string[]; status: number }> {
-  const body = opts.body;
+  const protectedBody=protectPublicLinks(opts.body);
+  if(protectedBody.blocked)return {error:PUBLIC_LINK_WARNING,status:422};
+  const body=protectedBody.text;
   let cabinId: string | null = null;
   if (opts.cabinId != null) {
     if (!isCabinId(opts.cabinId) || opts.replyToId) return {error:"Choose a valid Cabin for a new post.",status:400};
@@ -823,7 +827,10 @@ export async function searchAll(viewer: SessionUser, query: string) {
       avatarId: p.avatar_id,
       avatarUrl: avatarUrl(p.handle, p.avatar_id),
     })),
-    posts: await presentPosts(viewer, posts),
+    // Do not let searches confirm a member was associated with redacted share
+    // tokens or tracking data retained privately in legacy post records.
+    posts: (await presentPosts(viewer,posts)).filter((post,index)=>
+      post.body===posts[index].body||post.body.toLowerCase().includes(query.toLowerCase())),
   };
 }
 
