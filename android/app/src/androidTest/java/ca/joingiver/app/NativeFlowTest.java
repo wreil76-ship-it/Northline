@@ -20,20 +20,38 @@ import static org.junit.Assert.*;
 @RunWith(AndroidJUnit4.class)
 public class NativeFlowTest {
     private static final String VIEWER="00000000-0000-4000-8000-000000000001", ACTOR="00000000-0000-4000-8000-000000000005", POST="00000000-0000-4000-8000-000000000007", ORIGINAL="00000000-0000-4000-8000-000000000008";
+    private static String multiId(int index){return String.format(java.util.Locale.ROOT,"00000000-0000-4000-8000-%012d",100+index);}
     private static final class Fixture implements GiverApi.Transport {
         volatile JSONObject submitted;
         volatile boolean profileOpened, radar, pinned, followed, portraitRequested;
         volatile String postBody="Synthetic Canadian post",resolveUrl;
-        volatile int resolveRequests,legacyRequests;
+        volatile int resolveRequests,legacyRequests,repairPreviews,repairConfirms,feedRequests;
+        volatile boolean multiFeed,dropEarlier,failNextReaction,repairConflictOnce;
+        volatile String repairUrl,repairTicket="AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+        final java.util.concurrent.ConcurrentHashMap<String,Integer> likes=new java.util.concurrent.ConcurrentHashMap<>(),replies=new java.util.concurrent.ConcurrentHashMap<>();
+        final java.util.Set<String> boosts=java.util.concurrent.ConcurrentHashMap.newKeySet(),bookmarks=java.util.concurrent.ConcurrentHashMap.newKeySet();
         volatile String requestedShort,resolvePath;
         volatile String ownBody="My own post", ownEdited=null;
         volatile String name="Test viewer",bio="Original bio",province="",avatarId=null;
         volatile byte[] uploaded;volatile boolean failPhotoOnce;
-        final String ownDeadline=java.time.Instant.now().plusSeconds(300).toString();
+        volatile String ownDeadline=java.time.Instant.now().plusSeconds(300).toString();
         JSONObject ownPost() throws Exception {return GiverApi.json("id",ORIGINAL,"body",ownBody,"hidden",false,"removed",false,"author",viewer(),"replyToId",JSONObject.NULL,"editUntil",ownDeadline,"editedAt",ownEdited==null?JSONObject.NULL:ownEdited); }
         JSONObject viewer() throws Exception {return GiverApi.json("id",VIEWER,"handle","testviewer","displayName",name,"bio",bio,"province",province,"avatarId",avatarId==null?JSONObject.NULL:avatarId,"agePolicy",GiverApi.json("access","normal"));}
         JSONObject actor() throws Exception {return GiverApi.json("id",ACTOR,"handle","testactor","displayName","Test actor","founderBadge",true,"avatarId",ORIGINAL);}
         JSONObject post() throws Exception {return GiverApi.json("id",POST,"body",postBody,"hidden",false,"removed",false,"author",actor(),"reaction",JSONObject.NULL,"likeCount",2,"replyCount",0,"quote",GiverApi.json("id",ORIGINAL,"body","Synthetic original","authorName","Test actor","unavailable",false,"removed",false,"hidden",false));}
+        JSONArray feedPosts()throws Exception {
+            JSONArray rows=new JSONArray();
+            if(!multiFeed)return rows.put(post());
+            for(int i=1;i<=10;i++){
+                if(dropEarlier&&i==4)continue; // server-authorized feed omission (blocked account)
+                String id=multiId(i);
+                JSONObject author=GiverApi.json("id",String.format(java.util.Locale.ROOT,"00000000-0000-4000-8000-%012d",200+i),"handle","synthetic"+i,"displayName","Synthetic actor "+i);
+                rows.put(GiverApi.json("id",id,"body","Synthetic feed card "+i,"hidden",dropEarlier&&i==2,"removed",dropEarlier&&i==3,
+                    "author",author,"reaction",likes.getOrDefault(id,0)>0?"like":JSONObject.NULL,"likeCount",likes.getOrDefault(id,0),
+                    "replyCount",replies.getOrDefault(id,0),"boosted",boosts.contains(id),"bookmarked",bookmarks.contains(id)));
+            }
+            return rows;
+        }
         @Override public JSONObject request(String method,String path,JSONObject payload,String token)throws Exception{
             if(path.equals("/api/auth/login"))return GiverApi.json("ok",true);
             if(path.equals("/api/me")&&method.equals("PATCH")){
@@ -44,7 +62,7 @@ public class NativeFlowTest {
             if(path.equals("/api/me/avatar")&&method.equals("DELETE")){
                 assertEquals("fixture-token",token);avatarId=null;return GiverApi.json("ok",true,"avatarId",JSONObject.NULL);
             }
-            if(path.equals("/api/feed?tab=latest"))return GiverApi.json("posts",new JSONArray().put(post()));
+            if(path.equals("/api/feed?tab=latest")){feedRequests++;return GiverApi.json("posts",feedPosts());}
             if(path.equals("/api/facebook/resolve-share")||path.equals("/api/tiktok/resolve-share")){
                 legacyRequests++;throw new AssertionError("Viewer-side resolution is forbidden");
             }
@@ -54,8 +72,32 @@ public class NativeFlowTest {
                 SocialVideo shortLink=SocialVideo.parse(requestedShort);assertNotNull(shortLink);assertTrue(shortLink.shortLink);assertEquals(shortLink.url,requestedShort);
                 return GiverApi.json("url",resolveUrl==null?JSONObject.NULL:resolveUrl);
             }
+            if(path.equals("/api/posts/"+ORIGINAL+"/repair-link")&&method.equals("POST")){
+                assertEquals("fixture-token",token);assertEquals(2,payload.length());
+                if("preview".equals(payload.getString("action"))){
+                    assertTrue(payload.getBoolean("consent"));repairPreviews++;
+                    return GiverApi.json("url",repairUrl,"ticket",repairTicket);
+                }
+                assertEquals("confirm",payload.getString("action"));assertEquals(repairTicket,payload.getString("ticket"));repairConfirms++;
+                if(repairConflictOnce){repairConflictOnce=false;throw new GiverApi.Failure(409,"This post changed or the repair expired.");}
+                ownBody="Older post "+repairUrl;ownEdited=java.time.Instant.now().toString();return GiverApi.json("post",ownPost());
+            }
+            if(path.startsWith("/api/posts/")&&path.endsWith("/react")&&method.equals("POST")){
+                assertEquals("fixture-token",token);
+                if(failNextReaction){failNextReaction=false;throw new GiverApi.Failure(429,"Synthetic retry");}
+                String id=path.substring("/api/posts/".length(),path.length()-"/react".length());assertTrue(Contract.validId(id));
+                switch(payload.getString("action")){
+                    case "reaction":likes.put(id,payload.isNull("reaction")?0:1);break;
+                    case "boost":if(!boosts.add(id))boosts.remove(id);break;
+                    case "bookmark":if(!bookmarks.add(id))bookmarks.remove(id);break;
+                    default:throw new AssertionError("Unexpected post mutation");
+                }
+                return GiverApi.json("ok",true);
+            }
             if(path.equals("/api/posts")&&method.equals("POST")){
-                assertEquals("fixture-token",token);assertFalse(ComposeShareLinks.inspect(payload.getString("body")).blocked);submitted=payload;return GiverApi.json("ok",true);
+                assertEquals("fixture-token",token);assertFalse(ComposeShareLinks.inspect(payload.getString("body")).blocked);submitted=payload;
+                if(multiFeed&&payload.has("replyToId"))replies.merge(payload.getString("replyToId"),1,Integer::sum);
+                return GiverApi.json("ok",true);
             }
             if(path.equals("/api/notifications?followers=1&radar=1"))return GiverApi.json("items",new JSONArray().put(GiverApi.json("kind",radar?"radar":"reaction","handle","testactor","actorProfile",actor().put("followStatus",followed?"accepted":JSONObject.NULL),"postId",POST,"unread",true)));
             if(path.equals("/api/users/testactor/relate")&&method.equals("POST")){
@@ -295,6 +337,118 @@ public class NativeFlowTest {
             assertEquals("My own post",fixture.ownBody);assertDraftSubmit(scenario,"Edit post text","Save changes",true);
             clickInDraft(scenario,"Edit post text","Save changes");awaitText(scenario,fixture.resolveUrl);
             assertEquals(fixture.resolveUrl,fixture.ownBody);assertEquals(0,fixture.legacyRequests);
+        }
+    }
+    @Test public void oldHiddenLinkRepairIsAuthorOnlyAndRequiresSeparateConfirmation()throws Exception{
+        Fixture fixture=new Fixture();
+        fixture.postBody="Other post "+ComposeShareLinks.PLACEHOLDER;
+        fixture.ownBody="Older post "+ComposeShareLinks.PLACEHOLDER;
+        fixture.ownDeadline=java.time.Instant.now().minusSeconds(3600).toString();
+        try(ActivityScenario<MainActivity> scenario=ActivityScenario.launch(MainActivity.class)){
+            scenario.onActivity(a->{try{Field apiField=MainActivity.class.getDeclaredField("api");apiField.setAccessible(true);apiField.set(a,new GiverApi(fixture));}catch(Exception e){throw new AssertionError(e);}});
+            edit(scenario,"Handle or email","testviewer");edit(scenario,"Password","synthetic password");click(scenario,"Sign in");
+            awaitText(scenario,fixture.postBody);
+            scenario.onActivity(a->assertNull(findClickable(a.getWindow().getDecorView(),"Repair hidden link privately")));
+            assertEquals(0,fixture.repairPreviews);assertEquals(0,fixture.repairConfirms);
+            click(scenario,"My profile");awaitText(scenario,"Repair hidden link privately");
+            scenario.onActivity(a->assertNull("Normal five-minute edit remains expired",findClickable(a.getWindow().getDecorView(),"Edit post")));
+            assertEquals(0,fixture.repairPreviews);
+            fixture.repairUrl="https://www.facebook.com/reel/12345/?rdid=private";
+            click(scenario,"Repair hidden link privately");awaitText(scenario,ComposeShareLinks.FAILURE);
+            assertEquals(1,fixture.repairPreviews);assertEquals(0,fixture.repairConfirms);
+            scenario.onActivity(a->assertNull(findClickable(a.getWindow().getDecorView(),"Confirm link repair")));
+            fixture.repairUrl="https://www.facebook.com/reel/12345/";
+            click(scenario,"Repair hidden link privately");awaitText(scenario,"Verified public address: "+fixture.repairUrl);
+            assertEquals("Older post "+ComposeShareLinks.PLACEHOLDER,fixture.ownBody);assertEquals(0,fixture.repairConfirms);
+            click(scenario,"Cancel repair");awaitText(scenario,"Repair hidden link privately");
+            scenario.onActivity(a->assertNull(findClickable(a.getWindow().getDecorView(),"Confirm link repair")));
+            assertEquals(0,fixture.repairConfirms);
+            click(scenario,"Repair hidden link privately");awaitText(scenario,"Verified public address: "+fixture.repairUrl);
+            fixture.repairConflictOnce=true;click(scenario,"Confirm link repair");awaitText(scenario,"This post changed or the repair expired. Review it and try again.");
+            assertEquals(1,fixture.repairConfirms);assertEquals("Older post "+ComposeShareLinks.PLACEHOLDER,fixture.ownBody);
+            click(scenario,"Repair hidden link privately");awaitText(scenario,"Verified public address: "+fixture.repairUrl);
+            assertEquals(1,fixture.repairConfirms);click(scenario,"Confirm link repair");awaitText(scenario,"Older post "+fixture.repairUrl);
+            assertEquals(4,fixture.repairPreviews);assertEquals(2,fixture.repairConfirms);
+            assertEquals(0,fixture.legacyRequests);assertEquals(0,fixture.resolveRequests);assertNull(fixture.submitted);
+            scenario.onActivity(a->assertNull(findClickable(a.getWindow().getDecorView(),"Repair hidden link privately")));
+        }
+    }
+    private android.widget.ScrollView scrollOf(MainActivity a){
+        try{Field field=MainActivity.class.getDeclaredField("scroll");field.setAccessible(true);return (android.widget.ScrollView)field.get(a);}
+        catch(Exception e){throw new AssertionError(e);}
+    }
+    private View postView(MainActivity a,String id){return a.getWindow().getDecorView().findViewWithTag("post:"+id);}
+    private int postOffset(MainActivity a,String id){
+        View v=postView(a,id);assertNotNull("Post "+id,v);
+        int[] point=new int[2],viewport=new int[2];v.getLocationOnScreen(point);scrollOf(a).getLocationOnScreen(viewport);return point[1]-viewport[1];
+    }
+    private void collectPostViews(View root,java.util.ArrayList<View> posts){
+        if(root.getTag() instanceof String&&((String)root.getTag()).startsWith("post:"))posts.add(root);
+        if(root instanceof ViewGroup){ViewGroup group=(ViewGroup)root;for(int i=0;i<group.getChildCount();i++)collectPostViews(group.getChildAt(i),posts);}
+    }
+    private String firstVisiblePost(MainActivity a){
+        android.widget.ScrollView scroll=scrollOf(a);int[] viewport=new int[2],point=new int[2];scroll.getLocationOnScreen(viewport);
+        java.util.ArrayList<View> posts=new java.util.ArrayList<>();collectPostViews(a.getWindow().getDecorView(),posts);
+        String id=null;int best=Integer.MAX_VALUE;
+        for(View v:posts)if(v.isShown()&&v.getHeight()>0){v.getLocationOnScreen(point);
+            if(point[1]+v.getHeight()>viewport[1]&&point[1]<viewport[1]+scroll.getHeight()&&point[1]<best){best=point[1];id=((String)v.getTag()).substring(5);}
+        }
+        return id;
+    }
+    private void awaitPostControl(ActivityScenario<MainActivity> scenario,String id,String title)throws Exception{
+        for(int i=0;i<80;i++){
+            AtomicBoolean found=new AtomicBoolean();
+            scenario.onActivity(a->{View post=postView(a,id);found.set(idle(a)&&post!=null&&findClickable(post,title)!=null);});
+            if(found.get())return;Thread.sleep(100);
+        }
+        fail("Post control never displayed: "+title);
+    }
+    private void clickPostControl(ActivityScenario<MainActivity> scenario,String id,String title){
+        scenario.onActivity(a->{View post=postView(a,id);assertNotNull(id,post);View action=findClickable(post,title);assertNotNull(title,action);assertTrue(title,action.performClick());});
+    }
+    private void awaitStableAnchor(ActivityScenario<MainActivity> scenario,String id,int expectedOffset)throws Exception{
+        java.util.concurrent.atomic.AtomicReference<String> diagnostic=new java.util.concurrent.atomic.AtomicReference<>("");
+        for(int i=0;i<100;i++){
+            AtomicBoolean stable=new AtomicBoolean();
+            scenario.onActivity(a->{View post=postView(a,id);String first=firstVisiblePost(a);int y=scrollOf(a).getScrollY();
+                int offset=post==null?Integer.MAX_VALUE:postOffset(a,id);
+                diagnostic.set("first="+first+" offset="+offset+" expected="+expectedOffset+" scrollY="+y);
+                stable.set(idle(a)&&id.equals(first)&&y>0&&Math.abs((long)offset-expectedOffset)<=2);
+            });
+            if(stable.get())return;Thread.sleep(100);
+        }
+        fail("Mutation lost visible post anchor: "+diagnostic.get());
+    }
+    @Test public void feedMutationsRestoreNonzeroVisiblePostAnchorAndIntentionalNavigationStartsTop()throws Exception{
+        Fixture fixture=new Fixture();fixture.multiFeed=true;
+        String anchor=multiId(6);
+        try(ActivityScenario<MainActivity> scenario=ActivityScenario.launch(MainActivity.class)){
+            scenario.onActivity(a->{try{Field apiField=MainActivity.class.getDeclaredField("api");apiField.setAccessible(true);apiField.set(a,new GiverApi(fixture));}catch(Exception e){throw new AssertionError(e);}});
+            edit(scenario,"Handle or email","testviewer");edit(scenario,"Password","synthetic password");click(scenario,"Sign in");awaitText(scenario,"Synthetic feed card 10");
+            java.util.concurrent.atomic.AtomicInteger expected=new java.util.concurrent.atomic.AtomicInteger();
+            scenario.onActivity(a->{
+                android.widget.ScrollView scroll=scrollOf(a);View v=postView(a,anchor);assertNotNull(v);assertTrue(v.getHeight()>0);
+                int desired=scroll.getScrollY()+postOffset(a,anchor)+Math.round(24*a.getResources().getDisplayMetrics().density);
+                scroll.scrollTo(0,desired);assertTrue("Must actually scroll away from top",scroll.getScrollY()>0);
+                assertEquals(anchor,firstVisiblePost(a));expected.set(postOffset(a,anchor));assertTrue(expected.get()<0);
+            });
+            awaitStableAnchor(scenario,anchor,expected.get());
+            // Refetch must remove the earlier hidden/deleted/blocked posts but keep the same visible anchor.
+            fixture.dropEarlier=true;
+            clickPostControl(scenario,anchor,"👍 0");awaitPostControl(scenario,anchor,"👍 1");awaitStableAnchor(scenario,anchor,expected.get());
+            scenario.onActivity(a->{
+                for(int i:new int[]{2,3,4})assertNull("Must not keep an unauthorized or removed card "+i,postView(a,multiId(i)));
+            });
+            clickPostControl(scenario,anchor,"↻ Boost");awaitPostControl(scenario,anchor,"↻ Undo");awaitStableAnchor(scenario,anchor,expected.get());
+            clickPostControl(scenario,anchor,"Save");awaitPostControl(scenario,anchor,"Saved");awaitStableAnchor(scenario,anchor,expected.get());
+            clickPostControl(scenario,anchor,"Reply 0");edit(scenario,"Write a reply","A synthetic reply");
+            scenario.onActivity(a->{assertEquals(anchor,firstVisiblePost(a));expected.set(postOffset(a,anchor));});
+            clickInDraft(scenario,"Write a reply","Full Send");awaitPostControl(scenario,anchor,"Reply 1");awaitStableAnchor(scenario,anchor,expected.get());
+            assertEquals(anchor,fixture.submitted.getString("replyToId"));
+            int reads=fixture.feedRequests;fixture.failNextReaction=true;
+            clickPostControl(scenario,anchor,"👍 1");awaitText(scenario,"Synthetic retry");awaitStableAnchor(scenario,anchor,expected.get());assertEquals("Failure must not rebuild feed",reads,fixture.feedRequests);
+            click(scenario,"Home");awaitText(scenario,"Synthetic feed card 10");
+            scenario.onActivity(a->{assertEquals("Intentional Home navigation starts top",0,scrollOf(a).getScrollY());assertNull(postView(a,multiId(2)));assertNull(postView(a,multiId(3)));assertNull(postView(a,multiId(4)));});
         }
     }
     private void deliverPhotoPickerResult(ActivityScenario<MainActivity> scenario, android.net.Uri uri){

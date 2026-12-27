@@ -46,6 +46,98 @@ public final class MainActivity extends ComponentActivity {
     private boolean busy, destroyed, canada;
     private String tab="latest", currentTitle="";
     private Runnable refresh=()->{};
+    private String routeKey="";
+    private final java.util.ArrayList<PostMarker> postMarkers=new java.util.ArrayList<>();
+    private static final class PostMarker {
+        final String id;final View view;
+        PostMarker(String id,View view){this.id=id;this.view=view;}
+    }
+    private static final class PostOffset {
+        final String id;final int offset;
+        PostOffset(String id,int offset){this.id=id;this.offset=offset;}
+    }
+    private static final class ScrollAnchor {
+        final String owner,route;final int fallbackY;final java.util.ArrayList<PostOffset> visible;
+        ScrollAnchor(String owner,String route,int fallbackY,java.util.ArrayList<PostOffset> visible){
+            this.owner=owner;this.route=route;this.fallbackY=fallbackY;this.visible=visible;
+        }
+    }
+    private ScrollAnchor pendingAnchor;
+    private LinearLayout pendingAnchorRoot;
+    private boolean preservingScreen;
+    private android.view.ViewTreeObserver anchorObserver;
+    private android.view.ViewTreeObserver.OnGlobalLayoutListener anchorLayout;
+    private void removeAnchorListener(){
+        if(anchorObserver!=null&&anchorLayout!=null&&anchorObserver.isAlive())anchorObserver.removeOnGlobalLayoutListener(anchorLayout);
+        anchorObserver=null;anchorLayout=null;
+    }
+    private void cancelAnchor(){
+        removeAnchorListener();pendingAnchor=null;pendingAnchorRoot=null;
+    }
+    private ScrollAnchor capturePostScroll(){
+        if(scroll==null||!scroll.isLaidOut()||scroll.getScrollY()<=0||viewer==null||!Contract.normalAccess(viewer))return null;
+        String owner=viewer.optString("id");if(!Contract.validId(owner))return null;
+        int[] viewport=new int[2],point=new int[2];scroll.getLocationOnScreen(viewport);
+        int top=viewport[1],bottom=top+scroll.getHeight();
+        java.util.ArrayList<PostOffset> visible=new java.util.ArrayList<>();
+        for(PostMarker marker:new java.util.ArrayList<>(postMarkers)){
+            View v=marker.view;
+            if(!v.isAttachedToWindow()||!v.isShown()||v.getHeight()<=0)continue;
+            v.getLocationOnScreen(point);
+            if(point[1]+v.getHeight()>top&&point[1]<bottom)visible.add(new PostOffset(marker.id,point[1]-top));
+        }
+        visible.sort((a,b)->Integer.compare(a.offset,b.offset));
+        return new ScrollAnchor(owner,routeKey,scroll.getScrollY(),visible);
+    }
+    private boolean anchorScope(ScrollAnchor anchor){
+        return anchor!=null&&viewer!=null&&Contract.normalAccess(viewer)&&anchor.owner.equals(viewer.optString("id"))&&anchor.route.equals(routeKey);
+    }
+    /** Preserve only mutation-driven refreshes of the same account and logical screen. */
+    private void refreshPreservingPostScroll(Runnable refreshScreen){
+        ScrollAnchor anchor=capturePostScroll();
+        if(anchor==null){refreshScreen.run();return;}
+        cancelAnchor();pendingAnchor=anchor;preservingScreen=true;
+        try{refreshScreen.run();}finally{
+            preservingScreen=false;
+            if(pendingAnchor==anchor&&anchorScope(anchor)){pendingAnchorRoot=root;restoreAfterRender();}
+            else{cancelAnchor();scheduleVideoScan();}
+        }
+    }
+    private void restoreAfterRender(){
+        ScrollAnchor anchor=pendingAnchor;
+        if(anchor==null||busy||preservingScreen||anchorLayout!=null)return;
+        if(pendingAnchorRoot!=root||!anchorScope(anchor)||scroll==null){cancelAnchor();scheduleVideoScan();return;}
+        final ScrollView target=scroll;final LinearLayout targetRoot=root;
+        anchorObserver=target.getViewTreeObserver();
+        if(!anchorObserver.isAlive()){cancelAnchor();scheduleVideoScan();return;}
+        anchorLayout=()->{
+            removeAnchorListener();
+            if(pendingAnchor!=anchor||pendingAnchorRoot!=targetRoot||root!=targetRoot||scroll!=target||!anchorScope(anchor)){
+                cancelAnchor();scheduleVideoScan();return;
+            }
+            int desired=anchor.fallbackY;int[] viewport=new int[2],point=new int[2];target.getLocationOnScreen(viewport);
+            // Refetch remains authoritative. If the first visible post disappeared, use a surviving
+            // visible neighbor; never resurrect old/removed/blocked views to restore position.
+            outer:for(PostOffset old:anchor.visible)for(PostMarker marker:new java.util.ArrayList<>(postMarkers)){
+                if(old.id.equals(marker.id)&&marker.view.isAttachedToWindow()&&marker.view.isShown()&&marker.view.getHeight()>0){
+                    marker.view.getLocationOnScreen(point);
+                    desired=target.getScrollY()+point[1]-viewport[1]-old.offset;
+                    break outer;
+                }
+            }
+            target.scrollTo(0,Math.max(0,desired));
+            cancelAnchor();scheduleVideoScan();
+        };
+        anchorObserver.addOnGlobalLayoutListener(anchorLayout);target.requestLayout();
+    }
+    private void markPost(String id,View box){
+        box.setTag("post:"+id);PostMarker marker=new PostMarker(id,box);postMarkers.add(marker);
+        box.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener(){
+            public void onViewAttachedToWindow(View view){}
+            public void onViewDetachedFromWindow(View view){postMarkers.remove(marker);}
+        });
+    }
+
     private EditProfileSession profileEditor, photoPickerTarget;
     private ActivityResultLauncher<String> photoPicker;
     private final class EditProfileSession {
@@ -88,11 +180,11 @@ public final class MainActivity extends ComponentActivity {
     private boolean videoOwner(String id){return !destroyed&&foreground&&viewer!=null&&Contract.validId(id)&&id.equals(viewer.optString("id"))&&Contract.normalAccess(viewer);}
     private void scheduleVideoScan(){
         videoHandler.removeCallbacks(videoScan);
-        if(foreground&&!destroyed)videoHandler.post(videoScan);
+        if(foreground&&!destroyed&&pendingAnchor==null&&!preservingScreen)videoHandler.post(videoScan);
     }
     private int activeVideos(){int count=0;for(VideoCard card:videoCards)if(card.active)count++;return count;}
     private void scanVideoCards(){
-        if(!foreground||destroyed)return;
+        if(!foreground||destroyed||pendingAnchor!=null||preservingScreen)return;
         for(VideoCard card:new java.util.ArrayList<>(videoCards)){
             if(card.active&&(!card.current()||!card.visible()))card.stop(false);
             else if(card.active&&card.automatic&&!videoPreference(card.owner,card.video.isTikTok()))card.stop(false);
@@ -113,6 +205,7 @@ public final class MainActivity extends ComponentActivity {
         VideoCard card=new VideoCard(parent,video,viewer.optString("id"));videoCards.add(card);card.holder.post(this::scheduleVideoScan);
     }
     private void setVideoEditing(LinearLayout parent,boolean editing){
+        View repair=parent.findViewWithTag("hidden-link-repair");if(repair!=null)repair.setVisibility(editing?View.GONE:View.VISIBLE);
         for(VideoCard card:new java.util.ArrayList<>(videoCards))if(card.holder.getParent()==parent){
             if(editing)card.stop(false);
             card.holder.setVisibility(editing?View.GONE:View.VISIBLE);
@@ -212,6 +305,105 @@ public final class MainActivity extends ComponentActivity {
         }
     }
 
+    /** Existing hidden-link repair is separate from normal post editing and never exposes a raw token. */
+    private final class RepairLinkCard {
+        final String postId,owner;
+        final LinearLayout holder,screen;
+        final Runnable after;
+        final TextView disclosure,address,review,notice;
+        final Button check,confirm,cancel;
+        GiverApi.RepairPreview preview;
+        long expires;
+        boolean working,confirming;
+        String outcome="";
+        RepairLinkCard(LinearLayout parent,String postId,String owner,Runnable after){
+            this.postId=postId;this.owner=owner;this.after=after;screen=root;
+            holder=card(parent);holder.setTag("hidden-link-repair");holder.setBackground(bordered(BG,10,LINE));
+            add(holder,label("Repair hidden link",16,TEXT));
+            disclosure=label("Only you can repair your hidden sharing link. If you choose to check it, Giv’er sends one shortened URL to its provider to verify a public address (not your Giv’er credentials or post text). The original creator or information inside the media may still be visible.",13,MUTED);add(holder,disclosure);
+            check=button("Repair hidden link privately",()->request(false),false);add(holder,check);
+            address=label("",14,TEXT);address.setTextIsSelectable(true);add(holder,address);
+            review=label("Confirm to replace only this hidden link. Your post, original date, likes and replies stay intact.",13,MUTED);add(holder,review);
+            confirm=button("Confirm link repair",()->request(true),true);add(holder,confirm);
+            cancel=button("Cancel repair",()->{preview=null;expires=0;outcome="";update();},false);add(holder,cancel);
+            notice=label("",13,MUTED);notice.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);add(holder,notice);
+            holder.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener(){
+                public void onViewAttachedToWindow(View v){}
+                public void onViewDetachedFromWindow(View v){preview=null;expires=0;}
+            });
+            update();
+        }
+        boolean current(){
+            return !destroyed&&root==screen&&holder.isAttachedToWindow()&&holder.isShown()&&viewer!=null&&
+                owner.equals(viewer.optString("id"))&&Contract.normalAccess(viewer)&&
+                (!viewer.has("visibility")||"public".equals(viewer.optString("visibility")));
+        }
+        void update(){
+            boolean ready=preview!=null;
+            disclosure.setVisibility(ready?View.GONE:View.VISIBLE);
+            check.setVisibility(ready?View.GONE:View.VISIBLE);
+            check.setEnabled(!working);check.setText(working?(confirming?"Repairing hidden link…":"Checking public link…"):"Repair hidden link privately");
+            address.setVisibility(ready?View.VISIBLE:View.GONE);address.setText(ready?"Verified public address: "+preview.url:"");
+            review.setVisibility(ready?View.VISIBLE:View.GONE);
+            confirm.setVisibility(ready?View.VISIBLE:View.GONE);confirm.setEnabled(ready&&!working);
+            cancel.setVisibility(ready?View.VISIBLE:View.GONE);cancel.setEnabled(!working);
+            notice.setText(outcome);notice.setVisibility(outcome.isEmpty()?View.GONE:View.VISIBLE);
+        }
+        String failureMessage(int code,boolean saving){
+            switch(code){
+                case 404:return "This post is no longer available for repair.";
+                case 409:return "This post changed or the repair expired. Review it and try again.";
+                case 422:return ComposeShareLinks.FAILURE;
+                case 429:return "Too many link conversions. Try again shortly.";
+                default:return saving?"Could not confirm the repair. Refresh your post before trying again.":ComposeShareLinks.FAILURE;
+            }
+        }
+        void request(boolean saving){
+            if(busy||working||!current())return;
+            if(saving&&(preview==null||android.os.SystemClock.elapsedRealtime()>=expires)){
+                preview=null;expires=0;outcome=failureMessage(409,true);update();return;
+            }
+            final String ticket=saving?preview.ticket:null;
+            // A confirmation consumes one ticket. Never retry automatically or accept arbitrary replacement text.
+            preview=null;expires=0;working=true;confirming=saving;outcome="";busy=true;update();
+            GiverApi client=api;status.setText(saving?"Repairing hidden link…":"Checking public link…");
+            executor.execute(()->{
+                JSONObject refreshed=null,saved=null;GiverApi.RepairPreview found=null;int errorCode=0;boolean signedOut=false;
+                try{
+                    refreshed=client.me();
+                    if(owner.equals(refreshed.optString("id"))&&Contract.normalAccess(refreshed)){
+                        if(saving)saved=client.confirmLinkRepair(postId,ticket);
+                        else found=client.previewLinkRepair(postId,true);
+                    }
+                }catch(GiverApi.Failure failure){errorCode=failure.status;signedOut=errorCode==401;}
+                catch(Exception ignored){errorCode=500;}
+                final JSONObject member=refreshed,repaired=saved;final GiverApi.RepairPreview result=found;
+                final int failure=errorCode;final boolean unauthorized=signedOut;
+                runOnUiThread(()->{
+                    if(destroyed)return;
+                    busy=false;status.setText("");
+                    if(client!=api||root!=screen||!holder.isAttachedToWindow())return;
+                    if(unauthorized||(member!=null&&!owner.equals(member.optString("id")))){viewer=null;loginScreen();status.setText("Please sign in again.");return;}
+                    if(member!=null){viewer=member;if(!Contract.normalAccess(member)){restrictedScreen();return;}}
+                    working=false;confirming=false;
+                    if(!current()){update();return;}
+                    if(!saving&&result!=null){
+                        preview=result;expires=android.os.SystemClock.elapsedRealtime()+120_000;
+                        holder.postDelayed(()->{
+                            if(preview==result&&android.os.SystemClock.elapsedRealtime()>=expires){preview=null;expires=0;outcome=failureMessage(409,false);update();}
+                        },120_001);
+                        update();return;
+                    }
+                    if(saving&&repaired!=null&&owner.equals(repaired.optJSONObject("author").optString("id"))){
+                        update();refreshPreservingPostScroll(after);
+                        Toast.makeText(MainActivity.this,"Hidden link repaired. Your original post is preserved.",Toast.LENGTH_LONG).show();return;
+                    }
+                    outcome=failureMessage(failure,saving);update();
+                });
+            });
+        }
+    }
+
     /** Draft-only consent UI shared by posts, replies, quotes and edits. No viewer-side short-link resolution. */
     private final class DraftLinkGuard {
         final EditText draft;
@@ -223,7 +415,7 @@ public final class MainActivity extends ComponentActivity {
         String outcome="";
         DraftLinkGuard(LinearLayout parent,EditText draft,Button submit){
             this.draft=draft;this.submit=submit;this.screen=root;this.owner=viewer==null?"":viewer.optString("id");
-            // A copied private share token must not be saved as view state or learned by the keyboard.
+            // Do not save copied private tokens as view state; request no personalized keyboard learning.
             draft.setSaveEnabled(false);
             draft.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
             draft.setImeOptions(draft.getImeOptions()|android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
@@ -319,7 +511,7 @@ public final class MainActivity extends ComponentActivity {
     @Override protected void onResume(){super.onResume();foreground=true;scheduleVideoScan();}
     @Override protected void onPause(){foreground=false;videoHandler.removeCallbacks(videoScan);for(VideoCard card:new java.util.ArrayList<>(videoCards))card.stop(false);super.onPause();}
     @Override protected void onDestroy() {
-        clearVideoCards();destroyed=true;profileEditor=null;photoPickerTarget=null; executor.shutdownNow(); avatarExecutor.shutdownNow(); super.onDestroy();
+        cancelAnchor();clearVideoCards();destroyed=true;profileEditor=null;photoPickerTarget=null; executor.shutdownNow(); avatarExecutor.shutdownNow(); super.onDestroy();
     }
     private int dp(float n) { return Math.round(n*getResources().getDisplayMetrics().density); }
     private LinearLayout column() { LinearLayout l=new LinearLayout(this); l.setOrientation(LinearLayout.VERTICAL); return l; }
@@ -398,7 +590,9 @@ public final class MainActivity extends ComponentActivity {
         if(password) e.setAutofillHints(View.AUTOFILL_HINT_PASSWORD);
         return e;
     }
-    private void screen(String title,boolean nav,boolean secure) {
+    private void screen(String title,boolean nav,boolean secure){screen(title,nav,secure,"screen:"+title);}
+    private void screen(String title,boolean nav,boolean secure,String key) {
+        if(!preservingScreen)cancelAnchor();postMarkers.clear();routeKey=key;
         clearVideoCards();profileEditor=null;photoPickerTarget=null;currentTitle=title;avatarExecutor.getQueue().clear();
         if(secure)getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);
@@ -429,6 +623,10 @@ public final class MainActivity extends ComponentActivity {
         });add(header,status);add(root,header);divider(root);
         scroll=new ScrollView(this);scroll.setFillViewport(true);scroll.setVerticalScrollBarEnabled(false);
         scroll.setOnScrollChangeListener((view,x,y,oldX,oldY)->scheduleVideoScan());
+        scroll.setOnTouchListener((view,event)->{
+            if(event.getActionMasked()==android.view.MotionEvent.ACTION_DOWN&&pendingAnchor!=null&&pendingAnchorRoot==root){cancelAnchor();scheduleVideoScan();}
+            return false;
+        });
         scroll.addOnLayoutChangeListener((view,l,t,r,b,ol,ot,or,ob)->scheduleVideoScan());
         content=column();content.setPadding(dp(12),dp(6),dp(12),dp(16));scroll.addView(content,new ScrollView.LayoutParams(-1,-2));
         root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
@@ -450,6 +648,7 @@ public final class MainActivity extends ComponentActivity {
             }catch(Exception e){
                 runOnUiThread(()->{
                     if(destroyed)return;busy=false;
+                    if(pendingAnchor!=null){cancelAnchor();scheduleVideoScan();}
                     if(e instanceof GiverApi.Failure && ((GiverApi.Failure)e).status==401 && viewer!=null){
                         viewer=null;loginScreen();status.setText("Please sign in again.");return;
                     }
@@ -467,7 +666,7 @@ public final class MainActivity extends ComponentActivity {
             return GiverApi.json("viewer",member,"result",work.run());},envelope->{
             JSONObject restricted=envelope.optJSONObject("restricted");
             if(restricted!=null){viewer=restricted;restrictedScreen();return;}
-            viewer=envelope.optJSONObject("viewer");JSONObject result=envelope.optJSONObject("result");if(result!=null)render.show(result);
+            viewer=envelope.optJSONObject("viewer");JSONObject result=envelope.optJSONObject("result");if(result!=null)render.show(result);restoreAfterRender();
         });
     }
     private void mutate(Task work,Runnable success) { authenticated(work,ignored->success.run()); }
@@ -512,7 +711,7 @@ public final class MainActivity extends ComponentActivity {
         add(content,button("Support",()->site("/support"),false));add(content,button("Delete account",this::deleteAccount,false));add(content,button("Sign out",this::logout,false));
     }
     private void home(){
-        screen("",true,false); refresh=this::home;
+        screen("",true,false,"home:"+tab+":"+canada); refresh=this::home;
         LinearLayout filters=row(content);pill(filters,"Latest",tab.equals("latest"),()->{tab="latest";home();});
         pill(filters,"Following",tab.equals("following"),()->{tab="following";home();});pill(filters,"Trending",false,this::trending);
         space(content,5);LinearLayout region=row(content);pill(region,"Anywhere",!canada,()->{canada=false;home();});
@@ -532,7 +731,7 @@ public final class MainActivity extends ComponentActivity {
             if(body.length()>2000){status.setText("Posts can be up to 2,000 characters.");return;}
             ComposeShareLinks.Inspection safe=ComposeShareLinks.inspect(body);
             if(safe.blocked){status.setText(ComposeShareLinks.WARNING);return;}
-            mutate(()->api.publish(safe.text,reply,quote),()->{draft.setText("");after.run();});
+            mutate(()->api.publish(safe.text,reply,quote),()->{draft.setText("");if(reply!=null||quote!=null)refreshPreservingPostScroll(after);else after.run();});
         },true);
         new DraftLinkGuard(box,draft,publish);
         composeActions.addView(publish,new LinearLayout.LayoutParams(-2,-2));add(box,composeActions);
@@ -543,7 +742,7 @@ public final class MainActivity extends ComponentActivity {
     }
     private void post(LinearLayout parent,JSONObject p,Runnable after){
         JSONObject author=p.optJSONObject("author");String id=p.optString("id"), handle=author.optString("handle");
-        LinearLayout box=card(parent);
+        LinearLayout box=card(parent);markPost(id,box);
         LinearLayout header=horizontal();header.setGravity(Gravity.TOP);
         String name=Contract.validHandle(handle)?author.optString("displayName","A member"):"A member";
         TextView avatar=label(name.isEmpty()?"?":name.substring(0,name.offsetByCodePoints(0,1)).toUpperCase(java.util.Locale.ROOT),20,TEXT);
@@ -572,6 +771,10 @@ public final class MainActivity extends ComponentActivity {
         String protectedBody=ComposeShareLinks.inspect(p.optString("body")).text;
         TextView body=label(protectedBody,17,TEXT);body.setLineSpacing(dp(2),1.04f);body.setTextIsSelectable(true);add(box,body);
         addVideoCard(box,protectedBody);
+        boolean ownPost=viewer!=null&&Contract.validId(viewer.optString("id"))&&viewer.optString("id").equals(author.optString("id"));
+        if(ownPost&&protectedBody.contains(ComposeShareLinks.PLACEHOLDER)&&
+            (!viewer.has("visibility")||"public".equals(viewer.optString("visibility"))))
+            new RepairLinkCard(box,id,viewer.optString("id"),after);
         if(!p.isNull("mediaId")||!p.isNull("giphyId")) { String review=p.optString("mediaReviewStatus","approved"); if(review.equals("approved")||review.equals("null")) add(box,label("Attachment playback is not yet supported in this Android beta.",13,MUTED)); else add(box,label("Attachment unavailable or awaiting safety review.",13,MUTED)); }
         JSONObject q=p.optJSONObject("quote");
         if(q!=null){LinearLayout quoted=card(box);quoted.setBackground(bordered(BG,10,LINE));if(Contract.visibleQuote(q)){
@@ -581,10 +784,10 @@ public final class MainActivity extends ComponentActivity {
         }else add(quoted,label("Original post unavailable.",14,MUTED));}
         JSONObject note=p.optJSONObject("contextNote");if(note!=null)add(box,label("Context note: "+ComposeShareLinks.inspect(note.optString("body")).text,14,MUTED));
         space(box,4);LinearLayout actions=horizontal();
-        compact(actions,"👍 "+p.optInt("likeCount"),p.isNull("reaction")?MUTED:ACCENT,()->mutate(()->api.react(id,"reaction",p.isNull("reaction")?"like":null),after));
-        compact(actions,p.optBoolean("boosted")?"↻ Undo":"↻ Boost",p.optBoolean("boosted")?ACCENT:MUTED,()->mutate(()->api.react(id,"boost",null),after));
+        compact(actions,"👍 "+p.optInt("likeCount"),p.isNull("reaction")?MUTED:ACCENT,()->mutate(()->api.react(id,"reaction",p.isNull("reaction")?"like":null),()->refreshPreservingPostScroll(after)));
+        compact(actions,p.optBoolean("boosted")?"↻ Undo":"↻ Boost",p.optBoolean("boosted")?ACCENT:MUTED,()->mutate(()->api.react(id,"boost",null),()->refreshPreservingPostScroll(after)));
         compact(actions,"Reply "+p.optInt("replyCount"),MUTED,()->inlineComposer(box,"Write a reply",id,null,after));
-        compact(actions,p.optBoolean("bookmarked")?"Saved":"Save",p.optBoolean("bookmarked")?ACCENT:MUTED,()->mutate(()->api.react(id,"bookmark",null),after));add(box,actions);
+        compact(actions,p.optBoolean("bookmarked")?"Saved":"Save",p.optBoolean("bookmarked")?ACCENT:MUTED,()->mutate(()->api.react(id,"bookmark",null),()->refreshPreservingPostScroll(after)));add(box,actions);
         divider(box);
         LinearLayout extra=horizontal();
         compact(extra,"Quote",MUTED,()->inlineComposer(box,"Quote post",null,id,after));
@@ -594,9 +797,9 @@ public final class MainActivity extends ComponentActivity {
             extra.addView(edit,new LinearLayout.LayoutParams(0,dp(48),1));
             edit.postDelayed(()->edit.setVisibility(View.GONE),remaining);
         }
-        if(viewer!=null && author.optString("id").equals(viewer.optString("id")))compact(extra,"Delete",ACCENT,()->confirm("Delete post?","This removes the post from Giv’er.",()->mutate(()->{api.deletePost(id);return new JSONObject();},after)));
+        if(viewer!=null && author.optString("id").equals(viewer.optString("id")))compact(extra,"Delete",ACCENT,()->confirm("Delete post?","This removes the post from Giv’er.",()->mutate(()->{api.deletePost(id);return new JSONObject();},()->refreshPreservingPostScroll(after))));
         else compact(extra,"Report",MUTED,()->report("post",id));
-        if(Contract.validHandle(handle) && viewer!=null && !handle.equals(viewer.optString("handle")))compact(extra,"Block",MUTED,()->confirm("Block @"+handle+"?","This will restrict interactions with this account.",()->mutate(()->{api.relate(handle,"block");return new JSONObject();},this::home)));add(box,extra);
+        if(Contract.validHandle(handle) && viewer!=null && !handle.equals(viewer.optString("handle")))compact(extra,"Block",MUTED,()->confirm("Block @"+handle+"?","This will restrict interactions with this account.",()->mutate(()->{api.relate(handle,"block");return new JSONObject();},()->refreshPreservingPostScroll(this::home))));add(box,extra);
     }
     private void loadPortrait(FrameLayout target,JSONObject author,String handle){
         String avatarId=author.optString("avatarId","");if(!Contract.validHandle(handle)||!Contract.validId(avatarId)||viewer==null)return;
@@ -647,7 +850,7 @@ public final class MainActivity extends ComponentActivity {
                     if(failure.getMessage().contains("Confirm before publishing"))runOnUiThread(()->pii.setVisibility(View.VISIBLE));
                     throw failure;
                 }
-            },after);
+            },()->refreshPreservingPostScroll(after));
         },true);DraftLinkGuard links=new DraftLinkGuard(form,draft,save);add(form,save);
         add(form,button("Cancel edit",()->{card.removeView(form);setVideoEditing(card,false);},false));
         form.postDelayed(()->{links.expire();add(form,label("The five-minute editing window has closed.",13,MUTED));},remaining);
@@ -658,14 +861,14 @@ public final class MainActivity extends ComponentActivity {
         LinearLayout wrap=column();wrap.setTag(tag);add(card,wrap);composer(wrap,hint,reply,quote,after);
     }
     private void thread(String id){
-        if(!Contract.validId(id))return;screen("Conversation",true,false);refresh=()->thread(id);
+        if(!Contract.validId(id))return;screen("Conversation",true,false,"thread:"+id);refresh=()->thread(id);
         authenticated(()->api.thread(id),r->{JSONObject parent=r.optJSONObject("parent");if(Contract.visiblePost(parent))post(content,parent,refresh);
             JSONObject p=r.optJSONObject("post");if(!Contract.visiblePost(p)){add(content,label("Post unavailable.",16,MUTED));return;}post(content,p,refresh);
             add(content,heading("Replies"));renderPosts(content,r.optJSONArray("replies"),refresh);});
     }
-    private void saved(){screen("Saved",true,false);refresh=this::saved;authenticated(()->api.get("/api/bookmarks"),r->renderPosts(content,r.optJSONArray("posts"),this::saved));}
+    private void saved(){screen("Saved",true,false,"saved");refresh=this::saved;authenticated(()->api.get("/api/bookmarks"),r->renderPosts(content,r.optJSONArray("posts"),this::saved));}
     private void profile(String handle,JSONObject expected){
-        if(!Contract.validHandle(handle))return;screen("Profile",true,false);refresh=()->profile(handle,expected);
+        if(!Contract.validHandle(handle))return;screen("Profile",true,false,"profile:"+handle);refresh=()->profile(handle,expected);
         authenticated(()->api.profile(handle),r->{JSONObject p=r.optJSONObject("profile");
             if(p==null||(expected!=null&&!Contract.openedActorMatches(p,expected))){add(content,label("This profile is unavailable.",16,MUTED));return;}
             boolean own=viewer!=null&&Contract.validId(viewer.optString("id"))&&viewer.optString("id").equals(p.optString("id"))&&
@@ -705,7 +908,7 @@ public final class MainActivity extends ComponentActivity {
                     if(pinned)add(content,label("📌 Pinned post",14,MUTED));
                     if(own&&p.optBoolean("pinning")&&Contract.validId(id)&&author!=null&&viewer.optString("id").equals(author.optString("id"))&&item.isNull("replyToId")){
                         add(content,button(pinned?"Unpin from profile":"Pin to profile",
-                            ()->mutate(()->api.request(pinned?"DELETE":"POST","/api/posts/"+id+"/pin",new JSONObject(),true),refresh),false));
+                            ()->mutate(()->api.request(pinned?"DELETE":"POST","/api/posts/"+id+"/pin",new JSONObject(),true),()->refreshPreservingPostScroll(refresh)),false));
                     }
                     post(content,item,refresh);
                 }
@@ -836,14 +1039,25 @@ public final class MainActivity extends ComponentActivity {
             String h=person.optString("handle");if(Contract.validHandle(h))add(parent,button(person.optString("displayName")+" @"+h,()->profile(h,null),false));}
     }
     private void searchScreen(){
-        screen("Search",true,false);EditText input=field("Search people and posts",1,false);add(content,input);LinearLayout results=column();
+        screen("Search",true,false,"search");EditText input=field("Search people and posts",1,false);add(content,input);LinearLayout results=column();
         add(content,button("Search",()->{String q=input.getText().toString().trim();if(q.isEmpty())return;
-            authenticated(()->api.get("/api/search?q="+GiverApi.query(q)),r->{results.removeAllViews();people(results,r.optJSONArray("people"));renderPosts(results,r.optJSONArray("posts"),this::searchScreen);});},true));add(content,results);
+            cancelAnchor();routeKey="search:"+q;scroll.scrollTo(0,0);loadSearchResults(results,q);
+        },true));add(content,results);
+    }
+    private void loadSearchResults(LinearLayout results,String query){
+        authenticated(()->api.get("/api/search?q="+GiverApi.query(query)),r->{
+            results.removeAllViews();people(results,r.optJSONArray("people"));
+            renderPosts(results,r.optJSONArray("posts"),()->loadSearchResults(results,query));
+        });
     }
     private void trending(){screen("Trending in Canada",true,false);authenticated(()->api.get("/api/discovery"),r->{
         JSONArray tags=r.optJSONArray("tags");if(tags!=null)for(int i=0;i<tags.length();i++){JSONObject t=tags.optJSONObject(i);if(t==null)continue;String tag=t.optString("tag");
-            add(content,button("#"+tag,()->{screen("#"+tag,true,false);authenticated(()->api.get("/api/discovery?topic="+GiverApi.query(tag)),x->renderPosts(content,x.optJSONArray("posts"),this::trending));},false));}
+            add(content,button("#"+tag,()->topic(tag),false));}
         add(content,heading("Suggested accounts"));people(content,r.optJSONArray("people"));});
+    }
+    private void topic(String tag){
+        screen("#"+tag,true,false,"topic:"+tag);
+        authenticated(()->api.get("/api/discovery?topic="+GiverApi.query(tag)),x->renderPosts(content,x.optJSONArray("posts"),()->topic(tag)));
     }
     private void alerts(){
         screen("Notifications",true,false);authenticated(()->api.get("/api/notifications?followers=1&radar=1"),r->{
