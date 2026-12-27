@@ -112,6 +112,7 @@ function applySecurityHeaders(response: NextResponse, nonce: string) {
     "object-src 'none'",
     "base-uri 'self'",
     "form-action 'self'",
+    "frame-src 'self' https://www.facebook.com/plugins/video.php https://www.instagram.com/p/ https://www.instagram.com/reel/",
     "frame-ancestors 'none'",
   ].join("; ");
 

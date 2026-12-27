@@ -75,6 +75,14 @@ export default async function CharterPage() {
         <a href="https://www.youtube.com/t/terms" rel="noreferrer"> YouTube Terms of Service</a>.
         You can decline to load the player and open the link externally instead. Giv’er does not upload or
         modify YouTube videos or sign you into Google.</p>
+      <h2>Optional Facebook and Instagram embeds</h2>
+      <p>Direct Facebook video and Instagram post links may offer an optional player. Nothing is requested
+        from Meta merely because a post contains one of these links by default. You can choose to load an individual player or enable automatic external videos for this account on this browser. The preference is local, can be disabled in Privacy, and respects browser privacy signals. In either mode, your
+        browser connects directly to the external service. Meta may receive your IP address, request
+        information, existing Meta cookies, and playback activity under its <a href="https://www.facebook.com/privacy/policy/" rel="noreferrer">privacy policy</a>.
+        Giv’er does not send your Giv’er account details, download or store the linked video, run Meta
+        scripts in Giv’er itself, or sign you into Meta. You can close the player at any time or open
+        the original link instead. The external provider controls whether content is available to embed.</p>
       <h2>Anti-doxxing and anti-harassment</h2>
       <ul>
         <li>Posting personal phone numbers, government ID-like numbers, or street addresses is against the rules.</li>
