@@ -139,16 +139,19 @@ final class ProfileEditorUITests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = ["--giver-preview","--giver-preview-privacy"]
         app.launch()
-        let toggle = app.switches["Hide Crew and Crowd lists"].firstMatch
+        let toggle = app.switches["privacy-hide-follow-lists"].firstMatch
         if !toggle.waitForExistence(timeout:15) { app.swipeUp() }
         XCTAssertTrue(toggle.waitForExistence(timeout:10))
         if !toggle.isHittable { app.swipeUp() }
+        XCTAssertTrue(toggle.isHittable && toggle.isEnabled)
         let oldValue = toggle.value as? String
-        toggle.tap()
+        toggle.coordinate(withNormalizedOffset:CGVector(dx:0.92,dy:0.5)).tap()
+        let changed = XCTNSPredicateExpectation(predicate:NSPredicate(format:"value != %@",oldValue ?? "0"),object:toggle)
+        XCTAssertEqual(XCTWaiter.wait(for:[changed],timeout:10),.completed)
         XCTAssertNotEqual(toggle.value as? String,oldValue)
         let save = app.buttons["save-privacy-settings"].firstMatch
         for _ in 0..<3 where !save.isHittable { app.swipeUp() }
-        XCTAssertTrue(save.isHittable)
+        XCTAssertTrue(save.isHittable && save.isEnabled)
         save.tap()
         XCTAssertTrue(app.staticTexts["Privacy settings saved."].waitForExistence(timeout:15))
         let approve = app.buttons["approve-follow-request-mayar"].firstMatch

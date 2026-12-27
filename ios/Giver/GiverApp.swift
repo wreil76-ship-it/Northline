@@ -3313,6 +3313,7 @@ private struct NativePrivacyPreferencesPanel: View {
     @State private var loading = false
     @State private var notice: String?
     @State private var requestNotice: String?
+    @State private var loadedAccount: String?
     private var eligible: Bool { model.member?.id == member.id && model.member?.agePolicy?.restricted != true }
     var body: some View {
         Group {
@@ -3323,7 +3324,9 @@ private struct NativePrivacyPreferencesPanel: View {
                     Text("Public").tag("public")
                     Text("Approved followers only").tag("approved")
                 }.accessibilityIdentifier("privacy-visibility")
-                Toggle("Hide Crew and Crowd lists",isOn:value.hideFollowLists)
+                Toggle("Hide Crew and Crowd lists",isOn:Binding(
+                    get:{draft?.hideFollowLists ?? current.hideFollowLists},set:{draft?.hideFollowLists = $0}))
+                    .accessibilityIdentifier("privacy-hide-follow-lists")
                 Toggle("Opt out of public search indexing",isOn:Binding(
                     get:{!(draft ?? current).searchIndexable},set:{v in draft?.searchIndexable = !v}))
                 Picker("Who can mention you",selection:value.mentionPolicy) {
@@ -3370,9 +3373,13 @@ private struct NativePrivacyPreferencesPanel: View {
             Button("Refresh follow requests") { Task { await loadRequests() } }.disabled(loading || busy)
         }.disabled(!eligible || busy)
         }
-        .task(id:member.id) { await load() }
+        .task(id:member.id) {
+            guard loadedAccount != member.id else { return }
+            loadedAccount = member.id
+            await load()
+        }
         .onChange(of:eligible) { _,value in
-            if !value { original = nil; draft = nil; requests = nil; notice = nil; requestNotice = nil }
+            if !value { original = nil; draft = nil; requests = nil; notice = nil; requestNotice = nil; loadedAccount = nil }
         }
     }
     private func load() async {
