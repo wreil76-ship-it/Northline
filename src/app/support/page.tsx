@@ -30,6 +30,15 @@ export default function SupportPage() {
         use the in-app reporting controls or email <a href="mailto:wreil76@gmail.com?subject=Giv%27er%20child%20safety%20concern">Giv’er Support</a>.
         Share only the minimum necessary context; do not download, save, forward or attach suspected illegal material.
         If a child is in immediate danger, contact local emergency services.</p>
+      <h2>External videos</h2>
+      <p>On supported versions of Giv’er, Facebook, Instagram and TikTok links can offer optional official players.
+        To watch one, choose Load. To automatically load players in view where supported, open Privacy
+        (Privacy &amp; Security on iPhone) and choose whether to allow Facebook and Instagram or TikTok separately.
+        Both choices are off by default. TikTok stays off when only Facebook and Instagram are enabled.
+        You can change the choices on each account and device at any time.</p>
+      <p>If a player is blank or unavailable, use Retry player where offered, close it, or choose Open original
+        to visit the provider. Some videos are private or restricted and cannot play inside Giv’er.
+        Read about what external players may share with the provider in our <Link href="/charter#external-videos">Privacy &amp; Safety Charter</Link>.</p>
       <h2>Privacy and account deletion</h2>
       <p>Read the <Link href="/charter">Privacy &amp; Safety Charter</Link>. To permanently delete your account,
         sign in and open Privacy, then choose Delete account and confirm your handle.

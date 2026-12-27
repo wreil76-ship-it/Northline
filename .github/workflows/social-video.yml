@@ -4,6 +4,8 @@ on:
     paths:
       - 'src/lib/social-video.ts'
       - 'src/lib/facebook-share.ts'
+      - 'src/lib/tiktok-share.ts'
+      - 'src/app/api/tiktok/**'
       - 'src/app/api/facebook/**'
       - 'src/components/SocialVideoCard.tsx'
       - 'src/components/ExternalVideoPreference.tsx'
@@ -12,6 +14,7 @@ on:
       - 'src/proxy.ts'
       - 'src/app/globals.css'
       - 'src/app/charter/page.tsx'
+      - 'src/app/support/page.tsx'
       - 'scripts/verify-social-video.mjs'
       - '.github/workflows/social-video.yml'
 permissions:

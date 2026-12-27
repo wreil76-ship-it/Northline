@@ -1,4 +1,4 @@
-// Synthetic content only. All external requests are intercepted, never sent to Meta.
+// Synthetic content only. All external requests are intercepted; no real provider media is loaded.
 import assert from "node:assert/strict";
 import {parseSocialVideo,firstSocialVideo} from "../src/lib/social-video.ts";
 import {stripTypeScriptTypes} from "node:module";
@@ -14,6 +14,10 @@ import {createRequire} from "node:module";
 
 const fb="https://www.facebook.com/synthetic/videos/123456789012345/?tracking=synthetic-only";
 const ig="https://www.instagram.com/reel/Synthetic123/?igsh=synthetic-only";
+const tt="https://www.tiktok.com/@synthetic.video/video/1234567890123456789";
+const ttShort="https://vm.tiktok.com/SyntheticTt123/?tracking=synthetic-only";
+const ttUnavailable="https://vt.tiktok.com/UnavailableTt123/";
+const ttId="1234567890123456789";
 for(const url of [fb,"https://www.facebook.com/reel/123456789012345","https://m.facebook.com/watch/?v=123456789012345",ig,"https://instagram.com/p/Synthetic123"]){
   const v=parseSocialVideo(url);assert.ok(v,url);assert.ok(!v.frame.includes("synthetic-only"));
   assert.equal(new URL(v.frame).hostname,v.provider==="Facebook"?"www.facebook.com":"www.instagram.com");
@@ -57,6 +61,43 @@ assert.equal(await resolveFacebookShare(short,async(_url,opts)=>opts.method==="H
   ?new Response(null,{status:302,headers:{location:canonical}})
   :Response.json({error:{message:"not public"}},{status:400})),null);
 
+// TikTok's documented /player/v1/{post_id} URL, consent-independent parsing only.
+for(const u of [tt,tt+"?playlist=not-forwarded&tracking=synthetic-only",tt.replace("www.","")+"/"]){
+  const v=parseSocialVideo(u);assert.equal(v.provider,"TikTok");assert.equal(v.url,tt);
+  const f=new URL(v.frame);assert.equal(f.origin,"https://www.tiktok.com");assert.equal(f.pathname,"/player/v1/"+ttId);
+  assert.equal(f.searchParams.get("autoplay"),"0");assert.equal(f.searchParams.get("controls"),"1");
+  assert.ok(!f.searchParams.has("playlist")&&!v.frame.includes("synthetic-only"));
+}
+for(const u of [ttShort,ttUnavailable,"https://www.tiktok.com/t/SyntheticTt123/?tracking=strip","https://tiktok.com/t/SyntheticTt123/"]){
+  const v=parseSocialVideo(u);assert.equal(v.provider,"TikTok");assert.ok(v.short);assert.equal(v.frame,"");assert.ok(!v.url.includes("?"));
+}
+for(const u of ["http://vm.tiktok.com/SyntheticTt123/","https://vm.tiktok.com.evil.invalid/SyntheticTt123/","https://evil@vm.tiktok.com/SyntheticTt123/","https://www.tiktok.com:8443/@foo/video/123","https://www.tiktok.com/@foo/photo/123","https://www.tiktok.com/@foo/live","https://www.tiktok.com/player/v1/123","https://www.tiktok.com/@foo/video/1%2F2","https://vt.tiktok.com/redirect/abc","https://www.tiktok.com/@foo/video/123/photo","https://www.tiktok.com/@foo/video/abc","https://vm.tiktok.com/abc","https://m.tiktok.com/@foo/video/123","https://example.invalid/?u="+tt])assert.equal(parseSocialVideo(u),null,u);
+assert.equal(firstSocialVideo("Nested https://evil.invalid/?next="+tt),null);
+assert.equal(firstSocialVideo("A post ("+tt+").").provider,"TikTok");
+const ttSource=await readFile("src/lib/tiktok-share.ts","utf8");
+const ttModule=stripTypeScriptTypes(ttSource,{mode:"strip"}).replace('"./social-video"',JSON.stringify(pathToFileURL(resolve("src/lib/social-video.ts")).href));
+const {resolveTikTokShare}=await import("data:text/javascript;base64,"+Buffer.from(ttModule).toString("base64"));
+const ttMetadata={provider_name:"TikTok",type:"video",embed_product_id:ttId,html:'<iframe src="https://www.tiktok.com/player/v1/'+ttId+'?autoplay=1&amp;muted=1"></iframe>'};
+const ttCalls=[];
+const ttResolved=await resolveTikTokShare(ttShort,async(url,opts)=>{
+  ttCalls.push(url);assert.equal(opts.redirect,"manual");assert.equal(opts.credentials,"omit");assert.equal(opts.referrerPolicy,"no-referrer");
+  if(opts.method==="HEAD")return new Response(null,{status:302,headers:{location:url.includes("vm.tiktok.com")?"https://www.tiktok.com/t/Intermediate123/?tracking=strip":tt+"?tracking=strip"}});
+  assert.equal(new URL(url).origin,"https://www.tiktok.com");assert.equal(new URL(url).pathname,"/oembed");
+  assert.equal(new URL(url).searchParams.get("url"),tt);return Response.json(ttMetadata);
+});
+assert.equal(ttResolved.url,tt);assert.equal(new URL(ttResolved.frame).searchParams.get("autoplay"),"0");
+assert.deepEqual(ttCalls.slice(0,2),["https://vm.tiktok.com/SyntheticTt123/","https://www.tiktok.com/t/Intermediate123/"]);
+for(const location of ["https://127.0.0.1/@x/video/12","https://evil.invalid/@x/video/12","https://www.tiktok.com/login","https://www.tiktok.com/@foo/photo/123","https://www.facebook.com/reel/123","https://vm.tiktok.com/SyntheticTt123/","https://www.tiktok.com:8443/@foo/video/123"]){
+  let n=0;assert.equal(await resolveTikTokShare(ttShort,async()=>{n++;return new Response(null,{status:302,headers:{location}});}),null);assert.equal(n,1);
+}
+for(const meta of [null,{...ttMetadata,type:"photo"},{...ttMetadata,embed_product_id:"1"},{...ttMetadata,html:'<iframe src="https://evil.invalid/player/v1/'+ttId+'"></iframe>'},{...ttMetadata,html:'<iframe src="https://www.tiktok.com/player/v1/1"></iframe>'}]){
+  assert.equal(await resolveTikTokShare(ttShort,async(_u,o)=>o.method==="HEAD"?new Response(null,{status:302,headers:{location:tt}}):Response.json(meta)),null);
+}
+// Official legacy oEmbed blockquote is validated as metadata only, never rendered.
+const oldTT=await resolveTikTokShare(ttShort,async(_u,o)=>o.method==="HEAD"?new Response(null,{status:302,headers:{location:tt}}):Response.json({provider_name:"TikTok",type:"video",html:'<blockquote class="tiktok-embed" cite="'+tt+'" data-video-id="'+ttId+'"></blockquote><script src="https://www.tiktok.com/embed.js"></script>'}));
+assert.equal(oldTT.url,tt);assert.ok(!oldTT.frame.includes("embed.js"));
+assert.equal(await resolveTikTokShare(ttShort,async(_u,o)=>o.method==="HEAD"?new Response(null,{status:302,headers:{location:tt}}):Response.json({...ttMetadata,html:"x".repeat(66000)})),null);
+
 const dir=await mkdtemp(join(tmpdir(),"giver-embed-test-"));
 const db=new PGlite(join(dir,"db"));const users={},tokens={},posts={};
 try{
@@ -71,7 +112,7 @@ try{
     await db.query("insert into sessions(user_id,token_hash) values($1,$2)",[users[h],createHash("sha256").update(tokens[h]).digest("hex")]);
   }
   for(const [kind,body,hidden,removed] of [
-    ["fb",fb,false,false],["ig",ig,false,false],["short",short,false,false],["mobileRedirect",mobileShort,false,false],["blank",blankVideo,false,false],["failedShort","https://www.facebook.com/share/v/Unavailable123/",false,false],["unsupported","https://facebook.com/share/p/Unknown123/",false,false],
+    ["fb",fb,false,false],["ig",ig,false,false],["tt",tt,false,false],["ttShort",ttShort,false,false],["ttUnavailable",ttUnavailable,false,false],["ttHidden",tt,true,false],["ttRemoved",tt,false,true],["ttImpostor","https://tiktok.com.evil.invalid/@foo/video/123",false,false],["short",short,false,false],["mobileRedirect",mobileShort,false,false],["blank",blankVideo,false,false],["failedShort","https://www.facebook.com/share/v/Unavailable123/",false,false],["unsupported","https://facebook.com/share/p/Unknown123/",false,false],
     ["impostor","https://facebook.com.evil.invalid/reel/123456789012345",false,false],
     ["hidden",fb,true,false],["removed",ig,false,true],["two",fb+" "+ig,false,false]
   ])posts[kind]=(await db.query("insert into posts(author_id,body,hidden,removed) values($1,$2,$3,$4) returning id",[users.author,body,hidden,removed])).rows[0].id;
@@ -89,10 +130,10 @@ try{
   browser=await chromium.launch({headless:true,args:["--no-sandbox","--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1, EXCLUDE localhost"]});
   const context=await browser.newContext({viewport:{width:390,height:844},isMobile:true,hasTouch:true,deviceScaleFactor:1});
   await context.addCookies([{name:"nl_session",value:tokens.reader,url:base}]);
-  const external=[];const resolves=[];
+  const external=[];const resolves=[];const ttResolves=[];
   await context.route("**/*",async route=>{
     const request=route.request(),url=new URL(request.url());
-    if(url.origin===base){if(url.pathname==="/api/facebook/resolve-share"){resolves.push(request.postDataJSON());return route.fulfill({json:{url:resolves.at(-1).url.includes("Unavailable123")?null:resolves.at(-1).url.includes("MobileRedirect123")?mobileCanonical:canonical}});}return route.continue();}
+    if(url.origin===base){if(url.pathname==="/api/tiktok/resolve-share"){ttResolves.push(request.postDataJSON());return route.fulfill({json:{url:ttResolves.at(-1).url.includes("UnavailableTt")?null:tt}});}if(url.pathname==="/api/facebook/resolve-share"){resolves.push(request.postDataJSON());return route.fulfill({json:{url:resolves.at(-1).url.includes("Unavailable123")?null:resolves.at(-1).url.includes("MobileRedirect123")?mobileCanonical:canonical}});}return route.continue();}
     external.push({url:request.url(),headers:await request.allHeaders()});
     if(url.hostname==="www.facebook.com"&&url.pathname==="/plugins/post.php"&&url.searchParams.get("href")===mobileCanonical){
       // Reproduce Meta's real mobile redirect: official /post.php -> mobile /video.php.
@@ -104,6 +145,7 @@ try{
     }
     if(url.hostname==="www.facebook.com"&&url.searchParams.get("href")===blankVideo)return route.fulfill({status:200,contentType:"text/html",body:"<!doctype html><html><body></body></html>"});
     if(url.hostname==="m.facebook.com"&&url.pathname==="/plugins/video.php")return route.fulfill({status:200,contentType:"text/html",body:"<!doctype html><html><body>Mobile redirect succeeded (no remote video)</body></html>"});
+    if(url.hostname==="www.tiktok.com"&&url.pathname==="/player/v1/"+ttId)return route.fulfill({status:200,contentType:"text/html",body:`<!doctype html><html><body>TikTok synthetic player (no remote video)<button onclick="parent.postMessage({type:\u0027onPlayerError\u0027,\u0027x-tiktok-player\u0027:true},\u0027*\u0027)">Simulate provider error</button></body></html>`});
     if(["www.facebook.com","www.instagram.com"].includes(url.hostname))return route.fulfill({status:200,contentType:"text/html",body:"<!doctype html><html><body>Synthetic embed fixture (no remote video)</body></html>"});
     return route.abort();
   });
@@ -111,8 +153,8 @@ try{
   async function open(kind){return page.goto(base+"/p/"+posts[kind]);}
   for(const [kind,provider] of [["fb","Facebook"],["ig","Instagram"]]){
     const res=await open(kind),csp=res.headers()["content-security-policy"];
-    assert.match(csp,/frame-src 'self' https:\/\/www\.facebook\.com\/plugins\/video\.php https:\/\/www\.facebook\.com\/plugins\/post\.php https:\/\/m\.facebook\.com\/plugins\/video\.php https:\/\/www\.instagram\.com\/p\/ https:\/\/www\.instagram\.com\/reel\//);
-    assert.ok(!/script-src[^;]*facebook|script-src[^;]*instagram|connect-src[^;]*facebook|connect-src[^;]*instagram/.test(csp));
+    assert.match(csp,/frame-src 'self' https:\/\/www\.facebook\.com\/plugins\/video\.php https:\/\/www\.facebook\.com\/plugins\/post\.php https:\/\/m\.facebook\.com\/plugins\/video\.php https:\/\/www\.instagram\.com\/p\/ https:\/\/www\.instagram\.com\/reel\/ https:\/\/www\.tiktok\.com\/player\/v1\//);
+    assert.ok(!/script-src[^;]*(facebook|instagram|tiktok)|connect-src[^;]*(facebook|instagram|tiktok)/.test(csp));
     const card=page.getByRole("region",{name:provider+" shared content"});await card.waitFor();
     const btn=card.getByRole("button",{name:"Load "+provider+" "+(provider==="Facebook"?"video":"post")});await btn.waitFor();
     assert.equal(await card.locator("iframe").count(),0);assert.equal(external.length,kind==="fb"?0:1);
@@ -130,7 +172,7 @@ try{
     assert.ok(await card.getByRole("link",{name:"Open original",exact:false}).isVisible());
     await card.getByRole("button",{name:"Close player"}).tap();assert.equal(await card.locator("iframe").count(),0);
   }
-  for(const kind of ["unsupported","impostor","hidden","removed"]){
+  for(const kind of ["unsupported","impostor","hidden","removed","ttHidden","ttRemoved","ttImpostor"]){
     await open(kind);await page.waitForTimeout(300);
     assert.equal(await page.locator(".social-video-card").count(),0,kind);
   }
@@ -140,6 +182,8 @@ try{
   const token=(await context.cookies(base)).find(c=>c.name==="nl_csrf")?.value;assert.ok(token);
   assert.equal((await context.request.post(base+"/api/facebook/resolve-share",{headers:{origin:base,"x-csrf-token":decodeURIComponent(token)},data:{url:"https://evil.invalid/share/v/Bad123"}})).status(),400);
   assert.equal((await context.request.post(base+"/api/facebook/resolve-share",{headers:{origin:base},data:{url:short}})).status(),403);
+  for(const invalid of [tt,"https://evil.invalid/Synthetic123/",short])assert.equal((await context.request.post(base+"/api/tiktok/resolve-share",{headers:{origin:base,"x-csrf-token":decodeURIComponent(token)},data:{url:invalid}})).status(),400);
+  assert.equal((await context.request.post(base+"/api/tiktok/resolve-share",{headers:{origin:base},data:{url:ttShort}})).status(),403);
   await open("short");const shortCard=page.getByRole("region",{name:"Facebook shared content"});await shortCard.waitFor();
   assert.equal(resolves.length,0);assert.equal(await shortCard.locator("iframe").count(),0);
   await shortCard.getByRole("button",{name:"Load Facebook video"}).tap();
@@ -168,20 +212,95 @@ try{
   assert.ok(await blankCard.getByRole("link",{name:"Open original",exact:false}).isVisible());
   await blankCard.getByRole("button",{name:"Close player"}).tap();assert.equal(await blankCard.locator("iframe").count(),0);
   // Opt-in once, automatically load visible supported content on subsequent pages.
-  await open("fb");await page.getByRole("button",{name:"Always show external videos"}).waitFor();
-  await page.getByRole("button",{name:"Always show external videos"}).tap();
+  await open("fb");await page.getByRole("button",{name:"Always show Facebook and Instagram videos"}).waitFor();
+  await page.getByRole("button",{name:"Always show Facebook and Instagram videos"}).tap();
   const auto=page.locator("iframe[title='Facebook embedded content']");await auto.waitFor();
   await page.frameLocator("iframe[title='Facebook embedded content']").getByText("Synthetic embed fixture (no remote video)").waitFor();
   assert.match(await auto.getAttribute("src"),/autoplay=true/);
   await page.getByRole("button",{name:"Close player"}).tap();assert.equal(await auto.count(),0);
   await open("short");await page.frameLocator("iframe[title='Facebook embedded content']").getByText("Synthetic embed fixture (no remote video)").waitFor();
   await open("ig");await page.frameLocator("iframe[title='Instagram embedded content']").getByText("Synthetic embed fixture (no remote video)").waitFor();
+  // Prior Meta consent is separate: TikTok still makes no request until chosen.
+  assert.equal(await page.evaluate(id=>localStorage.getItem("giver-external-video-v1:"+id),users.reader),"1");
+  assert.equal(await page.evaluate(id=>localStorage.getItem("giver-tiktok-video-v1:"+id),users.reader),null);
+  const beforeTT=external.length;
+  await open("tt");const ttCard=page.getByRole("region",{name:"TikTok shared content"});await ttCard.getByRole("button",{name:"Load TikTok video"}).waitFor();
+  assert.equal(await ttCard.locator("iframe").count(),0);assert.equal(external.length,beforeTT);
+  await ttCard.getByRole("button",{name:"Load TikTok video"}).tap();
+  const ttFrame=ttCard.locator("iframe");await page.frameLocator("iframe[title='TikTok embedded content']").getByText("TikTok synthetic player (no remote video)").waitFor();
+  assert.equal(new URL(await ttFrame.getAttribute("src")).searchParams.get("autoplay"),"0");
+  assert.ok(!(await ttFrame.getAttribute("allow")).includes("autoplay"));
+  assert.equal(await ttFrame.getAttribute("referrerpolicy"),"no-referrer");
+  assert.ok(!(await ttFrame.getAttribute("sandbox")).includes("allow-top-navigation"));
+  assert.ok(!external.at(-1).headers.referer&&!external.at(-1).headers.cookie?.includes("nl_session"));
+  await page.frameLocator("iframe[title='TikTok embedded content']").getByRole("button",{name:"Simulate provider error"}).tap();
+  await ttCard.getByText("This player could not be loaded. Retry or use Open original.").waitFor();
+  assert.equal(await ttFrame.count(),0);assert.ok(await ttCard.getByRole("link",{name:"Open original",exact:false}).isVisible());
+  await ttCard.getByRole("button",{name:"Retry player"}).tap();
+  await page.frameLocator("iframe[title='TikTok embedded content']").getByText("TikTok synthetic player (no remote video)").waitFor();
+  await ttCard.getByRole("button",{name:"Close player"}).tap();assert.equal(await ttFrame.count(),0);
+  await open("ttShort");await ttCard.getByRole("button",{name:"Load TikTok video"}).waitFor();
+  assert.equal(ttResolves.length,0);
+  await ttCard.getByRole("button",{name:"Load TikTok video"}).tap();
+  await page.frameLocator("iframe[title='TikTok embedded content']").getByText("TikTok synthetic player (no remote video)").waitFor();
+  assert.deepEqual(ttResolves[0],{url:"https://vm.tiktok.com/SyntheticTt123/"});
+  await open("ttUnavailable");await ttCard.getByRole("button",{name:"Load TikTok video"}).tap();
+  await ttCard.getByText("TikTok did not provide a public embed for this link. Use Open original.").waitFor();
+  assert.equal(await page.locator("iframe").count(),0);
+  // Explicit persisted opt-in loads only the TikTok player, which is still manual Play.
+  await open("tt");await ttCard.getByRole("button",{name:"Always show TikTok videos"}).tap();
+  await page.frameLocator("iframe[title='TikTok embedded content']").getByText("TikTok synthetic player (no remote video)").waitFor();
+  assert.equal(new URL(await ttFrame.getAttribute("src")).searchParams.get("autoplay"),"0");
+  assert.ok(!(await ttFrame.getAttribute("allow")).includes("autoplay"));
   await page.goto(base+"/settings");
-  const pref=page.getByRole("checkbox",{name:"Always show external videos"});await pref.waitFor();assert.equal(await pref.isChecked(),true);await pref.uncheck();
+  const pref=page.getByRole("checkbox",{name:"Always show Facebook and Instagram videos"}),ttPref=page.getByRole("checkbox",{name:"Always show TikTok videos"});
+  await pref.waitFor();assert.equal(await pref.isChecked(),true);assert.equal(await ttPref.isChecked(),true);
+  await pref.uncheck();assert.equal(await ttPref.isChecked(),true);
   const count=external.length;await open("fb");await page.getByRole("button",{name:"Load Facebook video"}).waitFor();assert.equal(await page.locator("iframe").count(),0);assert.equal(external.length,count);
+  await open("tt");await page.frameLocator("iframe[title='TikTok embedded content']").getByText("TikTok synthetic player (no remote video)").waitFor();
+  // Different Giv’er account in the same browser does not inherit reader's opt-in.
+  await context.addCookies([{name:"nl_session",value:tokens.author,url:base}]);
+  await open("tt");await ttCard.getByRole("button",{name:"Load TikTok video"}).waitFor();assert.equal(await ttFrame.count(),0);
+  await context.addCookies([{name:"nl_session",value:tokens.reader,url:base}]);await page.goto(base+"/settings");await ttPref.waitFor();
+  assert.equal(await ttPref.isChecked(),true);assert.equal(await pref.isChecked(),false);await ttPref.uncheck();
+  const noTT=external.length;await open("tt");await ttCard.getByRole("button",{name:"Load TikTok video"}).waitFor();
+  assert.equal(await ttFrame.count(),0);assert.equal(external.length,noTT);
+  // Charter and support expose the same separate consent controls without contacting providers.
+  const beforeDocs=external.length;await page.goto(base+"/charter#external-videos");
+  await page.getByRole("heading",{name:"Optional Facebook, Instagram and TikTok embeds"}).waitFor();
+  assert.equal(await page.getByRole("link",{name:"TikTok Privacy Policy"}).getAttribute("href"),"https://www.tiktok.com/legal/privacy-policy?lang=en");
+  assert.ok(await page.getByText("TikTok has its own separate choice",{exact:false}).isVisible());
+  await page.goto(base+"/support");await page.getByRole("heading",{name:"External videos"}).waitFor();
+  assert.ok(await page.locator('a[href="/charter#external-videos"]').isVisible());assert.equal(external.length,beforeDocs);
+  // The browser privacy signal overrides both saved provider choices, without
+  // taking away an individual explicit Load action.
+  const signal=await browser.newContext({viewport:{width:390,height:844},isMobile:true,hasTouch:true});
+  await signal.addCookies([{name:"nl_session",value:tokens.reader,url:base}]);
+  await signal.addInitScript(({origin,id})=>{
+    if(location.origin!==origin)return;
+    Object.defineProperty(navigator,"globalPrivacyControl",{configurable:true,value:true});
+    localStorage.setItem("giver-external-video-v1:"+id,"1");
+    localStorage.setItem("giver-tiktok-video-v1:"+id,"1");
+  },{origin:base,id:users.reader});
+  const signalExternal=[];
+  await signal.route("**/*",r=>{
+    const u=new URL(r.request().url());if(u.origin===base)return r.continue();
+    signalExternal.push(u.href);
+    if(u.origin==="https://www.tiktok.com"&&u.pathname==="/player/v1/"+ttId)return r.fulfill({contentType:"text/html",body:"<!doctype html><html><body>Manual consent fixture</body></html>"});
+    return r.abort();
+  });
+  const signalPage=await signal.newPage();
+  await signalPage.goto(base+"/p/"+posts.tt);await signalPage.getByRole("button",{name:"Load TikTok video"}).waitFor();
+  assert.ok(await signalPage.getByText("Your browser’s privacy signal keeps automatic players off.").isVisible());
+  assert.equal(await signalPage.locator("iframe").count(),0);assert.equal(signalExternal.length,0);
+  await signalPage.getByRole("button",{name:"Load TikTok video"}).tap();
+  await signalPage.frameLocator("iframe[title='TikTok embedded content']").getByText("Manual consent fixture").waitFor();assert.equal(signalExternal.length,1);
+  await signalPage.goto(base+"/p/"+posts.fb);await signalPage.getByRole("button",{name:"Load Facebook video"}).waitFor();
+  assert.equal(await signalPage.locator("iframe").count(),0);assert.equal(signalExternal.length,1);
+  await signal.close();
   const guest=await browser.newContext();await guest.route("**/*",r=>new URL(r.request().url()).origin===base?r.continue():r.abort());
-  const guestPage=await guest.newPage();await guestPage.goto(base+"/p/"+posts.fb);await guestPage.waitForTimeout(300);assert.equal(await guestPage.locator(".social-video-card").count(),0);
+  const guestPage=await guest.newPage();for(const kind of ["fb","tt"]){await guestPage.goto(base+"/p/"+posts[kind]);await guestPage.waitForTimeout(300);assert.equal(await guestPage.locator(".social-video-card").count(),0); }
   await guest.close();await context.close();
-  console.log("PASS: Facebook share and Safari mobile player redirects, bounded blank-player recovery, official story embed, strict provider parsing, tracking stripped, no requests before consent, both synthetic inline frames, no Giv’er cookies/referrer, close and fallback links, private/hidden/removed safety, mobile layout.");
+  console.log("PASS: Facebook share and Safari mobile player redirects, bounded blank-player recovery, official story embed, strict TikTok short/parser metadata checks, independent provider and account consent, browser privacy signals, manual TikTok Play, strict provider parsing, tracking stripped, no requests before consent, synthetic inline frames, no Giv’er cookies/referrer, close and fallback links, private/hidden/removed safety, mobile layout.");
 }catch(e){console.error(log.slice(-6000));throw e;}
 finally{if(browser)await browser.close();app.kill("SIGTERM");await new Promise(done=>{if(app.exitCode!==null)done();else app.once("exit",done);});await rm(dir,{recursive:true,force:true});}

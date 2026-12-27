@@ -75,14 +75,36 @@ export default async function CharterPage() {
         <a href="https://www.youtube.com/t/terms" rel="noreferrer"> YouTube Terms of Service</a>.
         You can decline to load the player and open the link externally instead. Giv’er does not upload or
         modify YouTube videos or sign you into Google.</p>
-      <h2>Optional Facebook and Instagram embeds</h2>
-      <p>Direct Facebook video and Instagram post links may offer an optional player. Nothing is requested
-        from Meta merely because a post contains one of these links by default. You can choose to load an individual player or enable automatic external videos for this account on this browser. The preference is local, can be disabled in Privacy, and respects browser privacy signals. In either mode, your
-        browser connects directly to the external service. If the Facebook link is shortened, Giv’er first sends only the normalized link to Facebook to follow the public redirect and check official embed metadata. A small in-memory cache expires within five minutes and no member identity or post text is sent in that check. Meta may receive your IP address, request
-        information, existing Meta cookies, and playback activity under its <a href="https://www.facebook.com/privacy/policy/" rel="noreferrer">privacy policy</a>.
-        Giv’er does not send your Giv’er account details, download or store the linked video, run Meta
-        scripts in Giv’er itself, or sign you into Meta. You can close the player at any time or open
-        the original link instead. The external provider controls whether content is available to embed.</p>
+      <h2 id="external-videos">Optional Facebook, Instagram and TikTok embeds</h2>
+      <p>On the website and supported versions of the iPhone and Android apps, public Facebook and TikTok video
+        links and Instagram post links may offer an optional player provided by the external service. Players
+        are off by default. A link appearing in a Giv’er post does not by itself contact the provider. You can
+        leave it unopened, choose Load for that individual player, or choose Open original to visit the external service instead.</p>
+      <p>Where automatic loading is available, you can choose to load players as they scroll into view.
+        Facebook and Instagram share one choice; TikTok has its own separate choice, off by default even if
+        you previously allowed Facebook and Instagram. Each choice is saved locally for your Giv’er account
+        on that browser or installed app, not applied to other accounts or devices. You can change your choice
+        in Privacy at any time. On the website, supported Do Not Track and Global Privacy Control signals
+        keep automatic external players off. On iPhone, automatic loading requires iOS 18 or later and is off
+        when Reduce Motion is enabled. The manual Load option is available in supported app versions.</p>
+      <p>If a Facebook or TikTok link is shortened, Giv’er sends only the normalized public link to the relevant
+        provider after you permit loading, to follow its public redirect and check official embed metadata.
+        A small shared cache expires within five minutes. No Giv’er account identity or post text is sent to
+        the provider in that check.</p>
+      <p>Loading an official player connects your browser or app directly to Meta (Facebook and Instagram)
+        or TikTok. The provider may receive your IP address, public link and browser and device information even if
+        you do not start playback, as well as any viewing and playback activity. Providers may use cookies or
+        similar tracking technologies, including for their own advertising or personalization purposes,
+        under the <a href="https://www.facebook.com/privacy/policy/" rel="noreferrer">Meta Privacy Policy</a> or
+        <a href="https://www.tiktok.com/legal/privacy-policy?lang=en" rel="noreferrer"> TikTok Privacy Policy</a>.
+        Your browser may send existing provider cookies. The native apps use isolated players with limits
+        on browser data storage and cookies; this does not prevent every form of provider tracking. Opening
+        the original link externally may use that service’s own sign-in session.</p>
+      <p>Giv’er does not send your Giv’er account details, sign-in credentials or session tokens to these
+        providers through the players. We do not keep copies of linked videos, run provider scripts in
+        Giv’er itself, or sign you into the provider. TikTok playback requires you to tap Play. You can close
+        a player, retry a failed load or open the original link. The provider controls whether content is
+        available for embedding. Declining these optional players does not limit your use of Giv’er.</p>
       <h2>Anti-doxxing and anti-harassment</h2>
       <ul>
         <li>Posting personal phone numbers, government ID-like numbers, or street addresses is against the rules.</li>
