@@ -793,6 +793,7 @@ public class NativeFlowTest {
             deliverPostPickerResult(scenario,tooMany);awaitText(scenario,"Choose up to 4 more photos.");assertEquals(0,fixture.photoUploadCalls);
             deliverPostPickerResult(scenario,selected);awaitText(scenario,"4 of 4 photos selected");assertEquals(0,fixture.photoUploadCalls);screenshot("giver-photo-draft");
             click(scenario,"Remove photo 2");awaitText(scenario,"3 of 4 photos selected");assertEquals(0,fixture.photoUploadCalls);
+            scrollPostIntoView(scenario,POST);int priorReads=fixture.feedRequests;clickPostControl(scenario,POST,"👍 2");awaitText(scenario,"3 of 4 photos selected");assertTrue(fixture.feedRequests>priorReads);assertEquals(0,fixture.photoUploadCalls);
             clickInDraft(scenario,"What’s the word, eh?","Full Send");awaitText(scenario,"Synthetic second photo retry");assertNull(fixture.submitted);assertEquals(1,fixture.photoSuccesses);
             clickInDraft(scenario,"What’s the word, eh?","Full Send");awaitText(scenario,"Synthetic Canadian post");assertNotNull(fixture.submitted);assertEquals("",fixture.submitted.getString("body"));
             JSONArray ids=fixture.submitted.getJSONArray("photoIds");assertEquals(3,ids.length());assertEquals(3,fixture.photoSuccesses);assertEquals(4,fixture.photoUploadCalls);

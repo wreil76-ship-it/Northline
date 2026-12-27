@@ -64,7 +64,7 @@ public final class MainActivity extends ComponentActivity {
         final LinearLayout expected=root;final String route=routeKey;
         sectionTimer=new Runnable(){@Override public void run(){
             if(destroyed||root!=expected||!route.equals(routeKey)||sectionTimer!=this)return;
-            if(foreground&&!busy&&!hasActiveDraft(content)&&scroll!=null&&scroll.getScrollY()==0){sectionTimer=null;action.run();}
+            if(foreground&&!busy&&!hasActiveDraft(content)&&preservedPhotoDrafts.isEmpty()&&scroll!=null&&scroll.getScrollY()==0){sectionTimer=null;action.run();}
             else sectionHandler.postDelayed(this,interval);
         }};
         sectionHandler.postDelayed(sectionTimer,interval);
@@ -118,7 +118,7 @@ public final class MainActivity extends ComponentActivity {
     /** Preserve only mutation-driven refreshes of the same account and logical screen. */
     private void refreshPreservingPostScroll(Runnable refreshScreen){
         ScrollAnchor anchor=capturePostScroll();
-        if(anchor==null){refreshScreen.run();return;}
+        if(anchor==null){preservingScreen=true;try{refreshScreen.run();}finally{preservingScreen=false;scheduleVideoScan();}return;}
         cancelAnchor();pendingAnchor=anchor;preservingScreen=true;
         try{refreshScreen.run();}finally{
             preservingScreen=false;
@@ -166,6 +166,11 @@ public final class MainActivity extends ComponentActivity {
     private ActivityResultLauncher<androidx.activity.result.PickVisualMediaRequest> postPhotoPicker;
     private PhotoDraft postPhotoPickerTarget;
     private final java.util.ArrayList<PhotoDraft> photoDrafts=new java.util.ArrayList<>();
+    private final java.util.HashMap<String,PhotoDraftSnapshot> preservedPhotoDrafts=new java.util.HashMap<>();
+    private static final class PhotoDraftSnapshot {
+        final String owner,route,text;final java.util.ArrayList<PendingPhoto> photos;
+        PhotoDraftSnapshot(String owner,String route,String text,java.util.ArrayList<PendingPhoto> photos){this.owner=owner;this.route=route;this.text=text;this.photos=photos;}
+    }
     private final java.util.ArrayList<PhotoCell> photoCells=new java.util.ArrayList<>();
     private final java.util.concurrent.ExecutorService photoExecutor=java.util.concurrent.Executors.newFixedThreadPool(2);
     private final android.os.Handler photoHandler=new android.os.Handler(android.os.Looper.getMainLooper());
@@ -176,14 +181,16 @@ public final class MainActivity extends ComponentActivity {
         PendingPhoto(byte[] bytes,android.graphics.Bitmap thumbnail){this.bytes=bytes;this.thumbnail=thumbnail;}
     }
     private final class PhotoDraft {
-        final LinearLayout screen,holder;final String owner;final EditText draft;
+        final LinearLayout screen,holder;final String owner,key;final EditText draft;
         final java.util.ArrayList<PendingPhoto> items=new java.util.ArrayList<>();
         final Button choose;final Runnable changed;
-        PhotoDraft(LinearLayout box,EditText draft,Runnable changed){
-            screen=root;owner=owner();this.draft=draft;this.changed=changed;holder=column();add(box,holder);
+        PhotoDraft(LinearLayout box,EditText draft,String key,Runnable changed){
+            screen=root;owner=owner();this.key=key;this.draft=draft;this.changed=changed;holder=column();add(box,holder);
             choose=button("Choose photos (up to 4)",()->choosePostPhotos(this),false);add(box,choose);
             add(box,label("Selected photos stay in this draft until Full Send. Giv’er strips image metadata before sharing.",13,MUTED));
             photoDrafts.add(this);
+            PhotoDraftSnapshot saved=preservedPhotoDrafts.remove(key);
+            if(saved!=null&&owner.equals(saved.owner)&&routeKey.equals(saved.route)){items.addAll(saved.photos);draft.setText(saved.text);update();}
             holder.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener(){
                 public void onViewAttachedToWindow(View v){}
                 public void onViewDetachedFromWindow(View v){items.clear();photoDrafts.remove(PhotoDraft.this);if(postPhotoPickerTarget==PhotoDraft.this)postPhotoPickerTarget=null;}
@@ -281,6 +288,13 @@ public final class MainActivity extends ComponentActivity {
         return ids;
     }
     private boolean selectedPhotos(EditText draft){for(PhotoDraft p:photoDrafts)if(p.draft==draft&&p.hasPhotos())return true;return false;}
+    private void preservePhotosForScreen(String next){
+        if(!preservingScreen||!routeKey.equals(next)){preservedPhotoDrafts.clear();return;}
+        String member=owner();
+        preservedPhotoDrafts.entrySet().removeIf(e->!member.equals(e.getValue().owner)||!next.equals(e.getValue().route));
+        for(PhotoDraft draft:photoDrafts)if(draft.hasPhotos()&&member.equals(draft.owner)&&draft.screen==root)
+            preservedPhotoDrafts.put(draft.key,new PhotoDraftSnapshot(member,next,draft.draft.getText().toString(),draft.snapshot()));
+    }
     private void clearPhotoUi(){
         photoHandler.removeCallbacks(photoScan);postPhotoPickerTarget=null;
         for(PhotoCell c:new java.util.ArrayList<>(photoCells))c.release();photoCells.clear();
@@ -686,7 +700,7 @@ public final class MainActivity extends ComponentActivity {
     @Override protected void onResume(){super.onResume();foreground=true;scheduleVideoScan();}
     @Override protected void onPause(){foreground=false;pausePhotoUi();videoHandler.removeCallbacks(videoScan);for(VideoCard card:new java.util.ArrayList<>(videoCards))card.stop(false);super.onPause();}
     @Override protected void onDestroy() {
-        stopSectionTimer();cancelAnchor();clearVideoCards();clearPhotoUi();destroyed=true;photoExecutor.shutdownNow();profileEditor=null;photoPickerTarget=null; executor.shutdownNow(); avatarExecutor.shutdownNow(); super.onDestroy();
+        stopSectionTimer();cancelAnchor();clearVideoCards();clearPhotoUi();preservedPhotoDrafts.clear();destroyed=true;photoExecutor.shutdownNow();profileEditor=null;photoPickerTarget=null; executor.shutdownNow(); avatarExecutor.shutdownNow(); super.onDestroy();
     }
     private int dp(float n) { return Math.round(n*getResources().getDisplayMetrics().density); }
     private LinearLayout column() { LinearLayout l=new LinearLayout(this); l.setOrientation(LinearLayout.VERTICAL); return l; }
@@ -767,7 +781,7 @@ public final class MainActivity extends ComponentActivity {
     }
     private void screen(String title,boolean nav,boolean secure){screen(title,nav,secure,"screen:"+title);}
     private void screen(String title,boolean nav,boolean secure,String key) {
-        stopSectionTimer();clearPhotoUi();jukeboxFields=null;jukeboxOwner=null;cabinDraft=null;cabinDraftOwner=null;if(!preservingScreen)cancelAnchor();postMarkers.clear();routeKey=key;
+        stopSectionTimer();preservePhotosForScreen(key);clearPhotoUi();jukeboxFields=null;jukeboxOwner=null;cabinDraft=null;cabinDraftOwner=null;if(!preservingScreen)cancelAnchor();postMarkers.clear();routeKey=key;
         clearVideoCards();profileEditor=null;photoPickerTarget=null;currentTitle=title;avatarExecutor.getQueue().clear();
         if(secure)getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);
@@ -909,7 +923,7 @@ public final class MainActivity extends ComponentActivity {
         TextView piiWarning=label("",14,ACCENT);piiWarning.setVisibility(View.GONE);add(box,piiWarning);
         CheckBox pii=new CheckBox(this);pii.setText("I confirm publishing this exact draft containing possible personal information");pii.setTextColor(TEXT);pii.setVisibility(View.GONE);add(box,pii);
         final LinearLayout draftRoot=root;final String draftOwner=owner();
-        PhotoDraft photos=new PhotoDraft(box,draft,()->{warningBody[0]=null;pii.setChecked(false);pii.setVisibility(View.GONE);piiWarning.setVisibility(View.GONE);});
+        PhotoDraft photos=new PhotoDraft(box,draft,reply!=null?"reply:"+reply:quote!=null?"quote:"+quote:"root:"+routeKey,()->{warningBody[0]=null;pii.setChecked(false);pii.setVisibility(View.GONE);piiWarning.setVisibility(View.GONE);});
         draft.addTextChangedListener(new android.text.TextWatcher(){
             public void beforeTextChanged(CharSequence s,int start,int count,int after){}
             public void onTextChanged(CharSequence s,int start,int before,int count){warningBody[0]=null;pii.setChecked(false);pii.setVisibility(View.GONE);piiWarning.setVisibility(View.GONE);}
