@@ -7,6 +7,11 @@ export async function register() {
     const { sqlOne } = await import("./lib/db");
     await ensureDataDirs();
     await sqlOne("select 1 as ok");
+    const { pruneEngagement } = await import("./lib/engagement");
+    await pruneEngagement();
+    const state=globalThis as typeof globalThis & { engagementPruneTimer?: ReturnType<typeof setInterval> };
+    state.engagementPruneTimer ??= setInterval(()=>{void pruneEngagement().catch(()=>undefined);},60*60_000);
+    state.engagementPruneTimer.unref?.();
   } catch (error) {
     console.error("startup database init failed", error);
   }

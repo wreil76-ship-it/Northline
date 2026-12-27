@@ -10,7 +10,7 @@ import "./christmas.css";
 export const metadata: Metadata = {
   metadataBase: new URL(SITE_ORIGIN),
   title: "Giv'er — a privacy-first town square",
-  description: "A chronological microblogging square built in Canada, open to anyone, with privacy, safety, and no tracking.",
+  description: "A chronological microblogging square built in Canada, open to anyone, with privacy, safety, and no advertising trackers.",
   applicationName: "Giv'er",
   manifest: "/manifest.webmanifest",
   icons: {

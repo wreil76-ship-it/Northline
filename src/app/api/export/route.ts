@@ -1,5 +1,6 @@
 import { isResponse, requireUser } from "@/lib/guard";
 import { sql } from "@/lib/db";
+import { ownEngagementPresence } from "@/lib/engagement";
 import { publicAgeSql, ageRestricted } from "@/lib/age-policy";
 
 export async function GET(request: Request) {
@@ -79,6 +80,7 @@ export async function GET(request: Request) {
     directMessages,
     viewedPosts,
     pushPreferences,
+    optionalUsagePresence: await ownEngagementPresence(userId),
   };
 
   return new Response(JSON.stringify(payload, null, 2), {
