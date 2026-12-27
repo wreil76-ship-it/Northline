@@ -413,7 +413,34 @@ try{
   const requestConversion=(data,extraHeaders=headers)=>context.request.post(conversionEndpoint,{headers:extraHeaders,data});
   const composeRaw="https://www.facebook.com/share/r/ComposerFixture123/?mibextid=do-not-forward";
   assert.equal(await providerCount(),0,"no server provider requests before conversion consent");
-  for(const data of [{url:composeRaw},{consent:false,url:composeRaw},{consent:true,url:"https://evil.invalid/share/r/ComposerFixture123/"},{consent:true,url:"https://www.facebook.com/share/p/ComposerFixture123/"},{consent:true,url:"https://www.instagram.com/share/reel/ComposerFixture123/"}]){
+  // Exercise the mobile Home composer, not only the thread/reply entry.
+  // The test token is synthetic, matching the reported opaque link shape;
+  // neither this token nor any draft is sent to a real provider.
+  await page.goto(base);
+  const homeComposer=page.locator(".composer").first();
+  const homeDraft=homeComposer.getByRole("textbox",{name:"Write a post"});
+  await homeDraft.waitFor();
+  for(const raw of [
+    "https://www.facebook.com/share/r/Synth12345/?mibextid=synthetic",
+    "www.facebook.com/share/r/Synth12345/?mibextid=synthetic",
+    "facebook.com/share/r/Synth12345/",
+    "//m.facebook.com/share/r/Synth12345/",
+    "https://www.facebook.com/share/r/Synth12345/?mibextid=synthetic\n"
+  ]){
+    await homeDraft.fill(raw);
+    await homeComposer.getByRole("button",{name:"Convert Facebook link privately"}).waitFor();
+    assert.ok(await homeComposer.getByRole("button",{name:"Full Send",exact:true}).isDisabled());
+    assert.equal(await providerCount(),0,"typing/pasting cannot resolve a short link");
+  }
+  for(const raw of ["https://www.facebook.com/share/p/Synth12345/","https://evil.invalid/?next=https://www.facebook.com/share/r/Synth12345/","http://www.facebook.com/share/r/Synth12345/"]){
+    await homeDraft.fill(raw);
+    await homeComposer.getByRole("button",{name:"Convert Facebook link privately"}).waitFor({state:"detached"});
+    assert.ok(await homeComposer.getByRole("button",{name:"Full Send",exact:true}).isDisabled());
+  }
+  await homeDraft.fill("Normal post");assert.ok(await homeComposer.getByRole("button",{name:"Full Send",exact:true}).isEnabled());
+  await homeDraft.fill("");
+  assert.equal(await providerCount(),0);
+  for(const data of [{url:composeRaw},{consent:false,url:composeRaw},{consent:true,url:"https://evil.invalid/share/r/ComposerFixture123/"},{consent:true,url:"https://www.facebook.com/share/p/ComposerFixture123/"},{consent:true,url:"https://www.instagram.com/share/reel/ComposerFixture123/"},{consent:true,url:"www.facebook.com/share/r/ComposerFixture123/"},{consent:true,url:"//www.facebook.com/share/r/ComposerFixture123/"}]){
     const res=await requestConversion(data);assert.equal(res.status(),400);assert.ok(!(await res.text()).includes("ComposerFixture123"));
   }
   assert.equal((await requestConversion({consent:true,url:composeRaw},{origin:base})).status(),403);
@@ -421,7 +448,7 @@ try{
   await open("unsupported");
   const replyInput=page.getByRole("textbox",{name:"Write a reply"});
   await replyInput.waitFor();
-  await replyInput.fill("Synthetic reply "+composeRaw);
+  await replyInput.fill("Synthetic reply "+composeRaw.replace("https://www.","www."));
   const convertButton=page.getByRole("button",{name:"Convert Facebook link privately"});
   await convertButton.waitFor();
   assert.equal(await providerCount(),0);
