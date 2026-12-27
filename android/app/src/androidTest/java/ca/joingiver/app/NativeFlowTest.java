@@ -24,14 +24,23 @@ public class NativeFlowTest {
         volatile JSONObject submitted;
         volatile boolean profileOpened, radar, pinned, followed, portraitRequested;
         volatile String ownBody="My own post", ownEdited=null;
+        volatile String name="Test viewer",bio="Original bio",province="",avatarId=null;
+        volatile byte[] uploaded;volatile boolean failPhotoOnce;
         final String ownDeadline=java.time.Instant.now().plusSeconds(300).toString();
         JSONObject ownPost() throws Exception {return GiverApi.json("id",ORIGINAL,"body",ownBody,"hidden",false,"removed",false,"author",viewer(),"replyToId",JSONObject.NULL,"editUntil",ownDeadline,"editedAt",ownEdited==null?JSONObject.NULL:ownEdited); }
-        JSONObject viewer() throws Exception {return GiverApi.json("id",VIEWER,"handle","testviewer","displayName","Test viewer","agePolicy",GiverApi.json("access","normal"));}
+        JSONObject viewer() throws Exception {return GiverApi.json("id",VIEWER,"handle","testviewer","displayName",name,"bio",bio,"province",province,"avatarId",avatarId==null?JSONObject.NULL:avatarId,"agePolicy",GiverApi.json("access","normal"));}
         JSONObject actor() throws Exception {return GiverApi.json("id",ACTOR,"handle","testactor","displayName","Test actor","founderBadge",true,"avatarId",ORIGINAL);}
         JSONObject post() throws Exception {return GiverApi.json("id",POST,"body","Synthetic Canadian post","hidden",false,"removed",false,"author",actor(),"reaction",JSONObject.NULL,"likeCount",2,"replyCount",0,"quote",GiverApi.json("id",ORIGINAL,"body","Synthetic original","authorName","Test actor","unavailable",false,"removed",false,"hidden",false));}
         @Override public JSONObject request(String method,String path,JSONObject payload,String token)throws Exception{
             if(path.equals("/api/auth/login"))return GiverApi.json("ok",true);
+            if(path.equals("/api/me")&&method.equals("PATCH")){
+                assertEquals("fixture-token",token);assertEquals(3,payload.length());
+                name=payload.getString("displayName");bio=payload.getString("bio");province=payload.getString("location");return GiverApi.json("ok",true);
+            }
             if(path.equals("/api/me"))return GiverApi.json("csrf","fixture-token","user",viewer());
+            if(path.equals("/api/me/avatar")&&method.equals("DELETE")){
+                assertEquals("fixture-token",token);avatarId=null;return GiverApi.json("ok",true,"avatarId",JSONObject.NULL);
+            }
             if(path.equals("/api/feed?tab=latest"))return GiverApi.json("posts",new JSONArray().put(post()));
             if(path.equals("/api/posts")&&method.equals("POST")){
                 assertEquals("fixture-token",token);submitted=payload;return GiverApi.json("ok",true);
@@ -41,7 +50,7 @@ public class NativeFlowTest {
                 assertEquals("fixture-token",token);String action=payload.getString("action");if(action.equals("follow")){assertEquals(ACTOR,payload.getString("notificationActorId"));assertFalse(followed);followed=true;return GiverApi.json("status","accepted");}assertTrue(action.equals("radar-on")||action.equals("radar-off"));radar=action.equals("radar-on");return GiverApi.json("radar",radar);
             }
             if(path.equals("/api/users/testactor?tab=posts")){profileOpened=true;return GiverApi.json("profile",GiverApi.json("id",ACTOR,"handle","testactor","displayName","Test actor","canView",true,"followStatus","accepted","radar",radar),"posts",new JSONArray());}
-            if(path.equals("/api/users/testviewer?tab=posts"))return GiverApi.json("profile",GiverApi.json("id",VIEWER,"handle","testviewer","displayName","Test viewer","canView",true,"pinning",true,"pinnedPostId",pinned?ORIGINAL:JSONObject.NULL),"posts",new JSONArray().put(ownPost()));
+            if(path.equals("/api/users/testviewer?tab=posts"))return GiverApi.json("profile",viewer().put("canView",true).put("pinning",true).put("pinnedPostId",pinned?ORIGINAL:JSONObject.NULL),"posts",new JSONArray().put(ownPost()));
             if(path.equals("/api/posts/"+ORIGINAL+"/pin")){
                 assertEquals("fixture-token",token); assertTrue(method.equals("POST")||method.equals("DELETE"));pinned=method.equals("POST");return GiverApi.json("ok",true);
             }
@@ -49,7 +58,19 @@ public class NativeFlowTest {
             if(path.equals("/api/posts/"+ORIGINAL))return GiverApi.json("post",GiverApi.json("id",ORIGINAL,"body","Original opened","hidden",false,"removed",false,"author",actor()),"replies",new JSONArray());
             throw new AssertionError("Unexpected synthetic API route: "+path);
         }
+        @Override public JSONObject uploadAvatar(byte[] image,String token)throws Exception {
+            assertEquals("fixture-token",token);
+            if(failPhotoOnce){failPhotoOnce=false;throw new GiverApi.Failure(429,"Try again shortly.");}
+            android.media.ExifInterface exif=new android.media.ExifInterface(new java.io.ByteArrayInputStream(image));
+            assertNull(exif.getAttribute(android.media.ExifInterface.TAG_GPS_LATITUDE));
+            assertNull(exif.getAttribute(android.media.ExifInterface.TAG_GPS_LONGITUDE));
+            assertNull(exif.getAttribute(android.media.ExifInterface.TAG_ARTIST));
+            android.graphics.Bitmap bitmap=android.graphics.BitmapFactory.decodeByteArray(image,0,image.length);
+            assertNotNull(bitmap);assertEquals(bitmap.getWidth(),bitmap.getHeight());assertTrue(bitmap.getWidth()<=1024);bitmap.recycle();
+            uploaded=image;avatarId=ORIGINAL;return GiverApi.json("avatarId",avatarId,"metadataStripped",true);
+        }
         @Override public byte[] avatar(String path)throws Exception{
+            if(path.equals("/api/avatars/testviewer?v="+ORIGINAL))return uploaded;
             assertEquals("/api/avatars/testactor?v="+ORIGINAL,path);portraitRequested=true;
             android.graphics.Bitmap photo=android.graphics.Bitmap.createBitmap(32,32,android.graphics.Bitmap.Config.ARGB_8888);
             photo.eraseColor(0xff4c7396);java.io.ByteArrayOutputStream out=new java.io.ByteArrayOutputStream();
@@ -109,6 +130,54 @@ public class NativeFlowTest {
         try(InputStream stream=new ParcelFileDescriptor.AutoCloseInputStream(output)){
             byte[] buffer=new byte[256];while(stream.read(buffer)!=-1){}
         }
+    }
+    private void deliverPhotoPickerResult(ActivityScenario<MainActivity> scenario, android.net.Uri uri){
+        scenario.onActivity(a->{try{
+            // Synthetic result at the same ActivityResult callback as the device picker; no real account or photo.
+            Field editor=MainActivity.class.getDeclaredField("profileEditor");editor.setAccessible(true);
+            Field picker=MainActivity.class.getDeclaredField("photoPickerTarget");picker.setAccessible(true);picker.set(a,editor.get(a));
+            java.lang.reflect.Method callback=MainActivity.class.getDeclaredMethod("onProfilePhotoPicked",android.net.Uri.class);
+            callback.setAccessible(true);callback.invoke(a,uri);
+        }catch(Exception e){throw new AssertionError(e);}});
+    }
+    @Test public void ownProfileEditorSavesTextAndSelectedPhotoWithRetry()throws Exception{
+        Fixture fixture=new Fixture();
+        android.content.Context context=InstrumentationRegistry.getInstrumentation().getTargetContext();
+        android.net.Uri selected=null;java.io.File original=null;
+        try(ActivityScenario<MainActivity> scenario=ActivityScenario.launch(MainActivity.class)){
+            scenario.onActivity(a->{try{Field f=MainActivity.class.getDeclaredField("api");f.setAccessible(true);f.set(a,new GiverApi(fixture));}catch(Exception e){throw new AssertionError(e);}});
+            edit(scenario,"Handle or email","testviewer");edit(scenario,"Password","synthetic password");click(scenario,"Sign in");awaitText(scenario,"Synthetic Canadian post");
+            click(scenario,"View profile of Test actor @testactor");awaitText(scenario,"@testactor");
+            scenario.onActivity(a->assertNull(findClickable(a.getWindow().getDecorView(),"Edit Profile")));
+            click(scenario,"Home");awaitText(scenario,"Synthetic Canadian post");click(scenario,"My profile");awaitText(scenario,"Edit Profile");click(scenario,"Edit Profile");awaitText(scenario,"Choose photo");
+            edit(scenario,"Display name","Updated viewer");edit(scenario,"Bio","New bio");edit(scenario,"Location (optional)","Belleville, ON");
+            deliverPhotoPickerResult(scenario,null);assertNull(fixture.uploaded);
+            // An original synthetic JPEG contains fake GPS and artist tags; output must not contain them.
+            original=java.io.File.createTempFile("synthetic-avatar-",".jpg",context.getCacheDir());
+            android.graphics.Bitmap sample=android.graphics.Bitmap.createBitmap(1500,1100,android.graphics.Bitmap.Config.ARGB_8888);
+            sample.eraseColor(0xff167c9e);try(java.io.FileOutputStream out=new java.io.FileOutputStream(original)){assertTrue(sample.compress(android.graphics.Bitmap.CompressFormat.JPEG,95,out));}finally{sample.recycle();}
+            android.media.ExifInterface before=new android.media.ExifInterface(original.getAbsolutePath());
+            before.setAttribute(android.media.ExifInterface.TAG_GPS_LATITUDE,"12/1,0/1,0/1");
+            before.setAttribute(android.media.ExifInterface.TAG_GPS_LATITUDE_REF,"N");
+            before.setAttribute(android.media.ExifInterface.TAG_GPS_LONGITUDE,"34/1,0/1,0/1");
+            before.setAttribute(android.media.ExifInterface.TAG_GPS_LONGITUDE_REF,"E");
+            before.setAttribute(android.media.ExifInterface.TAG_ARTIST,"Synthetic fixture");before.saveAttributes();
+            assertNotNull(new android.media.ExifInterface(original.getAbsolutePath()).getAttribute(android.media.ExifInterface.TAG_GPS_LATITUDE));
+            android.content.ContentValues values=new android.content.ContentValues();
+            values.put(android.provider.MediaStore.Images.Media.DISPLAY_NAME,"giver-synthetic-avatar-"+System.nanoTime()+".jpg");
+            values.put(android.provider.MediaStore.Images.Media.MIME_TYPE,"image/jpeg");
+            selected=context.getContentResolver().insert(android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI,values);assertNotNull(selected);
+            try(java.io.InputStream in=new java.io.FileInputStream(original);java.io.OutputStream out=context.getContentResolver().openOutputStream(selected)){
+                assertNotNull(out);byte[] buffer=new byte[8192];int n;while((n=in.read(buffer))!=-1)out.write(buffer,0,n);
+            }
+            deliverPhotoPickerResult(scenario,selected);awaitText(scenario,"Photo preview ready. Tap Save photo.");
+            assertNull(fixture.uploaded);
+            fixture.failPhotoOnce=true;click(scenario,"Save photo");awaitText(scenario,"Try again shortly.");
+            assertNull(fixture.uploaded);click(scenario,"Save photo");awaitText(scenario,"Profile picture saved.");assertNotNull(fixture.uploaded);
+            click(scenario,"Save changes");awaitText(scenario,"Updated viewer");awaitText(scenario,"New bio");awaitText(scenario,"Belleville, ON");
+            assertEquals("Updated viewer",fixture.name);assertEquals("New bio",fixture.bio);assertEquals("Belleville, ON",fixture.province);
+            assertEquals(ORIGINAL,fixture.avatarId);
+        }finally{if(selected!=null)context.getContentResolver().delete(selected,null,null);if(original!=null)original.delete();}
     }
     @Test public void existingAccountPostsAndOpensAuthorizedReactionActor()throws Exception{
         Fixture fixture=new Fixture();
