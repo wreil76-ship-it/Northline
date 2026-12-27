@@ -75,6 +75,13 @@ export default async function CharterPage() {
         <a href="https://www.youtube.com/t/terms" rel="noreferrer"> YouTube Terms of Service</a>.
         You can decline to load the player and open the link externally instead. Giv’er does not upload or
         modify YouTube videos or sign you into Google.</p>
+      <h2>Approximate Jukebox room activity</h2>
+      <p>While the Jukebox is visible, your signed-in device sends a small room-only activity signal about every
+        30 seconds. Giv’er temporarily counts distinct accounts, not tabs, and shows only an approximate total
+        to eligible signed-in Jukebox visitors. The count does not mean people are listening. Signals expire
+        after about 75 seconds and close or background signals remove that tab when received.
+        No names, handles, IP addresses, listening events, online history or persistent presence records are stored
+        for this count.</p>
       <h2 id="apple-music">Optional Apple Music player in the Jukebox</h2>
       <p>Apple Music tracks can be opened in Apple’s official embedded player only when you explicitly choose
         Load Apple Music player. Giv’er sends no account credentials to Apple and does not download, store,

@@ -3,6 +3,7 @@ import Link from "next/link";
 import { useEffect,useLayoutEffect,useState,useRef,useCallback } from "react";
 import { AppleMusicLoadButton,AppleMusicPinnedPlayer } from "@/components/AppleMusicInlinePlayer";
 import { JukeboxDiscussion } from "@/components/JukeboxDiscussion";
+import { useJukeboxPresence,JukeboxPresenceCount } from "@/components/JukeboxPresenceCount";
 import { appleMusicEmbedURL } from "@/lib/apple-music-embed";
 import { useMe } from "@/components/AppFrame";
 import { api } from "@/lib/client";
@@ -42,6 +43,7 @@ function useListeningBounds(active:boolean,tooSmall:()=>void){
   return bounds;
 }
 function Room() {
+  const activeCount=useJukeboxPresence();
   const [inbox,setInbox]=useState<Inbox|null>(null),[error,setError]=useState("");
   const [busy,setBusy]=useState(false),[revision,setRevision]=useState(0);
   const [title,setTitle]=useState(""),[artist,setArtist]=useState(""),[link,setLink]=useState(""),[comment,setComment]=useState("");
@@ -123,7 +125,7 @@ function Room() {
   const roomContent=<>
     <div className="topbar spread"><h1>🎵 The Jukebox</h1><Link href="/cabins/music" className="ghost">Music Cabin</Link></div>
     <p className="panel">Share a song, discover an artist, take turns and talk music. We feature each link for five minutes. Choose to load an individual Apple Music player here, or open songs on their own music service. Nothing plays automatically or in sync with the queue; Giv’er doesn’t stream or store the audio. Select a song to keep its player visible while you discuss it.</p>
-    <div className="row" style={{flexWrap:"wrap"}}><span className="badge">One pending turn per member</span><span className="badge">No consecutive turns</span><span className="badge">3-hour song cooldown</span></div>
+    <div className="row" style={{flexWrap:"wrap"}}>{!activeApple?<JukeboxPresenceCount count={activeCount}/>:null}<span className="badge">One pending turn per member</span><span className="badge">No consecutive turns</span><span className="badge">3-hour song cooldown</span></div>
     {error?<p className="panel error" role="alert">{error}</p>:null}
     {notice?<p className="panel" role="status">{notice}</p>:null}
     {!inbox&&!error?<p className="empty" role="status">Loading the Jukebox…</p>:null}
@@ -152,6 +154,7 @@ function Room() {
       <AppleMusicPinnedPlayer key={appleKey(activeTrack)} frame={activeFrame} trackKey={appleKey(activeTrack)}
         title={activeTrack.title} link={activeTrack.link} height={bounds.playerHeight} close={closeApple}/>
       <div className="jukebox-listening-scroll" ref={workspaceScroll} role="region" aria-label="Jukebox discussion and queue" tabIndex={0}>
+        <div className="panel small"><JukeboxPresenceCount count={activeCount}/></div>
         {discussion(activeTrack)}
         {roomContent}
       </div>
