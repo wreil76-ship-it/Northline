@@ -1,7 +1,8 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { firstSocialVideo, type SocialVideo } from "@/lib/social-video";
+import { firstSocialVideo, parseSocialVideo, type SocialVideo } from "@/lib/social-video";
+import { api } from "@/lib/client";
 import { setExternalVideoPreference, useExternalVideoPreference } from "./ExternalVideoPreference";
 
 export function SocialVideoCard({text,memberId}:{text:string;memberId:string}) {
@@ -16,6 +17,7 @@ function ConsentPlayer({video,memberId}:{video:SocialVideo;memberId:string}) {
   const [visible,setVisible]=useState(false);
   const [notice,setNotice]=useState(false);
   const [message,setMessage]=useState("");
+  const [resolved,setResolved]=useState<SocialVideo|null|undefined>(undefined);
   const card=useRef<HTMLElement>(null);
   useEffect(()=>{
     if(mode!=="on"||!card.current||!window.IntersectionObserver){setVisible(false);return;}
@@ -26,7 +28,17 @@ function ConsentPlayer({video,memberId}:{video:SocialVideo;memberId:string}) {
   },[mode]);
   const auto=mode==="on"&&visible&&!closed&&!manual;
   const loaded=manual||auto;
-  const player=auto&&video.provider==="Facebook"?video.frame.replace("autoplay=false","autoplay=true"):video.frame;
+  useEffect(()=>{
+    if(!loaded||!video.short||resolved!==undefined)return;
+    const controller=new AbortController();
+    api<{url:string|null}>("/api/facebook/resolve-share",{method:"POST",body:JSON.stringify({url:video.url}),signal:controller.signal})
+      .then(result=>{if(controller.signal.aborted)return;const parsed=result.url?parseSocialVideo(result.url):null;setResolved(parsed?.provider==="Facebook"&&!parsed.short?parsed:null);})
+      .catch(()=>{if(!controller.signal.aborted)setResolved(null);});
+    return ()=>controller.abort();
+  },[loaded,video.short,video.url,resolved]);
+  const chosen=video.short?resolved:video;
+  const player=chosen?(auto&&chosen.provider==="Facebook"&&!chosen.post?chosen.frame.replace("autoplay=false","autoplay=true"):chosen.frame):"";
+
   return <section ref={card} className="social-video-card" aria-label={video.provider+" shared content"}>
     <div className="social-video-heading">
       <strong>{video.provider} {video.provider==="Facebook"?"video":"post"}</strong>
@@ -34,17 +46,17 @@ function ConsentPlayer({video,memberId}:{video:SocialVideo;memberId:string}) {
     </div>
     {!loaded?<div className="social-video-placeholder">
       <span className="social-video-icon" aria-hidden="true">▶</span>
-      <p className="small muted">Loading connects your device to {video.provider}, which may receive your IP address and use its own cookies. Giv’er doesn’t send your account details.</p>
-      <button type="button" className="primary" onClick={()=>{setNotice(false);setManual(true);setClosed(false);}}>Load {video.provider} {video.provider==="Facebook"?"video":"post"}</button>
+      <p className="small muted">Loading connects your device to {video.provider}, which may receive your IP address and use its own cookies. {video.short?"For this shortened link, Giv’er first checks the public link with Facebook. ":""}Giv’er doesn’t send your account details.</p>
+      <button type="button" className="primary" onClick={()=>{setNotice(false);if(resolved===null)setResolved(undefined);setManual(true);setClosed(false);}}>Load {video.provider} {video.provider==="Facebook"?"video":"post"}</button>
       {mode==="off"?<button type="button" className="ghost" onClick={()=>{setClosed(false);setMessage(setExternalVideoPreference(memberId,true)?"":"This browser could not save your preference.");}}>Always show external videos</button>:null}
       {mode==="signal"?<p className="small muted">Your browser’s privacy signal keeps automatic players off.</p>:null}
       {message?<p role="status" className="small muted">{message}</p>:null}
     </div>:<>
-      <iframe title={video.provider+" embedded content"} src={player}
+      {!player?<p className="small muted social-video-placeholder" role="status">{resolved===null?"Facebook did not provide a public embed for this link. Use Open original.":"Checking the public link with Facebook…"}</p>:<iframe title={video.provider+" embedded content"} src={player}
         referrerPolicy="no-referrer" sandbox="allow-scripts allow-same-origin allow-presentation"
         allow={auto&&video.provider==="Facebook"?"fullscreen; autoplay":"fullscreen"} allowFullScreen
-        className={`social-video-frame${video.vertical?" social-video-vertical":""}`}
-        onError={()=>setNotice(true)}/>
+        className={`social-video-frame${chosen?.vertical?" social-video-vertical":""}`}
+        onError={()=>setNotice(true)}/>}
       <div className="social-video-footer">
         <p className="small muted" role="status">{notice?"This player could not be loaded. Open the original link if you want.":"If the content is private, restricted or unavailable, the provider may not display it. You can open the original instead."}</p>
         <button type="button" className="ghost" onClick={()=>{setManual(false);setClosed(true);}}>Close player</button>
