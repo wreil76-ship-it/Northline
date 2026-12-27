@@ -770,13 +770,16 @@ struct PhotoAttachment: View {
     let api: GiverAPI
     let id: String
     var reportID: String? = nil
+    var galleryLabel: String? = nil
+    var galleryButtonID: String? = nil
+    var onEnlarge: (() -> Void)? = nil
     @State private var photo: UIImage?
     @State private var failed = false
     @State private var enlarged = false
     var body: some View {
         Group {
             if let photo {
-                Button { enlarged = true } label: {
+                Button { if let onEnlarge { onEnlarge() } else { enlarged = true } } label: {
                     Image(uiImage: photo).resizable().scaledToFit().frame(maxHeight: 350)
                         .frame(maxWidth: .infinity).background(GiverColors.soft)
                         .overlay(alignment: .bottomTrailing) {
@@ -784,7 +787,8 @@ struct PhotoAttachment: View {
                                 .background(.black.opacity(0.7), in: RoundedRectangle(cornerRadius: 8))
                                 .foregroundStyle(.white).padding(6)
                         }
-                }.buttonStyle(.plain).accessibilityLabel("Enlarge posted photo")
+                }.buttonStyle(.plain).accessibilityLabel(galleryLabel ?? "Enlarge posted photo")
+                .accessibilityIdentifier(galleryButtonID ?? "posted-photo-enlarge")
                 .fullScreenCover(isPresented: $enlarged) {
                     FullScreenPhoto(photo: photo, label: "Post photo", close: { enlarged = false })
                 }
@@ -801,14 +805,141 @@ struct PhotoAttachment: View {
         }
     }
 }
+private struct GalleryOpenRequest: Identifiable {
+    let id = UUID()
+    let selection: PhotoGallerySelection
+    let viewerID: String
+}
 struct PhotoGallery: View {
-    let api: GiverAPI
+    @ObservedObject var model: AppModel
     let ids: [String]
+    let sourcePostID: String
+    @Environment(\.scenePhase) private var phase
+    @State private var open: GalleryOpenRequest?
+    private var available: Bool {
+        model.member != nil && model.member?.agePolicy?.restricted != true &&
+        !model.deletedPostIDs.contains(sourcePostID) && PhotoGallerySelection(ids:ids,index:0) != nil
+    }
     var body: some View {
-        LazyVGrid(columns: [GridItem(.flexible(), spacing: 4), GridItem(.flexible(), spacing: 4)], spacing: 4) {
-            ForEach(Array(ids.prefix(4)), id: \.self) { id in
-                PhotoAttachment(api: api, id: id).frame(maxWidth: .infinity, maxHeight: 180)
+        if available {
+            LazyVGrid(columns:[GridItem(.flexible(),spacing:4),GridItem(.flexible(),spacing:4)],spacing:4) {
+                ForEach(ids.indices,id:\.self) { index in
+                    PhotoAttachment(api:model.api,id:ids[index],
+                                    galleryLabel:"Open photo \(index + 1) of \(ids.count)",
+                                    galleryButtonID:"gallery-thumbnail-\(index + 1)",
+                                    onEnlarge:{ openAt(index) })
+                        .frame(maxWidth:.infinity,maxHeight:180)
+                }
             }
+            .fullScreenCover(item:$open) { request in
+                FullScreenGallery(model:model,selection:request.selection,viewerID:request.viewerID,
+                                  sourcePostID:sourcePostID,close:{open = nil})
+            }
+            .onChange(of:ids) { _,_ in open = nil }
+            .onChange(of:model.member?.id) { _,_ in open = nil }
+            .onChange(of:model.member?.agePolicy?.access) { _,_ in open = nil }
+            .onChange(of:phase) { _,value in if value != .active { open = nil } }
+        } else {
+            Label("Photos unavailable",systemImage:"photo").foregroundStyle(GiverColors.muted).font(.caption)
+        }
+    }
+    private func openAt(_ index: Int) {
+        guard available, phase == .active, let viewerID = model.member?.id,
+              let selection = PhotoGallerySelection(ids:ids,index:index) else { return }
+        open = GalleryOpenRequest(selection:selection,viewerID:viewerID)
+    }
+}
+
+/// Only the selected expanded photo is fetched. Existing image endpoint
+/// rechecks membership, visibility and review permission; no disk cache or
+/// adjacent prefetch. Closing leaves the underlying feed hierarchy intact.
+private struct FullScreenGallery: View {
+    @ObservedObject var model: AppModel
+    @State private var selection: PhotoGallerySelection
+    let viewerID, sourcePostID: String
+    let close: () -> Void
+    @Environment(\.scenePhase) private var phase
+    @State private var photo: UIImage?
+    @State private var failed = false
+    @State private var loadID = UUID()
+    init(model:AppModel,selection:PhotoGallerySelection,viewerID:String,sourcePostID:String,close:@escaping()->Void) {
+        self.model=model; _selection=State(initialValue:selection); self.viewerID=viewerID
+        self.sourcePostID=sourcePostID; self.close=close
+    }
+    private var eligible: Bool {
+        model.member?.id == viewerID && model.member?.agePolicy?.restricted != true &&
+        !model.deletedPostIDs.contains(sourcePostID) && phase == .active
+    }
+    var body: some View {
+        ZStack {
+            Color.black.ignoresSafeArea()
+            VStack(spacing:10) {
+                HStack {
+                    Text("Photo \(selection.index + 1) of \(selection.ids.count)")
+                        .font(.headline).foregroundStyle(.white)
+                        .accessibilityIdentifier("gallery-page-count")
+                    Spacer()
+                    Button(action:close) {
+                        Image(systemName:"xmark.circle.fill").font(.title)
+                            .frame(width:44,height:44)
+                    }.foregroundStyle(.white).accessibilityLabel("Close photo gallery")
+                        .accessibilityIdentifier("gallery-close")
+                }.padding(.horizontal,12)
+                ZStack {
+                    if let photo {
+                        Image(uiImage:photo).resizable().scaledToFit()
+                            .accessibilityLabel("Posted photo \(selection.index + 1)")
+                    } else if failed {
+                        Text("This photo couldn’t be loaded.").foregroundStyle(.white)
+                    } else {
+                        ProgressView("Loading photo…").tint(.white).foregroundStyle(.white)
+                    }
+                }.frame(maxWidth:.infinity,maxHeight:.infinity)
+                    .contentShape(Rectangle())
+                    .accessibilityIdentifier("gallery-image-area")
+                    .gesture(DragGesture(minimumDistance:22).onEnded { drag in
+                        let horizontal = drag.translation.width, vertical = drag.translation.height
+                        guard abs(horizontal) >= 45, abs(horizontal) > abs(vertical) * 1.2 else { return }
+                        move(horizontal < 0 ? 1 : -1)
+                    })
+                    .accessibilityAdjustableAction { direction in
+                        switch direction { case .increment:move(1); case .decrement:move(-1); @unknown default:break }
+                    }
+                HStack {
+                    Button { move(-1) } label: {
+                        Label("Previous",systemImage:"chevron.left").frame(minWidth:88,minHeight:44)
+                    }.disabled(!selection.canGoPrevious)
+                        .accessibilityIdentifier("gallery-previous")
+                    Spacer()
+                    Button { move(1) } label: {
+                        Label("Next",systemImage:"chevron.right").frame(minWidth:88,minHeight:44)
+                    }.disabled(!selection.canGoNext)
+                        .accessibilityIdentifier("gallery-next")
+                }.foregroundStyle(.white).padding(.horizontal,12)
+            }.padding(.vertical,8)
+        }.accessibilityAction(.escape) { close() }
+            .task(id:selection.currentID) { await loadSelected() }
+            .onChange(of:eligible) { _,value in if !value { photo=nil; close() } }
+            .onDisappear { photo=nil; loadID=UUID() }
+    }
+    private func move(_ direction:Int) {
+        guard eligible else { return }
+        if selection.move(by:direction) {
+            loadID=UUID(); photo=nil; failed=false
+        }
+    }
+    private func loadSelected() async {
+        let id=selection.currentID, request=UUID()
+        loadID=request; photo=nil; failed=false
+        guard eligible else { return }
+        do {
+            let data=try await model.api.imageData(path:"/api/media/" + id)
+            guard !Task.isCancelled,eligible,loadID == request,selection.currentID == id else { return }
+            let decoded=await downsampleImage(data,maxPixels:2400)
+            guard !Task.isCancelled,eligible,loadID == request,selection.currentID == id else { return }
+            if let decoded { photo=decoded } else { failed=true }
+        } catch {
+            if !Task.isCancelled,eligible,loadID == request,selection.currentID == id { failed=true }
         }
     }
 }
@@ -1159,10 +1290,10 @@ struct PostTile: View {
                     if !(post.piiFlags ?? []).isEmpty { Text("Personal-info safeguard flagged this post").font(.caption).foregroundStyle(GiverColors.warning) }
                     if post.hidden != true {
                         MediaReviewNotice(state: post.mediaReviewState, privatePreview: post.mediaReviewState.isHeld && post.permittedMediaID(viewerID: member.id) != nil)
-                        if let ids = post.photoIds, !ids.isEmpty {
+                        if let ids = post.permittedPhotoIDs(viewerID:member.id), !ids.isEmpty {
                             if ids.count == 1 { PhotoAttachment(api: model.api, id: ids[0]) }
-                            else { PhotoGallery(api: model.api, ids: ids) }
-                        } else if let id = post.permittedMediaID(viewerID: member.id) {
+                            else { PhotoGallery(model:model,ids:ids,sourcePostID:post.id) }
+                        } else if post.photoIds?.isEmpty != false, let id = post.permittedMediaID(viewerID: member.id) {
                             if post.mediaKind == "video" { VideoAttachment(api: model.api, id: id) }
                             else { PhotoAttachment(api: model.api, id: id) }
                         }
@@ -1195,10 +1326,10 @@ struct PostTile: View {
                                     if post.hidden != true, quoted.originalNavigationID != nil {
                                         let previewID = quoted.permittedPrivatePreviewID(viewerHandle: member.handle)
                                         MediaReviewNotice(state: quoted.mediaReviewState, privatePreview: previewID != nil)
-                                        if let ids = quoted.photoIds, !ids.isEmpty {
+                                        if let ids = quoted.permittedPhotoIDs(viewerHandle:member.handle), !ids.isEmpty {
                                             if ids.count == 1 { PhotoAttachment(api: model.api, id: ids[0]) }
-                                            else { PhotoGallery(api: model.api, ids: ids) }
-                                        } else if let id = previewID {
+                                            else { PhotoGallery(model:model,ids:ids,sourcePostID:quoted.id) }
+                                        } else if quoted.photoIds?.isEmpty != false, let id = previewID {
                                             if quoted.mediaKind == "video" { VideoAttachment(api: model.api, id: id) }
                                             else { PhotoAttachment(api: model.api, id: id) }
                                         }
@@ -3964,6 +4095,19 @@ final class GiverPreviewProtocol: URLProtocol, @unchecked Sendable {
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func startLoading() {
         guard let url = request.url, let client else { return }
+        let galleryPreview = ProcessInfo.processInfo.arguments.contains("--giver-preview-photo-gallery")
+        let galleryIDs = ["00000000-0000-4000-8000-000000000101","00000000-0000-4000-8000-000000000102","00000000-0000-4000-8000-000000000103","00000000-0000-4000-8000-000000000104"]
+        if galleryPreview, let index = galleryIDs.firstIndex(where:{url.path == "/api/media/" + $0}) {
+            // Four original solid-color synthetic PNG fixtures, no network media.
+            let encoded = ["iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAA00lEQVR4AQHIADf/ANwyMtwyMtwyMtwyMtwyMtwyMtwyMtwyMgDcMjLcMjLcMjLcMjLcMjLcMjLcMjLcMjIA3DIy3DIy3DIy3DIy3DIy3DIy3DIy3DIyANwyMtwyMtwyMtwyMtwyMtwyMtwyMtwyMgDcMjLcMjLcMjLcMjLcMjLcMjLcMjLcMjIA3DIy3DIy3DIy3DIy3DIy3DIy3DIy3DIyANwyMtwyMtwyMtwyMtwyMtwyMtwyMtwyMgDcMjLcMjLcMjLcMjLcMjLcMjLcMjLcMjJtGVABdLcBxAAAAABJRU5ErkJggg==",
+                "iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAA00lEQVR4AQHIADf/ADKgUDKgUDKgUDKgUDKgUDKgUDKgUDKgUAAyoFAyoFAyoFAyoFAyoFAyoFAyoFAyoFAAMqBQMqBQMqBQMqBQMqBQMqBQMqBQMqBQADKgUDKgUDKgUDKgUDKgUDKgUDKgUDKgUAAyoFAyoFAyoFAyoFAyoFAyoFAyoFAyoFAAMqBQMqBQMqBQMqBQMqBQMqBQMqBQMqBQADKgUDKgUDKgUDKgUDKgUDKgUDKgUDKgUAAyoFAyoFAyoFAyoFAyoFAyoFAyoFAyoFBM7EiBYYzn8QAAAABJRU5ErkJggg==",
+                "iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAA00lEQVR4AQHIADf/ADxu3Dxu3Dxu3Dxu3Dxu3Dxu3Dxu3Dxu3AA8btw8btw8btw8btw8btw8btw8btw8btwAPG7cPG7cPG7cPG7cPG7cPG7cPG7cPG7cADxu3Dxu3Dxu3Dxu3Dxu3Dxu3Dxu3Dxu3AA8btw8btw8btw8btw8btw8btw8btw8btwAPG7cPG7cPG7cPG7cPG7cPG7cPG7cPG7cADxu3Dxu3Dxu3Dxu3Dxu3Dxu3Dxu3Dxu3AA8btw8btw8btw8btw8btw8btw8btw8btzw82GBriBTQQAAAABJRU5ErkJggg==",
+                "iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAA00lEQVR4AQHIADf/ANy0KNy0KNy0KNy0KNy0KNy0KNy0KNy0KADctCjctCjctCjctCjctCjctCjctCjctCgA3LQo3LQo3LQo3LQo3LQo3LQo3LQo3LQoANy0KNy0KNy0KNy0KNy0KNy0KNy0KNy0KADctCjctCjctCjctCjctCjctCjctCjctCgA3LQo3LQo3LQo3LQo3LQo3LQo3LQo3LQoANy0KNy0KNy0KNy0KNy0KNy0KNy0KNy0KADctCjctCjctCjctCjctCjctCjctCjctCgoTW4B8BcpKQAAAABJRU5ErkJggg=="]
+            let payload=Data(base64Encoded:encoded[index])!
+            let response=HTTPURLResponse(url:url,statusCode:200,httpVersion:"HTTP/1.1",headerFields:["Content-Type":"image/png","Cache-Control":"no-store"])!
+            client.urlProtocol(self,didReceive:response,cacheStoragePolicy:.notAllowed)
+            client.urlProtocol(self,didLoad:payload); client.urlProtocolDidFinishLoading(self); return
+        }
         let now = ISO8601DateFormatter().string(from: Date().addingTimeInterval(-120))
         let youtubePreview = ProcessInfo.processInfo.arguments.contains("--giver-preview-youtube")
         let socialVideoPreview = ProcessInfo.processInfo.arguments.contains("--giver-preview-social-video")
@@ -3987,10 +4131,11 @@ final class GiverPreviewProtocol: URLProtocol, @unchecked Sendable {
         }
         let maya: [String: Any] = ["id":"demo-maya","handle":"mayar","displayName":"Maya R.","founderBadge":true,"avatarColor":"#417d68","province":"Ontario"]
         let marc: [String: Any] = ["id":"demo-marc","handle":"marcqc","displayName":"Marc T.","founderBadge":false,"avatarColor":"#426e9f","province":"Québec", "followStatus": "accepted"]
-        let first: [String: Any] = [
+        var first: [String: Any] = [
             "id":"00000000-0000-4000-8000-000000000001","body":authorRepairPreview ? PublicShareProtection.placeholder : (opaqueViewerPreview ? "Shared clip: https://www.facebook.com/share/r/PrivateViewerToken123/" : (socialVideoPreview ? (tikTokPreview ? "Shared clip: https://www.tiktok.com/@synthetic/video/1234567890123456789" : "Shared clip: https://www.facebook.com/reel/123456789/") : (youtubePreview ? "A shared video for the Campfire: https://youtu.be/dQw4w9WgXcQ" : "Good morning, Giv’er! 🇨🇦 What’s everybody up to today?"))),
             "author":authorRepairPreview ? owner : maya,"likeCount":12,"replyCount":3,"viewCount":42,"boostCount":2,"createdAt":now,"province":"Ontario"
         ]
+        if galleryPreview { first["body"]="Photo gallery fixture"; first["photoIds"]=galleryIDs; first["mediaReviewStatus"]="approved" }
         let second: [String: Any] = [
             "id":"00000000-0000-4000-8000-000000000002","body":"A little kindness goes a long way. Glad to have a Canadian place to connect.",
             "author":marc,"likeCount":8,"replyCount":1,"viewCount":29,"boostCount":1,"createdAt":now,"province":"Québec"
