@@ -14,6 +14,7 @@ import { Logo } from "./Logo";
 import { PwaSupport } from "./PwaSupport";
 import { RecoveryCodesPanel } from "./RecoveryCodes";
 import { AgeSafetyPanel } from "./AgeSafetyPanel";
+import { EngagementTracker } from "./EngagementTracker";
 import type { AgePolicy } from "@/lib/age-policy";
 
 export type Me = {
@@ -370,6 +371,7 @@ export function AppFrame({ children }: { children: React.ReactNode }) {
         </aside>
         <main className="main" id="main">
           {me?.warningNote ? <div className="panel error">Moderator warning: {me.warningNote}</div> : null}
+          {ready && accountId ? <EngagementTracker key={accountId} pathname={pathname} memberId={accountId} /> : null}
           {children}
         </main>
         <aside className="side">

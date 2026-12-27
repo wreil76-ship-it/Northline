@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { useMe } from "@/components/AppFrame";
 import { RecoveryCodesPanel } from "@/components/RecoveryCodes";
+import { EngagementPreference } from "@/components/EngagementTracker";
 import { Avatar } from "@/components/Avatar";
 import { api } from "@/lib/client";
 import { prepareAvatar, saveAvatarOnce } from "@/lib/avatar-client";
@@ -147,6 +148,7 @@ export default function SettingsPage() {
         <h1>Privacy & Security Center</h1>
         <a className="ghost" href="/charter">Charter</a>
       </div>
+      <EngagementPreference memberId={me.id} />
       <div className="panel stack">
         <h2>Profile picture</h2>
         <div className="row">

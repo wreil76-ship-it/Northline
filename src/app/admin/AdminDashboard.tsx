@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 import { Avatar } from "@/components/Avatar";
+import { EngagementAdmin } from "@/components/EngagementAdmin";
 import { ModeratorAccess } from "@/components/ModeratorAccess";
 import { FounderCohortAdmin } from "@/components/FounderCohortAdmin";
 import { api } from "@/lib/client";
@@ -129,6 +130,7 @@ export function AdminDashboard() {
           This dashboard shows public profile details and aggregate totals only. Email addresses, device information, and private activity stay hidden.
         </p>
       </div>
+      <EngagementAdmin />
       <FounderCohortAdmin />
       {error ? <p className="panel error">{error}</p> : null}
       {!overview ? <div className="empty">Loading overview…</div> : null}

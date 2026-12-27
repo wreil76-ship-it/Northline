@@ -34,6 +34,9 @@ export default async function CharterPage() {
         <li>New accounts receive one-time recovery codes for password reset. Only salted hashes of those codes are stored.</li>
         <li>You can limit account visibility, hide your Crew and Crowd lists, and opt out of search indexing.</li>
       </ul>
+      <h2>Optional community usage totals</h2>
+      <p>Only if you choose to allow it for your account in this browser, Giv’er counts estimated signed-in visits (a gap of 30 minutes begins a new visit), return visits from the previous UTC day, and estimated active minutes on Home, Search, Cabins, the Jukebox and News. Counts are grouped for the site owner and help improve the service. No advertising or third-party analytics service is used. We do not record specific posts, searches, cabin identities, profiles, messages, alerts, safety actions or private settings for these statistics.</p>
+      <p>To avoid counting you twice, the service temporarily stores a daily pseudonymous code and the last observed minute, not your account ID or browsing history. The daily key and codes expire after the current and previous UTC day; they are removed during routine cleanup. Your own temporary records are included in your data export and removed on account deletion. Grouped totals are retained for 90 days and are not tied to your account. Declining, changing your choice in Privacy for that account on that browser, or using supported Do Not Track or Global Privacy Control signals prevents collection. This is optional and has no effect on using Giv’er.</p>
       <h2>Email password recovery</h2>
       <p>If you choose email recovery, we send your saved account email address and a one-time reset link to
         our transactional delivery provider, <a href="https://resend.com/legal/privacy-policy" rel="noreferrer">Resend</a>.
