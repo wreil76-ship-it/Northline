@@ -37,7 +37,7 @@ export default function SupportPage() {
         Both choices are off by default. TikTok stays off when only Facebook and Instagram are enabled.
         You can change the choices on each account and device at any time.</p>
       <p>Copied social sharing links may reveal the sharer’s account. Giv’er blocks known opaque sharing links
-        from public posts and hides affected older links. On the website, use Convert Facebook link privately or Convert TikTok link privately in the composer to explicitly authorize verification with the provider. Review the verified direct URL before posting. If verification fails or the link is unsupported, use the direct public video, Reel or page address instead. Known tracking parameters are removed locally, but creator names and personal information
+        from public posts and hides affected older links. On the website, use Convert Facebook link privately or Convert TikTok link privately in the composer to explicitly authorize verification with the provider. Review the verified direct URL before posting. If your own older public post has a hidden link, choose Repair hidden link privately, review the verified public address and then confirm. Your existing post and engagement are preserved. If verification fails or the link is unsupported, use the direct public video, Reel or page address instead. Known tracking parameters are removed locally, but creator names and personal information
         inside the original media cannot be hidden by Giv’er.</p>
       <p>If a player is blank or unavailable, use Retry player where offered, close it, or choose Open original
         to visit the provider. Some videos are private or restricted and cannot play inside Giv’er.
