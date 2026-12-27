@@ -4,6 +4,8 @@ on:
     paths:
       - 'src/lib/social.ts'
       - 'src/lib/publication-safety.ts'
+      - 'src/lib/pii.ts'
+      - 'src/app/api/pii/**'
       - 'src/lib/auth.ts'
       - 'migrations/**'
       - 'src/app/api/posts/**'

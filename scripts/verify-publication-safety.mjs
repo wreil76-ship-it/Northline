@@ -46,7 +46,33 @@ for (const [body, extra] of cases) {
   assert.equal(result.status, 422, "objectionable test case should fail before publishing");
   assert.match(result.data.error, /cannot be published/);
 }
+
+// Regression: a Substack public article ID is not personal information,
+// but SIN-like digits elsewhere (even in URL parameters) still warn.
+const articleUrl = "https://substack.com/home/post/p-223849760";
+const piiCases = [
+  ["Charity hockey on March 21, 2027. " + articleUrl, []],
+  ["Read (" + articleUrl + ").", []],
+  [articleUrl + "?utm_medium=web", []],
+  [articleUrl + "?private=000000000", ["sin"]],
+  [articleUrl + "#000000000", ["sin"]],
+  [articleUrl + " 000-000-000", ["sin"]],
+  ["000000000", ["sin"]],
+  ["https://substack.com.evil.test/home/post/p-223849760", ["sin"]],
+  ["https://example.test/?ref=" + articleUrl, ["sin"]],
+  ["https://substack.com/home/post/p-223849760-extra", ["sin"]],
+  ["https://substack.com/home/post/p-223849760.extra", ["sin"]],
+  [articleUrl + " Phone 555-010-1234", ["phone"]],
+  [articleUrl + " Meet at 123 Example Street", ["address"]],
+];
+for (const [body, flags] of piiCases) {
+  const result = await request("/api/pii", { body });
+  assert.equal(result.status, 200);
+  assert.deepEqual(result.data.flags, flags, body);
+}
+
 const allowed = [
+  "Charity game supporting SACE on March 21, 2027. Free to attend. " + articleUrl,
   "The victim testified that someone said \"I will kill you.\"",
   "I will kill the lights before heading home.",
   "Prevent abuse and report sexual exploitation; survivors deserve support.",
