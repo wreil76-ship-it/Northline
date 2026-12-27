@@ -47,6 +47,17 @@ jobs:
           /usr/libexec/PlistBuddy -c "Print :NSPrivacyAccessedAPITypes" "$manifest" | grep -F CA92.1
           /usr/libexec/PlistBuddy -c "Print :NSPrivacyAccessedAPITypes" "$manifest" | grep -F C617.1
 
+      - name: Test editing from own iPhone profile
+        timeout-minutes: 12
+        run: |
+          set -eu
+          device="$(python3 -c 'import json,subprocess; d=json.loads(subprocess.check_output(["xcrun","simctl","list","devicetypes","--json"],timeout=40))["devicetypes"]; r=json.loads(subprocess.check_output(["xcrun","simctl","list","runtimes","--json"],timeout=40))["runtimes"]; dev=next(x["identifier"] for x in d if x["name"]=="iPhone 17 Pro"); rt=next(x["identifier"] for x in r if x.get("isAvailable") and x["name"]=="iOS 26.5"); print(subprocess.check_output(["xcrun","simctl","create","Giver-Profile-CI",dev,rt],timeout=45).decode().strip())')"
+          trap 'xcrun simctl shutdown "$device" >/dev/null 2>&1 || true; xcrun simctl delete "$device" >/dev/null 2>&1 || true' EXIT
+          xcrun simctl boot "$device"
+          python3 -c 'import subprocess,sys; subprocess.run(["xcrun","simctl","bootstatus",sys.argv[1],"-b"],check=True,timeout=300)' "$device"
+          xcodebuild -project ios/Giver.xcodeproj -scheme Giver -destination "platform=iOS Simulator,id=$device" \
+            -derivedDataPath "$RUNNER_TEMP/GiverPreviewBuild" -configuration Debug \
+            -parallel-testing-enabled NO -only-testing:GiverUITests/ProfileEditorUITests CODE_SIGNING_ALLOWED=NO test
       - name: Capture synthetic iPhone preview
         id: preview
         timeout-minutes: 9

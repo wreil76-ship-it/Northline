@@ -3114,6 +3114,9 @@ struct ProfileScreen: View {
     @State private var failed = false
     @State private var mode = "posts"
     @State private var busy = false
+    @State private var editingProfile = false
+    @State private var loadID = UUID()
+    private var currentName: String { data?.profile.displayName ?? (model.member?.id == member.id ? model.member?.displayName ?? member.displayName : member.displayName) }
     var body: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 0) {
@@ -3122,7 +3125,7 @@ struct ProfileScreen: View {
                         Rectangle().fill(GiverColors.soft).frame(height: 100)
                         Color.clear.frame(height: 36)
                     }
-                    MemberAvatar(api: model.api, name: member.displayName,
+                    MemberAvatar(api: model.api, name: currentName,
                                  path: data == nil ? member.avatarUrl : data?.profile.avatarUrl,
                                  color: data?.profile.avatarColor ?? member.avatarColor, size: 72,
                                  enlargeProfile: data?.profile.canView == true ? member.handle : nil)
@@ -3132,7 +3135,7 @@ struct ProfileScreen: View {
                 }
                 VStack(alignment: .leading, spacing: 8) {
                     HStack(spacing: 6) {
-                        Text(member.displayName).font(.system(.title2, design: .serif).bold())
+                        Text(currentName).font(.system(.title2, design: .serif).bold())
                         FounderBadge(earned: data?.profile.founderBadge)
                     }
                     Text("@"+member.handle).foregroundStyle(GiverColors.muted)
@@ -3153,7 +3156,15 @@ struct ProfileScreen: View {
                                 }.accessibilityHint("Show people who follow this member")
                             }.font(.subheadline).foregroundStyle(GiverColors.accent)
                         }
-                        if model.member?.id != member.id {
+                        if profile.isEditableBy(model.member, selectedMemberID: member.id) {
+                            Button { editingProfile = true } label: {
+                                Label("Edit Profile", systemImage: "pencil")
+                                    .font(.subheadline.bold())
+                                    .padding(.horizontal, 18).padding(.vertical, 12)
+                                    .foregroundStyle(.white)
+                                    .background(GiverColors.accent, in: Capsule())
+                            }.buttonStyle(.plain).accessibilityIdentifier("editOwnProfile")
+                        } else if model.member?.id != member.id {
                             HStack {
                                 Button {
                                     busy = true
@@ -3248,13 +3259,203 @@ struct ProfileScreen: View {
         }.background(GiverColors.bg).navigationTitle("Profile").navigationBarTitleDisplayMode(.inline)
             .task(id: mode) { await load() }.refreshable { await load() }
             .onChange(of: model.deletedPostIDs) { _, _ in Task { await load() } }
+            .sheet(isPresented: $editingProfile, onDismiss: { Task { await load() } }) {
+                if let profile = data?.profile, profile.isEditableBy(model.member, selectedMemberID: member.id) {
+                    ProfileEditor(model: model, profile: profile, ownerID: member.id)
+                }
+            }
     }
     private func load() async {
         failed = false; let requested = mode
+        let requestID = UUID(); loadID = requestID
+        let viewerID = model.member?.id
         do {
             let response = try await model.api.profile(member.handle, tab: requested)
-            guard !Task.isCancelled, requested == mode else { return }; data = response
-        } catch { if !Task.isCancelled { data = nil; failed = true; model.present(error) } }
+            guard !Task.isCancelled, requested == mode, loadID == requestID, model.member?.id == viewerID else { return }
+            data = response
+        } catch {
+            if !Task.isCancelled, loadID == requestID, model.member?.id == viewerID {
+                data = nil; failed = true; model.present(error)
+            }
+        }
+    }
+}
+
+struct ProfileEditor: View {
+    @ObservedObject var model: AppModel
+    let profile: Profile
+    let ownerID: String
+    @Environment(\.dismiss) private var dismiss
+    @State private var draft: ProfileDetailsInput
+    @State private var saved: ProfileDetailsInput
+    @State private var selection: PhotosPickerItem?
+    @State private var preparedImage: UIImage?
+    @State private var preparedBytes: Data?
+    @State private var removePhoto = false
+    @State private var preparing = false
+    @State private var saving = false
+    @State private var requiresRefresh = false
+    @State private var errorText: String?
+
+    init(model: AppModel, profile: Profile, ownerID: String) {
+        self.model = model
+        self.profile = profile
+        self.ownerID = ownerID
+        let initial = ProfileDetailsInput(displayName: profile.displayName, bio: profile.bio, location: profile.province ?? "")
+        _draft = State(initialValue: initial)
+        _saved = State(initialValue: initial)
+    }
+    private var changed: Bool { draft.normalized() != saved.normalized() || preparedBytes != nil || removePhoto }
+    private var canSave: Bool {
+        changed && draft.problem == nil && !saving && !preparing && !requiresRefresh &&
+        (selection == nil || preparedBytes != nil) && profile.isEditableBy(model.member, selectedMemberID: ownerID)
+    }
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    HStack(spacing: 16) {
+                        if let preparedImage {
+                            Image(uiImage: preparedImage).resizable().scaledToFill().frame(width: 76, height: 76)
+                                .clipShape(Circle()).accessibilityLabel("Selected profile picture")
+                        } else {
+                            MemberAvatar(api: model.api, name: draft.displayName, path: removePhoto ? nil : profile.avatarUrl,
+                                         color: profile.avatarColor, size: 76)
+                                .id(removePhoto ? "removed" : profile.avatarUrl ?? "initials")
+                        }
+                        VStack(alignment: .leading, spacing: 10) {
+                            PhotosPicker(selection: $selection, matching: .images) {
+                                Label("Choose photo", systemImage: "photo.on.rectangle")
+                            }.accessibilityIdentifier("chooseProfilePhoto")
+                            if preparedBytes != nil || selection != nil || removePhoto {
+                                Button("Undo photo change") {
+                                    selection = nil; preparedImage = nil; preparedBytes = nil; removePhoto = false; preparing = false
+                                    errorText = nil
+                                }
+                            } else if profile.avatarUrl != nil {
+                                Button("Remove photo", role: .destructive) {
+                                    removePhoto = true; errorText = nil
+                                }
+                            }
+                        }
+                    }
+                    if preparing { ProgressView("Preparing photo…") }
+                } header: { Text("Profile picture") }
+                  footer: { Text("Your photo is resized on your device. Location data is not included in the saved image.") }
+                Section("Profile details") {
+                    TextField("Display name", text: $draft.displayName)
+                        .textContentType(.nickname).accessibilityIdentifier("profileDisplayName")
+                    VStack(alignment: .leading) {
+                        Text("Bio").font(.caption).foregroundStyle(.secondary)
+                        TextEditor(text: $draft.bio).frame(minHeight: 82).accessibilityLabel("Bio")
+                            .accessibilityIdentifier("profileBio")
+                        Text("\(draft.bio.utf16.count)/160").font(.caption).foregroundStyle(.secondary)
+                    }
+                    TextField("Location (optional)", text: $draft.location)
+                        .accessibilityIdentifier("profileLocation")
+                    Text("Share only a city, region or country if you want to. No GPS is used.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                if let errorText {
+                    Section { Text(errorText).foregroundStyle(GiverColors.accent).accessibilityIdentifier("profileSaveError") }
+                }
+                if let problem = draft.problem {
+                    Section { Text(problem).font(.caption).foregroundStyle(.secondary) }
+                }
+            }.disabled(saving || requiresRefresh)
+                .navigationTitle("Edit Profile").navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button(requiresRefresh ? "Close" : "Cancel") { dismiss() }.disabled(saving)
+                    }
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button(saving ? "Saving…" : "Save") { save() }
+                            .disabled(!canSave).accessibilityIdentifier("saveProfileChanges")
+                    }
+                }
+        }
+        .interactiveDismissDisabled(saving)
+        .task(id: selection) { await preparePhoto(selection) }
+    }
+
+    private func preparePhoto(_ item: PhotosPickerItem?) async {
+        guard let item else { return }
+        preparing = true; preparedBytes = nil; preparedImage = nil; removePhoto = false; errorText = nil
+        defer { if !Task.isCancelled, selection == item { preparing = false } }
+        do {
+            guard let source = try await item.loadTransferable(type: Data.self), !Task.isCancelled,
+                  source.count <= 25 * 1024 * 1024,
+                  let imageSource = CGImageSourceCreateWithData(source as CFData, nil),
+                  let thumbnail = CGImageSourceCreateThumbnailAtIndex(imageSource, 0, [
+                    kCGImageSourceCreateThumbnailFromImageAlways: true,
+                    kCGImageSourceCreateThumbnailWithTransform: true,
+                    kCGImageSourceThumbnailMaxPixelSize: 1024
+                  ] as CFDictionary) else {
+                throw APIError(status: 400, message: "Choose a readable photo 25 MB or smaller.")
+            }
+            let image = UIImage(cgImage: thumbnail)
+            let side: CGFloat = 512
+            let scale = side / min(image.size.width, image.size.height)
+            let size = CGSize(width: image.size.width * scale, height: image.size.height * scale)
+            let format = UIGraphicsImageRendererFormat(); format.scale = 1; format.opaque = true
+            let square = UIGraphicsImageRenderer(size: CGSize(width: side, height: side), format: format).image { ctx in
+                UIColor.white.setFill(); ctx.fill(CGRect(x: 0, y: 0, width: side, height: side))
+                image.draw(in: CGRect(x: (side-size.width)/2, y: (side-size.height)/2, width: size.width, height: size.height))
+            }
+            // Re-encoding an entirely new rendered bitmap omits original EXIF/GPS data.
+            guard let jpeg = square.jpegData(compressionQuality: 0.86), jpeg.count <= 4 * 1024 * 1024 else {
+                throw APIError(status: 400, message: "Could not prepare that photo.")
+            }
+            guard !Task.isCancelled, selection == item else { return }
+            preparedImage = square; preparedBytes = jpeg
+        } catch {
+            if !Task.isCancelled, selection == item { errorText = error.localizedDescription }
+        }
+    }
+
+    private func save() {
+        guard canSave else { return }
+        saving = true; errorText = nil
+        let details = draft.normalized(), jpeg = preparedBytes, remove = removePhoto
+        Task {
+            defer { saving = false }
+            var textWasSaved = false
+            var photoAttempted = false
+            do {
+                if details != saved.normalized() {
+                    try await model.api.updateOwnProfile(ownerID, details: details)
+                    saved = details; textWasSaved = true
+                }
+                if let jpeg {
+                    photoAttempted = true
+                    try await model.api.uploadOwnProfilePhoto(ownerID, jpeg: jpeg)
+                    preparedBytes = nil; preparedImage = nil; selection = nil
+                } else if remove {
+                    photoAttempted = true
+                    try await model.api.removeOwnProfilePhoto(ownerID)
+                    removePhoto = false
+                }
+                guard model.member?.id == ownerID,
+                      let fresh = try await model.api.viewer(), fresh.id == ownerID else {
+                    throw CancellationError()
+                }
+                model.member = fresh
+                dismiss()
+            } catch {
+                if (error as? APIError)?.status == 401 { model.present(error); dismiss(); return }
+                // Do not automatically upload again after an ambiguous failure;
+                // close and reload the profile to check whether it was accepted.
+                if photoAttempted || textWasSaved || !(error is APIError) {
+                    requiresRefresh = true
+                    let prefix = textWasSaved ? "Profile details were saved. " : ""
+                    errorText = prefix + error.localizedDescription + " Close and check your profile before trying again."
+                    if model.member?.id == ownerID,
+                       let fresh = try? await model.api.viewer(), fresh.id == ownerID { model.member = fresh }
+                } else {
+                    errorText = error.localizedDescription
+                }
+            }
+        }
     }
 }
 
@@ -3389,6 +3590,24 @@ struct DeleteAccountScreen: View {
 #if DEBUG
 // Synthetic, debug-only fixture for CI visual checks. Never contacts Giv’er.
 final class GiverPreviewProtocol: URLProtocol, @unchecked Sendable {
+    private static let profileLock = NSLock()
+    private static var previewDetails = ProfileDetailsInput(displayName:"Demo Member",bio:"A Canadian place to connect.",location:"Ontario")
+    private static func details() -> ProfileDetailsInput {
+        profileLock.lock(); defer { profileLock.unlock() }; return previewDetails
+    }
+    private func requestBytes() -> Data {
+        if let data = request.httpBody { return data }
+        guard let stream = request.httpBodyStream else { return Data() }
+        stream.open(); defer { stream.close() }
+        var bytes = Data()
+        var buffer = [UInt8](repeating: 0, count: 4096)
+        while stream.hasBytesAvailable {
+            let count = stream.read(&buffer,maxLength:buffer.count)
+            if count <= 0 { break }
+            bytes.append(contentsOf:buffer.prefix(count))
+        }
+        return bytes
+    }
     override class func canInit(with request: URLRequest) -> Bool { request.url?.host == "giver-preview.invalid" }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func startLoading() {
@@ -3398,7 +3617,8 @@ final class GiverPreviewProtocol: URLProtocol, @unchecked Sendable {
         let adminPreview = ProcessInfo.processInfo.arguments.contains("--giver-preview-admin")
         let ineligiblePreview = ProcessInfo.processInfo.arguments.contains("--giver-preview-ineligible")
         let declarePreview = ProcessInfo.processInfo.arguments.contains("--giver-preview-age-declare")
-        var owner: [String: Any] = ["id": "demo-owner", "handle": "demo", "displayName": "Demo Member", "founderBadge": true, "avatarColor": "#ad4756", "dmPolicy": "following", "isAdmin":adminPreview]
+        let currentDetails = Self.details()
+        var owner: [String: Any] = ["id": "demo-owner", "handle": "demo", "displayName": currentDetails.displayName, "founderBadge": true, "avatarColor": "#ad4756", "dmPolicy": "following", "isAdmin":adminPreview]
         if ineligiblePreview || declarePreview {
             owner["agePolicy"] = ["enabled": true, "access": ineligiblePreview ? "ineligible" : "declare", "canRedeclare": declarePreview]
             owner["dmPolicy"] = "off"
@@ -3432,6 +3652,14 @@ final class GiverPreviewProtocol: URLProtocol, @unchecked Sendable {
         var status = 200
         let data: [String: Any]
         switch url.path {
+        case "/api/me" where request.httpMethod == "PATCH":
+            if let values = try? JSONSerialization.jsonObject(with:requestBytes()) as? [String:String],
+               let name = values["displayName"], let bio = values["bio"], let location = values["location"] {
+                Self.profileLock.lock()
+                Self.previewDetails = ProfileDetailsInput(displayName:name,bio:bio,location:location)
+                Self.profileLock.unlock()
+                data = ["ok":true]
+            } else { status = 400; data = ["error":"Incomplete synthetic profile details."] }
         case "/api/me":
             let signedOut = ProcessInfo.processInfo.arguments.contains("--giver-preview-recovery") || ProcessInfo.processInfo.arguments.contains("--giver-preview-feedback")
             data = ["user": signedOut ? NSNull() as Any : owner as Any, "csrf":"fixture-only"]
@@ -3464,7 +3692,7 @@ final class GiverPreviewProtocol: URLProtocol, @unchecked Sendable {
                 "body":"Hello from Ontario! Looking forward to finding new conversations around the Campfire.",
                 "author":owner,"likeCount":4,"replyCount":2,"viewCount":13,"boostCount":1,"createdAt":now,"province":"Ontario"
             ]
-            data = ["profile": ["displayName":"Demo Member","handle":"demo","founderBadge":true,"bio":"A Canadian place to connect.","canView":true,"followers":1,"following":2,"province":"Ontario"], "posts":[ownPost]]
+            data = ["profile": ["id":"demo-owner","displayName":currentDetails.displayName,"handle":"demo","founderBadge":true,"bio":currentDetails.bio,"canView":true,"followers":1,"following":2,"province":currentDetails.location], "posts":[ownPost]]
         case "/api/users/demo/following", "/api/users/demo/followers":
             data = ["members": url.path.hasSuffix("/following") ? [maya, marc] : [maya], "page":1, "hasNext":false]
         case "/api/users/mayar":

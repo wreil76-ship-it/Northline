@@ -57,11 +57,41 @@ struct Profile: Decodable {
     let radar: Bool?
     let pinning: Bool?
     let pinnedPostId: String?
+    func isEditableBy(_ viewer: Member?, selectedMemberID: String) -> Bool {
+        guard let viewer else { return false }
+        return canView && id == viewer.id && selectedMemberID == viewer.id && handle == viewer.handle && viewer.agePolicy?.restricted != true
+    }
     func authorizesAlertActor(_ actor: Member) -> Bool {
         canView && id == actor.id && handle == actor.handle
     }
 }
 struct ProfileResponse: Decodable { let profile: Profile; let posts: [Post] }
+
+// Keep the profile editor payload separate from account/privacy settings.
+// Limits match the server's UTF-16 string bounds.
+struct ProfileDetailsInput: Encodable, Equatable {
+    var displayName, bio, location: String
+    func normalized() -> ProfileDetailsInput {
+        func clean(_ value: String) -> String { value.trimmingCharacters(in: .whitespacesAndNewlines) }
+        return .init(displayName: clean(displayName), bio: clean(bio), location: clean(location))
+    }
+    var problem: String? {
+        let value = normalized()
+        if !(2...50).contains(value.displayName.utf16.count) { return "Enter a display name of 2–50 characters." }
+        if value.bio.utf16.count > 160 { return "Bio must be 160 characters or fewer." }
+        if !value.location.isEmpty && (value.location.utf16.count > 40 ||
+            value.location.range(of: #"^[\p{L}\p{N}][\p{L}\p{N} .,'’-]{0,39}$"#, options: .regularExpression) == nil) {
+            return "Use a short city, region, or country name."
+        }
+        return nil
+    }
+}
+struct ProfileAvatarReceipt: Decodable {
+    let avatarId, avatarUrl: String?
+    let metadataStripped: Bool?
+    let ok: Bool?
+}
+
 enum FollowListDirection: String, CaseIterable, Identifiable, Sendable {
     case following, followers
     var id: String { rawValue }
@@ -563,6 +593,65 @@ private final class NoRedirects: NSObject, URLSessionTaskDelegate, Sendable {
         try validateHandle(handle)
         return try await read("/api/users/\(handle)", query: [.init(name: "tab", value: tab)])
     }
+    // The caller must be editing the authenticated account. Recheck the viewer
+    // before every mutation, and never expose a target handle in a write path.
+    private func beginOwnProfileChange(_ ownerID: String) async throws -> (Member, UUID) {
+        guard let current = try await viewer(), current.id == ownerID,
+              current.agePolicy?.restricted != true else {
+            throw APIError(status: 403, message: "Only your own eligible account can edit its profile.")
+        }
+        try Task.checkCancellation()
+        return (current, sessionGeneration)
+    }
+
+    func updateOwnProfile(_ ownerID: String, details: ProfileDetailsInput) async throws {
+        if let problem = details.problem { throw APIError(status: 400, message: problem) }
+        let (_, generation) = try await beginOwnProfileChange(ownerID)
+        let result: Reply = try await write("/api/me", details.normalized(), method: "PATCH")
+        guard generation == sessionGeneration, viewerID == ownerID, !Task.isCancelled else { throw CancellationError() }
+        guard result.ok == true else { throw APIError(status: 500, message: "Could not confirm profile changes.") }
+    }
+
+    func uploadOwnProfilePhoto(_ ownerID: String, jpeg: Data) async throws {
+        guard jpeg.starts(with: [0xff, 0xd8]), jpeg.count <= 4 * 1024 * 1024 else {
+            throw APIError(status: 400, message: "Choose a prepared JPEG image 4 MB or smaller.")
+        }
+        let (current, generation) = try await beginOwnProfileChange(ownerID)
+        guard let csrf else { throw APIError(status: 401, message: "Sign in to continue.") }
+        let boundary = "Giver-" + UUID().uuidString
+        var body = Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"file\"; filename=\"profile.jpg\"\r\nContent-Type: image/jpeg\r\n\r\n".utf8)
+        body.append(jpeg)
+        body.append(Data("\r\n--\(boundary)--\r\n".utf8))
+        var request = URLRequest(url: base.appendingPathComponent("api/me/avatar"))
+        request.httpMethod = "POST"
+        request.httpBody = body
+        request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        request.setValue(base.absoluteString, forHTTPHeaderField: "Origin")
+        request.setValue(csrf, forHTTPHeaderField: "X-CSRF-Token")
+        let (bytes, response) = try await session.data(for: request)
+        guard generation == sessionGeneration, viewerID == ownerID, !Task.isCancelled else { throw CancellationError() }
+        guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
+        guard (200..<300).contains(http.statusCode) else {
+            if http.statusCode == 401 { self.csrf = nil; invalidateSessionWork(); viewerID = nil }
+            throw APIError(status: http.statusCode, message: (try? JSONDecoder().decode(ServerError.self, from: bytes))?.error ?? "Could not save profile picture.")
+        }
+        let receipt = try JSONDecoder().decode(ProfileAvatarReceipt.self, from: bytes)
+        guard receipt.metadataStripped == true, let id = receipt.avatarId, UUID(uuidString: id) != nil,
+              receipt.avatarUrl == "/api/avatars/" + current.handle + "?v=" + id else {
+            throw APIError(status: 500, message: "Could not confirm the new profile picture. Check your profile before retrying.")
+        }
+    }
+
+    func removeOwnProfilePhoto(_ ownerID: String) async throws {
+        let (_, generation) = try await beginOwnProfileChange(ownerID)
+        let result: ProfileAvatarReceipt = try await write("/api/me/avatar", [String: String](), method: "DELETE")
+        guard generation == sessionGeneration, viewerID == ownerID, !Task.isCancelled else { throw CancellationError() }
+        guard result.ok == true, result.avatarId == nil, result.avatarUrl == nil else {
+            throw APIError(status: 500, message: "Could not confirm profile picture removal.")
+        }
+    }
+
     // Revalidate profile authorization and avatar identity before enlarging.
     func profilePhotoData(handle: String, expectedPath: String) async throws -> Data {
         let generation = sessionGeneration
