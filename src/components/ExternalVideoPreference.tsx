@@ -26,7 +26,7 @@ export function useExternalVideoPreference(id:string,group:Group="Meta"){
 }
 export function setExternalVideoPreference(id:string,enabled:boolean,group:Group="Meta"){
   if(enabled&&privacySignal())return false;
-  try{if(enabled)localStorage.setItem(KEY(id),"1");else localStorage.removeItem(KEY(id));}
+  try{if(enabled)localStorage.setItem(KEY(id,group),"1");else localStorage.removeItem(KEY(id,group));}
   catch{return false;}
   window.dispatchEvent(new Event(CHANGED));return true;
 }
