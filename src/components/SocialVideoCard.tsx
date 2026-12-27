@@ -75,7 +75,7 @@ function PlayerFrame({player,chosen,auto,retry,close}:{player:string;chosen:Soci
   },[stage]);
   return <>
     <div className="social-video-footer social-video-controls">
-      <p className="small muted" role="status">{stage==="pending"?`Connecting to ${chosen.provider}…`:stage==="failed"?"This player could not be loaded. Retry or use Open original.":"Player blank or not playing? Retry or use Open original."}</p>
+      <p className="small muted" role="status">{stage==="pending"?`Connecting to ${chosen.provider}…`:stage==="failed"?"This player could not be loaded. Retry or use Open original.":"If playback fails, use Retry player or Open original."}</p>
       <button type="button" className="ghost" onClick={retry}>Retry player</button>
       <button type="button" className="ghost" onClick={close}>Close player</button>
     </div>
