@@ -22,7 +22,8 @@ public class NativeFlowTest {
     private static final String VIEWER="00000000-0000-4000-8000-000000000001", ACTOR="00000000-0000-4000-8000-000000000005", POST="00000000-0000-4000-8000-000000000007", ORIGINAL="00000000-0000-4000-8000-000000000008";
     private static String multiId(int index){return String.format(java.util.Locale.ROOT,"00000000-0000-4000-8000-%012d",100+index);}
     private static final class Fixture implements GiverApi.Transport {
-        volatile JSONObject submitted,cabinSubmitted,queuedSong,privacySubmitted,reported; volatile boolean photoFixture,failSecondPhotoOnce;final java.util.concurrent.ConcurrentHashMap<String,Integer> photoReadCounts=new java.util.concurrent.ConcurrentHashMap<>(); volatile int photoUploadCalls,photoSuccesses; final java.util.Set<String> photoReads=java.util.concurrent.ConcurrentHashMap.newKeySet(); final java.util.concurrent.ConcurrentHashMap<String,byte[]> photoUploads=new java.util.concurrent.ConcurrentHashMap<>(); volatile int publishAttempts; volatile boolean piiMode,muted,blocked,hideLists,indexable=true; volatile String vis="public",mentionPolicy="everyone",replyPolicy="everyone",dmPolicy="following"; volatile boolean request1=true,request2=true,keywordMuted; final java.util.concurrent.ConcurrentHashMap<String,String> kinds=new java.util.concurrent.ConcurrentHashMap<>(); volatile boolean booksJoined,musicJoined,parityFixture; volatile int cabinReads,newsReads,jukeboxReads;
+        volatile JSONObject submitted,cabinSubmitted,queuedSong,privacySubmitted,reported; volatile boolean photoFixture,failSecondPhotoOnce,videoFixture,failVideoPublishOnce;
+        volatile int videoUploads;final java.util.Set<String> videoHeads=java.util.concurrent.ConcurrentHashMap.newKeySet(),videoRanges=java.util.concurrent.ConcurrentHashMap.newKeySet();final java.util.concurrent.ConcurrentHashMap<String,Integer> photoReadCounts=new java.util.concurrent.ConcurrentHashMap<>(); volatile int photoUploadCalls,photoSuccesses; final java.util.Set<String> photoReads=java.util.concurrent.ConcurrentHashMap.newKeySet(); final java.util.concurrent.ConcurrentHashMap<String,byte[]> photoUploads=new java.util.concurrent.ConcurrentHashMap<>(); volatile int publishAttempts; volatile boolean piiMode,muted,blocked,hideLists,indexable=true; volatile String vis="public",mentionPolicy="everyone",replyPolicy="everyone",dmPolicy="following"; volatile boolean request1=true,request2=true,keywordMuted; final java.util.concurrent.ConcurrentHashMap<String,String> kinds=new java.util.concurrent.ConcurrentHashMap<>(); volatile boolean booksJoined,musicJoined,parityFixture; volatile int cabinReads,newsReads,jukeboxReads;
         volatile boolean profileOpened, radar, pinned, followed, portraitRequested;
         volatile String postBody="Synthetic Canadian post",resolveUrl;
         volatile int resolveRequests,legacyRequests,repairPreviews,repairConfirms,feedRequests;
@@ -41,6 +42,16 @@ public class NativeFlowTest {
         JSONObject post() throws Exception {return GiverApi.json("id",POST,"body",postBody,"hidden",false,"removed",false,"author",actor(),"reaction",JSONObject.NULL,"likeCount",2,"replyCount",0,"quote",GiverApi.json("id",ORIGINAL,"body","Synthetic original","authorName","Test actor","unavailable",false,"removed",false,"hidden",false));}
         JSONArray feedPosts()throws Exception {
             JSONArray rows=new JSONArray();
+            if(videoFixture){
+                if(submitted!=null&&submitted.has("mediaId"))rows.put(GiverApi.json("id",multiId(50),"body",submitted.optString("body"),"author",viewer(),"hidden",false,"removed",false,"mediaKind","video","mediaId",multiId(60)));
+                rows.put(post().put("mediaKind","video").put("mediaId",multiId(61)).put("quote",GiverApi.json("id",ORIGINAL,"body","Synthetic quoted clip","authorName","Test actor","authorHandle","testactor","unavailable",false,"removed",false,"hidden",false,"mediaKind","video","mediaId",multiId(62))));
+                rows.put(GiverApi.json("id",multiId(51),"body","Synthetic other held clip","author",actor(),"hidden",false,"removed",false,"mediaKind","video","mediaId",multiId(63),"mediaReviewStatus","pending"));
+                rows.put(GiverApi.json("id",multiId(52),"body","Synthetic own held clip","author",viewer(),"hidden",false,"removed",false,"mediaKind","video","mediaId",multiId(64),"mediaReviewStatus","pending"));
+                rows.put(GiverApi.json("id",multiId(53),"body","Synthetic denied clip","author",actor(),"hidden",false,"removed",false,"mediaKind","video","mediaId",multiId(65)));
+                rows.put(GiverApi.json("id",multiId(54),"body","Hidden clip","author",actor(),"hidden",true,"removed",false,"mediaKind","video","mediaId",multiId(66)));
+                rows.put(GiverApi.json("id",multiId(55),"body","Removed clip","author",actor(),"hidden",false,"removed",true,"mediaKind","video","mediaId",multiId(67)));
+                return rows;
+            }
             if(photoFixture){
                 if(submitted!=null&&submitted.optJSONArray("photoIds")!=null){
                     JSONArray photos=submitted.getJSONArray("photoIds");
@@ -191,6 +202,7 @@ public class NativeFlowTest {
             if(path.equals("/api/posts")&&method.equals("POST")){
                 assertEquals("fixture-token",token);assertFalse(ComposeShareLinks.inspect(payload.getString("body")).blocked);publishAttempts++;
                 if(piiMode&&payload.getString("body").contains("Synthetic address")&&!payload.optBoolean("confirmPii"))throw new GiverApi.Failure(409,"This post may contain personal information. Confirm before publishing.",new JSONArray().put("address"));
+                if(videoFixture&&failVideoPublishOnce&&payload.has("mediaId")){failVideoPublishOnce=false;throw new GiverApi.Failure(503,"Synthetic post unavailable. Retry.");}
                 submitted=payload;
                 if(multiFeed&&payload.has("replyToId"))replies.merge(payload.getString("replyToId"),1,Integer::sum);
                 return GiverApi.json("ok",true);
@@ -228,6 +240,21 @@ public class NativeFlowTest {
             android.graphics.Bitmap b=android.graphics.BitmapFactory.decodeByteArray(image,0,image.length);assertNotNull(b);
             assertTrue(b.getWidth()>b.getHeight());assertTrue(b.getWidth()<=1600);b.recycle();
             String id=multiId(60+(++photoSuccesses));photoUploads.put(id,image);return GiverApi.json("id",id,"metadataStripped",true);
+        }
+
+        @Override public JSONObject uploadPostVideo(byte[] bytes,String token)throws Exception{
+            assertTrue(videoFixture);assertEquals("fixture-token",token);assertArrayEquals(silentVideo(),bytes);videoUploads++;
+            return GiverApi.json("id",multiId(60),"mediaKind","video");
+        }
+        @Override public long videoSize(String path)throws Exception{
+            assertTrue(videoFixture);String id=path.substring("/api/media/".length());assertTrue(path.startsWith("/api/media/")&&Contract.validId(id));videoHeads.add(id);
+            if(id.equals(multiId(65)))throw new java.io.IOException("Denied");
+            assertTrue(java.util.Arrays.asList(multiId(60),multiId(61),multiId(62),multiId(64)).contains(id));return silentVideo().length;
+        }
+        @Override public byte[] videoRange(String path,long start,int count,long total)throws Exception{
+            assertTrue(videoFixture);String id=path.substring("/api/media/".length());assertTrue(videoHeads.contains(id));assertFalse(id.equals(multiId(65)));
+            byte[] bytes=silentVideo();assertEquals(bytes.length,total);assertTrue(start>=0&&count>0&&start+count<=total);videoRanges.add(id);
+            return java.util.Arrays.copyOfRange(bytes,(int)start,(int)start+count);
         }
         @Override public byte[] postPhoto(String path)throws Exception{
             assertTrue(photoFixture);assertTrue(path.startsWith("/api/media/"));String id=path.substring("/api/media/".length());assertTrue(Contract.validId(id));photoReads.add(id);photoReadCounts.merge(id,1,Integer::sum);
@@ -856,6 +883,47 @@ public class NativeFlowTest {
             scenario.moveToState(androidx.lifecycle.Lifecycle.State.RESUMED);scenario.onActivity(a->assertNull(gallery(a)));
             for(int bad:new int[]{34,35,39,40,41,42})assertFalse(fixture.photoReads.contains(multiId(bad)));
         }
+    }
+
+    private static byte[] silentVideo(){return android.util.Base64.decode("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",android.util.Base64.DEFAULT);}
+    private void deliverVideoResult(ActivityScenario<MainActivity> scenario,android.net.Uri uri){
+        scenario.onActivity(a->{try{
+            Field drafts=MainActivity.class.getDeclaredField("photoDrafts");drafts.setAccessible(true);java.util.List<?> all=(java.util.List<?>)drafts.get(a);assertFalse(all.isEmpty());
+            Field f=MainActivity.class.getDeclaredField("videoPickerTarget");f.setAccessible(true);f.set(a,all.get(0));
+            java.lang.reflect.Method callback=MainActivity.class.getDeclaredMethod("onPostVideoPicked",android.net.Uri.class);callback.setAccessible(true);callback.invoke(a,uri);
+        }catch(Exception e){throw new AssertionError(e);}});
+    }
+    private Object activeClip(MainActivity activity){try{Field f=MainActivity.class.getDeclaredField("activeClip");f.setAccessible(true);return f.get(activity);}catch(Exception e){throw new AssertionError(e);}}
+    private void awaitClipPlaying(ActivityScenario<MainActivity> scenario,Fixture fixture,String id)throws Exception{
+        for(int i=0;i<80;i++){AtomicBoolean ready=new AtomicBoolean();scenario.onActivity(a->{Object clip=activeClip(a);if(clip!=null)ready.set(id.equals(galleryField(clip,"id"))&&Boolean.TRUE.equals(galleryField(clip,"playing")));});if(ready.get()){assertTrue(fixture.videoRanges.contains(id));return;}Thread.sleep(75);}
+        fail("Manual video did not play: "+id+" HEAD="+fixture.videoHeads+" range="+fixture.videoRanges);
+    }
+    @Test public void nativeSilentVideoExplicitUploadAndManualRangePlayback()throws Exception{
+        Fixture fixture=new Fixture();fixture.videoFixture=true;fixture.failVideoPublishOnce=true;
+        android.content.Context context=InstrumentationRegistry.getInstrumentation().getTargetContext();
+        android.content.ContentValues values=new android.content.ContentValues();values.put(android.provider.MediaStore.Video.Media.DISPLAY_NAME,"synthetic-silent.mp4");values.put(android.provider.MediaStore.Video.Media.MIME_TYPE,"video/mp4");
+        android.net.Uri selected=context.getContentResolver().insert(android.provider.MediaStore.Video.Media.EXTERNAL_CONTENT_URI,values);assertNotNull(selected);
+        try(java.io.OutputStream output=context.getContentResolver().openOutputStream(selected)){output.write(silentVideo());}
+        try(ActivityScenario<MainActivity> scenario=ActivityScenario.launch(MainActivity.class)){
+            scenario.onActivity(a->{try{Field f=MainActivity.class.getDeclaredField("api");f.setAccessible(true);f.set(a,new GiverApi(fixture));}catch(Exception e){throw new AssertionError(e);}});
+            edit(scenario,"Handle or email","testviewer");edit(scenario,"Password","synthetic password");click(scenario,"Sign in");awaitText(scenario,"Synthetic Canadian post");
+            assertTrue(fixture.videoHeads.isEmpty());assertTrue(fixture.videoRanges.isEmpty());
+            deliverVideoResult(scenario,selected);awaitText(scenario,"Video selected · 2 s · 320×180");
+            scenario.onActivity(a->{View choose=findClickable(a.getWindow().getDecorView(),"Choose photos (up to 4)");assertNotNull(choose);assertFalse(choose.isEnabled());});
+            assertEquals(0,fixture.videoUploads);click(scenario,"Full Send");awaitText(scenario,"Synthetic post unavailable. Retry.");assertEquals(1,fixture.videoUploads);assertNull(fixture.submitted);
+            click(scenario,"Full Send");for(int i=0;i<60&&fixture.submitted==null;i++)Thread.sleep(100);assertNotNull(fixture.submitted);assertEquals(multiId(60),fixture.submitted.optString("mediaId"));assertEquals("",fixture.submitted.optString("body"));assertFalse(fixture.submitted.has("photoIds"));assertEquals(1,fixture.videoUploads);
+            awaitText(scenario,"Synthetic Canadian post");scrollPostIntoView(scenario,multiId(50));assertTrue(fixture.videoHeads.isEmpty());
+            clickPostControl(scenario,multiId(50),"Play video");awaitClipPlaying(scenario,fixture,multiId(60));
+            scenario.onActivity(a->{scrollOf(a).scrollTo(0,0);});
+            for(int i=0;i<30;i++){AtomicBoolean stopped=new AtomicBoolean();scenario.onActivity(a->stopped.set(activeClip(a)==null));if(stopped.get())break;Thread.sleep(75);}
+            scenario.onActivity(a->assertNull(activeClip(a)));
+            scrollPostIntoView(scenario,multiId(51));scenario.onActivity(a->assertNull(findClickable(postView(a,multiId(51)),"Play video")));
+            scrollPostIntoView(scenario,multiId(52));clickPostControl(scenario,multiId(52),"Play video");awaitClipPlaying(scenario,fixture,multiId(64));
+            scenario.moveToState(androidx.lifecycle.Lifecycle.State.CREATED);scenario.moveToState(androidx.lifecycle.Lifecycle.State.RESUMED);scenario.onActivity(a->assertNull(activeClip(a)));
+            scrollPostIntoView(scenario,multiId(53));clickPostControl(scenario,multiId(53),"Play video");awaitText(scenario,"Video unavailable. Tap Play to retry.");
+            scenario.onActivity(a->{assertNull(postView(a,multiId(54)));assertNull(postView(a,multiId(55)));});
+            for(int bad:new int[]{63,66,67}){assertFalse(fixture.videoHeads.contains(multiId(bad)));assertFalse(fixture.videoRanges.contains(multiId(bad)));}
+        }finally{context.getContentResolver().delete(selected,null,null);}
     }
     @Test public void existingAccountPostsAndOpensAuthorizedReactionActor()throws Exception{
         Fixture fixture=new Fixture();

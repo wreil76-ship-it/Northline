@@ -9,7 +9,7 @@ public class GiverApiTest {
     static final String ACTOR="00000000-0000-4000-8000-000000000005";
     static class Synthetic implements GiverApi.Transport {
         final ArrayList<String> requests=new ArrayList<>();
-        JSONObject lastBody; String lastCsrf,convertedUrl,repairUrl,repairTicket; byte[] uploaded,postUploaded; boolean expired, cleared; 
+        JSONObject lastBody; String lastCsrf,convertedUrl,repairUrl,repairTicket; byte[] uploaded,postUploaded,videoUploaded; boolean expired, cleared; 
         public JSONObject request(String method,String path,JSONObject payload,String token)throws Exception {
             requests.add(method+" "+path); lastBody=payload;lastCsrf=token;
             if(expired)throw new GiverApi.Failure(401,"Expired");
@@ -20,8 +20,34 @@ public class GiverApiTest {
         }
         @Override public JSONObject uploadAvatar(byte[] photo,String token)throws Exception { requests.add("POST /api/me/avatar");lastCsrf=token;if(expired)throw new GiverApi.Failure(401,"Expired");uploaded=photo;return GiverApi.json("avatarId",ID,"metadataStripped",true);}
         @Override public JSONObject uploadPostPhoto(byte[] photo,String token)throws Exception{requests.add("POST /api/media");lastCsrf=token;postUploaded=photo;return GiverApi.json("id",ID,"metadataStripped",true);}
+        @Override public JSONObject uploadPostVideo(byte[] bytes,String token)throws Exception{requests.add("POST /api/videos");lastCsrf=token;videoUploaded=bytes;return GiverApi.json("id",ID,"mediaKind","video");}
+        @Override public long videoSize(String path){requests.add("HEAD "+path);return videoUploaded.length;}
+        @Override public byte[] videoRange(String path,long start,int count,long total){requests.add("RANGE "+path);return java.util.Arrays.copyOfRange(videoUploaded,(int)start,(int)start+count);}
         @Override public byte[] postPhoto(String path)throws Exception{requests.add("GET "+path);return postUploaded;}
         public void clear(){cleared=true;}
+    }
+
+    @Test public void selectedVideoUsesAuthenticatedCanonicalUploadAndBoundedRanges()throws Exception {
+        Synthetic fake=new Synthetic();GiverApi client=new GiverApi(fake);client.login("testactor","synthetic");
+        byte[] synthetic={1,2,3,4,5};assertEquals(ID,client.uploadPostVideo(synthetic).optString("id"));
+        assertEquals("POST /api/videos",fake.requests.get(fake.requests.size()-1));assertEquals("synthetic-token",fake.lastCsrf);assertArrayEquals(synthetic,fake.videoUploaded);
+        assertEquals(5,client.videoSize(ID));assertEquals("HEAD /api/media/"+ID,fake.requests.get(fake.requests.size()-1));
+        assertArrayEquals(new byte[]{2,3},client.videoRange(ID,1,2,5));assertEquals("RANGE /api/media/"+ID,fake.requests.get(fake.requests.size()-1));
+        client.publish("",null,null,false,java.util.Collections.emptyList(),ID);assertEquals(ID,fake.lastBody.getString("mediaId"));assertFalse(fake.lastBody.has("photoIds"));assertEquals("",fake.lastBody.optString("body"));
+        client.publishCabin("books","",false,java.util.Collections.emptyList(),ID);assertEquals(ID,fake.lastBody.getString("mediaId"));assertFalse(fake.lastBody.has("photoIds"));
+        int count=fake.requests.size();
+        try{client.videoSize(ID+"?session=private");fail("Unsafe media ID");}catch(IllegalArgumentException expected){}
+        try{client.videoRange(ID,0,256*1024+1,1024*1024);fail("Unbounded range");}catch(IllegalArgumentException expected){}
+        try{client.videoRange(ID,5,1,5);fail("Out-of-bounds range");}catch(IllegalArgumentException expected){}
+        try{client.publish("",null,null,false,java.util.Collections.singletonList(ACTOR),ID);fail("Mixed photo and video");}catch(GiverApi.Failure expected){}
+        try{client.publishCabin("books","",false,java.util.Collections.singletonList(ACTOR),ID);fail("Mixed cabin media");}catch(GiverApi.Failure expected){}
+        try{client.uploadPostVideo(new byte[0]);fail("Empty upload");}catch(GiverApi.Failure expected){}
+        assertEquals(count,fake.requests.size());
+        assertTrue(PostVideo.validLimits(20*1024*1024,60_000,1920,1080));assertTrue(PostVideo.validLimits(10,1000,1080,1920));
+        assertFalse(PostVideo.validLimits(20*1024*1024+1,1000,320,180));assertFalse(PostVideo.validLimits(100,60_001,320,180));assertFalse(PostVideo.validLimits(100,1000,1920,1920));
+        JSONObject row=GiverApi.json("id",ACTOR,"author",GiverApi.json("id",ACTOR),"hidden",false,"removed",false,"mediaKind","video","mediaId",ID,"mediaReviewStatus","pending");
+        assertNull(PostVideo.visibleVideoId(row,ID,"viewer",false));assertEquals(ID,PostVideo.visibleVideoId(row,ACTOR,"actor",false));
+        assertNull(PostVideo.visibleVideoId(row.put("removed",true),ACTOR,"actor",false));
     }
     @Test public void loginAndMutationsUseSharedOriginApiContract() throws Exception {
         Synthetic fake=new Synthetic();GiverApi client=new GiverApi(fake);
