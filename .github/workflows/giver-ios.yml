@@ -10,7 +10,7 @@ permissions:
 jobs:
   simulator:
     runs-on: macos-26
-    timeout-minutes: 35
+    timeout-minutes: 50
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
     steps:
@@ -46,6 +46,51 @@ jobs:
           plutil -lint "$manifest"
           /usr/libexec/PlistBuddy -c "Print :NSPrivacyAccessedAPITypes" "$manifest" | grep -F CA92.1
           /usr/libexec/PlistBuddy -c "Print :NSPrivacyAccessedAPITypes" "$manifest" | grep -F C617.1
+
+      - name: Boot fresh medium iPhone simulator for required UI tests
+        timeout-minutes: 15
+        run: |
+          set -euo pipefail
+          device="$(python3 -c 'import json,subprocess; d=json.loads(subprocess.check_output(["xcrun","simctl","list","devicetypes","--json"],timeout=90))["devicetypes"]; r=json.loads(subprocess.check_output(["xcrun","simctl","list","runtimes","--json"],timeout=90))["runtimes"]; dev=next(x["identifier"] for x in d if x["name"]=="iPhone 17 Pro"); rt=next(x["identifier"] for x in r if x.get("isAvailable") and x["name"]=="iOS 26.5"); print(subprocess.check_output(["xcrun","simctl","create","Giver-Required-UI",dev,rt],timeout=90).decode().strip())')"
+          test -n "$device"
+          echo "REQUIRED_UI_DEVICE=$device" >> "$GITHUB_ENV"
+          python3 -c 'import subprocess,sys; subprocess.run(["xcrun","simctl","boot",sys.argv[1]],check=True,timeout=90)' "$device"
+          python3 -c 'import subprocess,sys; subprocess.run(["xcrun","simctl","bootstatus",sys.argv[1],"-b"],check=True,timeout=720)' "$device"
+          xcrun simctl status_bar "$device" override --time "9:41" --dataNetwork wifi --wifiMode active --wifiBars 3 --cellularMode active --cellularBars 4 --batteryState discharging --batteryLevel 100
+          sleep 25
+          xcrun simctl install "$device" "$RUNNER_TEMP/GiverPreviewBuild/Build/Products/Debug-iphonesimulator/Giver.app"
+      - name: Required medium iPhone native UI suite (11 actual tests)
+        timeout-minutes: 12
+        run: |
+          set -euo pipefail
+          : "${REQUIRED_UI_DEVICE:?The required medium simulator was not created.}"
+          xcodebuild -project ios/Giver.xcodeproj -scheme Giver \
+            -destination "platform=iOS Simulator,id=$REQUIRED_UI_DEVICE" \
+            -derivedDataPath "$RUNNER_TEMP/GiverPreviewBuild" -configuration Debug \
+            -parallel-testing-enabled NO -only-testing:GiverUITests/ProfileEditorUITests CODE_SIGNING_ALLOWED=NO test \
+            | tee "$RUNNER_TEMP/GiverRequiredUI.log"
+          grep -F "Executed 11 tests, with 0 failures" "$RUNNER_TEMP/GiverRequiredUI.log"
+      - name: Clean up required medium simulator (mandatory)
+        if: always()
+        timeout-minutes: 3
+        run: |
+          set -euo pipefail
+          if [ -n "${REQUIRED_UI_DEVICE:-}" ]; then
+            python3 - "$REQUIRED_UI_DEVICE" <<'PY'
+          import json,subprocess,sys
+          device=sys.argv[1]
+          def get():
+              d=json.loads(subprocess.check_output(["xcrun","simctl","list","devices","--json"],timeout=40))["devices"]
+              return next((v for values in d.values() for v in values if v["udid"]==device),None)
+          state=get()
+          if state is not None:
+              if state["state"] != "Shutdown":
+                  subprocess.run(["xcrun","simctl","shutdown",device],timeout=45,check=True)
+              subprocess.run(["xcrun","simctl","delete",device],timeout=45,check=True)
+          if get() is not None:
+              raise RuntimeError("Required UI test simulator was not deleted")
+          PY
+          fi
 
       - name: Capture synthetic iPhone preview
         id: preview
