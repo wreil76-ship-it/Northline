@@ -674,18 +674,26 @@ private final class NoRedirects: NSObject, URLSessionTaskDelegate, Sendable {
         guard result.page == page else { throw URLError(.cannotDecodeContentData) }
         return result
     }
-    func resolveSocialShare(_ video: SocialVideo, memberID: String) async throws -> SocialVideo? {
-        guard video.short, video.provider == .facebook || video.provider == .tiktok else { return nil }
+    func convertPrivateShare(_ video: SocialVideo, memberID: String, consent: Bool) async throws -> URL? {
+        // Viewing consent never authorizes opaque link resolution. The author
+        // must explicitly confirm this exact short URL from their public draft.
+        guard consent, video.short, video.provider == .facebook || video.provider == .tiktok else { return nil }
         try Task.checkCancellation()
         if csrf == nil { _ = try await viewer() }
         guard viewerID == memberID, viewerAgeAccess != .declare, viewerAgeAccess != .ineligible else {
             throw APIError(status: 403, message: "Sign in to continue.")
         }
         let generation = sessionGeneration
-        let path = video.provider == .facebook ? "/api/facebook/resolve-share" : "/api/tiktok/resolve-share"
-        let response: SocialShareResolution = try await write(path, ["url": video.url.absoluteString])
+        struct Input: Encodable { let url: String; let consent: Bool }
+        let response: SocialShareResolution = try await write("/api/share/convert", Input(url:video.url.absoluteString,consent:true))
         guard generation == sessionGeneration, !Task.isCancelled else { throw CancellationError() }
-        return SocialVideo.resolved(response.url, provider: video.provider)
+        return PublicShareProtection.verifiedCanonical(response.url,provider:video.provider)
+    }
+
+    private func protectedPublicText(_ text: String) throws -> String {
+        let protected = PublicShareProtection.inspect(text)
+        guard !protected.blocked else { throw APIError(status:422,message:PublicShareProtection.warning) }
+        return protected.text
     }
     func youtubeEmbedsEnabled() async throws -> Bool {
         let generation = sessionGeneration
@@ -738,6 +746,8 @@ private final class NoRedirects: NSObject, URLSessionTaskDelegate, Sendable {
         return result
     }
     func queueSong(title:String,artist:String,link:String,comment:String) async throws {
+        let title = try protectedPublicText(title), artist = try protectedPublicText(artist)
+        let link = try protectedPublicText(link), comment = try protectedPublicText(comment)
         // The server validates approved track paths, canonical identity and schedule.
         // This endpoint has no fallback to normal posting or playback.
         if csrf == nil { _ = try await viewer() }
@@ -772,6 +782,7 @@ private final class NoRedirects: NSObject, URLSessionTaskDelegate, Sendable {
     }
     func publish(_ body: String, replyControl: String? = nil, mediaId: String? = nil,
                  replyToId: String? = nil, quoteOfId: String? = nil, giphyId: String? = nil, photoIds: [String]? = nil, cabinId: String? = nil) async throws {
+        let body = try protectedPublicText(body)
         if let problem = PostBodyLength.problem(body) { throw APIError(status: 400, message: problem) }
         if let cabinId {
             guard Cabin.validID(cabinId), replyToId == nil else { throw APIError(status: 400, message: "Choose a valid Cabin for a new post.") }
@@ -804,6 +815,7 @@ private final class NoRedirects: NSObject, URLSessionTaskDelegate, Sendable {
         }
     }
     func editOwnPost(_ post: Post, body: String, confirmPii: Bool = false) async throws -> Post {
+        let body = try protectedPublicText(body)
         try validateID(post.id)
         if let problem = PostBodyLength.problem(body) { throw APIError(status: 400, message: problem) }
         if csrf == nil { _ = try await viewer() }
@@ -974,6 +986,7 @@ private final class NoRedirects: NSObject, URLSessionTaskDelegate, Sendable {
         let _: Reply = try await write("/api/reports", ["targetType":"message", "messageId":id, "category":category, "details":details])
     }
     func suggestNote(_ id: String, body: String, source: String) async throws {
+        let body = try protectedPublicText(body), source = try protectedPublicText(source)
         try validateID(id)
         let _: Reply = try await write("/api/context-notes", ["postId":id, "body":body, "sourceUrl":source])
     }

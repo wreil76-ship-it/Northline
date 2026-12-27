@@ -2,8 +2,8 @@ import SwiftUI
 import WebKit
 import UIKit
 
-/// Device-local, account-specific consent; no player or shortened-link
-/// resolution is created until the member taps Load or opts into visibility.
+/// Device-local account-specific viewing consent applies only to verified
+/// direct public links. Opaque sharer links are never resolved by viewers.
 @MainActor struct SocialVideoInlineCard: View {
     @ObservedObject var model: AppModel
     let video: SocialVideo
@@ -15,11 +15,8 @@ import UIKit
     @State private var attempted = false
     @State private var automatic = false
     @State private var confirmPreference = false
-    @State private var loading = false
-    @State private var chosen: SocialVideo?
     @State private var reloadID = UUID()
     @State private var errorText: String?
-    @State private var resolving: Task<Void, Never>?
 
     private var selected: Bool { model.activeSocialVideoCard == token }
     private var automaticAvailable: Bool {
@@ -31,22 +28,24 @@ import UIKit
     private var wantsAutomatic: Bool { automaticAvailable && consented }
 
     var body: some View {
+        if video.short { EmptyView() }
+        else { content }
+    }
+    private var content: some View {
         VStack(alignment: .leading, spacing: 8) {
             Label(video.label, systemImage: "play.rectangle.fill")
                 .font(.subheadline.bold()).foregroundStyle(GiverColors.ink)
             Link("Open original", destination: video.url).font(.caption)
-            if selected, let chosen {
-                OfficialSocialPlayer(video: chosen, failed: {
+            if selected {
+                OfficialSocialPlayer(video: video, failed: {
                     errorText = "This player could not be loaded. Open the original if you want."
                     attempted = true; close()
                 }).id(reloadID)
-                    .frame(height: chosen.vertical ? 420 : 220)
+                    .frame(height: video.vertical ? 420 : 220)
                     .accessibilityIdentifier("social-video-player")
                 Text("Blank or unavailable? The provider controls whether a post can display. Try reloading or open the original.")
                     .font(.caption).foregroundStyle(GiverColors.muted)
                 Button("Reload player") { reloadID = UUID() }.font(.caption).buttonStyle(.bordered)
-            } else if selected && loading {
-                ProgressView("Checking the public link with " + video.provider.rawValue + "…").font(.caption)
             } else {
                 Text(privacyText).font(.caption).foregroundStyle(GiverColors.muted)
                 Button("Load " + video.label) { requestPlayer() }
@@ -90,7 +89,7 @@ import UIKit
             if !enabled { attempted = true; close() }
         }
         .onChange(of: model.activeSocialVideoCard) { _, value in
-            if value != token { resolving?.cancel(); resolving = nil; chosen = nil; loading = false; automatic = false }
+            if value != token { automatic = false }
             if value == nil { considerAutomatic() }
         }
         .onChange(of: model.activeYouTubeCard) { _, value in
@@ -102,9 +101,7 @@ import UIKit
     }
 
     private var privacyText: String {
-        "Loading connects your device to " + video.provider.rawValue + ", which may receive your IP address, playback activity and its own cookies. " +
-        (video.short ? "For this shortened link, Giv’er first checks the public link with " + video.provider.rawValue + ". " : "") +
-        "Giv’er does not send your account details."
+        "Loading connects your device to " + video.provider.rawValue + ", which may receive your IP address, playback activity and its own cookies. Giv’er does not send your account details."
     }
     private func considerAutomatic() {
         guard SocialVideoLoadPolicy.canAutoLoad(consented: wantsAutomatic, visible: visible,
@@ -114,34 +111,16 @@ import UIKit
         requestPlayer(automatic: true)
     }
     private func requestPlayer(automatic: Bool = false) {
-        guard let accountID = model.member?.id, model.member?.agePolicy?.restricted != true,
-              scenePhase == .active, allowAutomatic, !loading else { return }
+        guard !video.short, model.member != nil, model.member?.agePolicy?.restricted != true,
+              scenePhase == .active, allowAutomatic else { return }
         if automatic && (!wantsAutomatic || !visible || model.activeSocialVideoCard != nil || model.activeYouTubeCard != nil) { return }
         self.automatic = automatic; attempted = true
-        errorText = nil; chosen = nil
+        errorText = nil
         model.activeYouTubeCard = nil
         model.activeSocialVideoCard = token
-        if !video.short { chosen = video; return }
-        loading = true
-        resolving?.cancel()
-        resolving = Task {
-            defer { if selected { loading = false } }
-            do {
-                let result = try await model.api.resolveSocialShare(video, memberID: accountID)
-                guard !Task.isCancelled, selected, model.member?.id == accountID else { return }
-                if automatic && (!wantsAutomatic || !visible || scenePhase != .active) { close(); return }
-                if let result { chosen = result }
-                else { errorText = video.provider.rawValue + " did not provide a public embed for this link. Use Open original."; close() }
-            } catch {
-                guard !Task.isCancelled, selected, model.member?.id == accountID else { return }
-                errorText = video.provider.rawValue + " could not check the public link. Open the original or try again."
-                close()
-            }
-        }
     }
     private func close() {
-        resolving?.cancel(); resolving = nil
-        chosen = nil; loading = false; automatic = false
+        automatic = false
         if selected { model.activeSocialVideoCard = nil }
     }
 }

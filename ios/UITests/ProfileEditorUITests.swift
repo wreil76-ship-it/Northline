@@ -30,7 +30,7 @@ final class ProfileEditorUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Renamed Member"].waitForExistence(timeout:20))
         XCTAssertTrue(edit.exists)
     }
-    @MainActor func testShortFacebookCardLoadsClosesAndKeepsFallback() {
+    @MainActor func testCanonicalFacebookCardLoadsClosesAndKeepsFallback() {
         let app = XCUIApplication()
         app.launchArguments = ["--giver-preview", "--giver-preview-social-video"]
         app.launch()
@@ -67,5 +67,56 @@ final class ProfileEditorUITests: XCTestCase {
         if !close.isHittable { app.swipeUp() }
         close.tap()
         XCTAssertTrue(load.waitForExistence(timeout:15))
+    }
+    @MainActor func testPrivateShareRequiresConsentAndReviewBeforePosting() {
+        let app = XCUIApplication()
+        app.launchArguments = ["--giver-preview", "--giver-preview-share-conversion"]
+        app.launch()
+        let composer = app.buttons["open-public-composer"]
+        XCTAssertTrue(composer.waitForExistence(timeout:20))
+        composer.tap()
+        let convert = app.buttons["convert-private-share"]
+        XCTAssertTrue(convert.waitForExistence(timeout:15))
+        let publish = app.buttons["publish-public-draft"]
+        XCTAssertTrue(publish.exists)
+        XCTAssertFalse(publish.isEnabled)
+        XCTAssertFalse(app.buttons["use-clean-share"].exists)
+        if !convert.isHittable { app.swipeUp() }
+        convert.tap()
+        // iOS 26 exposes the action-sheet button as nested, duplicate
+        // accessibility nodes. Scope to the displayed sheet and exact ID.
+        let sheet = app.sheets["Convert this sharing link privately?"].firstMatch
+        XCTAssertTrue(sheet.waitForExistence(timeout:10))
+        let confirmMatches = sheet.buttons.matching(identifier:"confirm-private-share-conversion")
+        XCTAssertTrue(confirmMatches.firstMatch.waitForExistence(timeout:10))
+        let confirm = confirmMatches.allElementsBoundByIndex.first(where: { $0.isHittable }) ?? confirmMatches.firstMatch
+        XCTAssertTrue(confirm.isHittable)
+        XCTAssertFalse(app.buttons["use-clean-share"].exists)
+        confirm.tap()
+        let use = app.buttons.matching(identifier:"use-clean-share").firstMatch
+        XCTAssertTrue(use.waitForExistence(timeout:15))
+        XCTAssertTrue(app.staticTexts["verified-share-url"].exists)
+        XCTAssertFalse(publish.isEnabled)
+        if !use.isHittable { app.swipeUp() }
+        use.tap()
+        XCTAssertTrue(app.staticTexts["share-conversion-status"].waitForExistence(timeout:10))
+        let editor = app.textViews["Post text"]
+        if !editor.isHittable { app.swipeDown() }
+        let body = editor.value as? String ?? ""
+        XCTAssertTrue(body.contains("https://www.facebook.com/reel/123456789/"))
+        XCTAssertFalse(body.contains("ComposerFixture123"))
+        XCTAssertTrue(publish.exists)
+        XCTAssertTrue(publish.isEnabled, "Conversion never auto-publishes")
+    }
+
+    @MainActor func testOpaqueViewerNeverRendersPlayerEvenWithPriorConsent() {
+        let app = XCUIApplication()
+        app.launchArguments = ["--giver-preview", "--giver-preview-opaque-viewer", "--giver-preview-meta-consent"]
+        app.launch()
+        let notice = app.staticTexts.containing(NSPredicate(format:"label CONTAINS %@", "Link hidden to protect personal information")).firstMatch
+        if !notice.waitForExistence(timeout:12) { app.swipeUp() }
+        XCTAssertTrue(notice.waitForExistence(timeout:10))
+        XCTAssertFalse(app.buttons["social-video-load"].exists)
+        XCTAssertFalse(app.staticTexts.containing(NSPredicate(format:"label CONTAINS %@", "PrivateViewerToken123")).firstMatch.exists)
     }
 }
