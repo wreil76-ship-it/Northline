@@ -30,6 +30,7 @@ import CoreTransferable
         didSet {
             if oldValue?.id != member?.id || oldValue?.agePolicy?.access != member?.agePolicy?.access {
                 deletedPostIDs = []
+                blockedProfileIDs = []; blockedProfileHandles = []
                 muteRevision = 0
                 youtubeEmbedsAvailable = false
                 activeYouTubeCard = nil
@@ -58,6 +59,8 @@ import CoreTransferable
     }
     @Published private(set) var deletedPostIDs: Set<String> = []
     @Published private(set) var muteRevision = 0
+    @Published private(set) var blockedProfileIDs: Set<String> = []
+    @Published private(set) var blockedProfileHandles: Set<String> = []
     @Published private(set) var youtubeEmbedsAvailable = false
     @Published var activeYouTubeCard: UUID?
     @Published private(set) var youtubeAutoplayConsent = false
@@ -115,6 +118,16 @@ import CoreTransferable
         }
         _ = try await api.setMute(target.handle, muted: muted)
         guard member?.id == viewerID else { return }
+        muteRevision += 1
+    }
+    func mutedKeywordsChanged(viewerID: String) { if member?.id == viewerID { muteRevision += 1 } }
+    func blockVisibleProfile(_ target: Member) async throws {
+        guard let viewerID = member?.id, target.id != viewerID, member?.agePolicy?.restricted != true else {
+            throw APIError(status:400,message:"Choose another member.")
+        }
+        try await api.blockVisibleProfile(viewerID,target:target)
+        guard member?.id == viewerID else { return }
+        blockedProfileIDs.insert(target.id); blockedProfileHandles.insert(target.handle)
         muteRevision += 1
     }
     @Published var starting = true
@@ -489,7 +502,8 @@ struct GiverHome: View {
         if ProcessInfo.processInfo.arguments.contains("--giver-preview-search") { return .search }
         if ProcessInfo.processInfo.arguments.contains("--giver-preview-alerts") { return .alerts }
         if ProcessInfo.processInfo.arguments.contains("--giver-preview-messages") { return .messages }
-        if ProcessInfo.processInfo.arguments.contains("--giver-preview-admin") { return .privacy }
+        if ProcessInfo.processInfo.arguments.contains("--giver-preview-muted-keywords") { return .safety }
+        if ProcessInfo.processInfo.arguments.contains("--giver-preview-admin") || ProcessInfo.processInfo.arguments.contains("--giver-preview-privacy") { return .privacy }
         #endif
         return .home
     }()
@@ -1068,7 +1082,7 @@ struct PostTile: View {
     @State private var views: Int?
     private let reactions = [("like", "👍"), ("love", "❤️"), ("laugh", "😂"), ("wow", "😮"), ("sad", "😢"), ("cheer", "🙌")]
     var body: some View {
-        if !model.deletedPostIDs.contains(post.id) {
+        if !model.deletedPostIDs.contains(post.id) && !model.blockedProfileIDs.contains(post.author.id) {
             tile.onChange(of: sourcePost.mediaAccessFingerprint) { _, _ in
                 post = sourcePost // discard stale attachment IDs on server policy refresh
             }
@@ -1156,7 +1170,7 @@ struct PostTile: View {
                     if let giphyId = post.giphyId { NativeGiphyAttachment(api: model.api, id: giphyId) }
                     if let quoted = post.quote {
                         VStack(alignment: .leading, spacing: 5) {
-                            if quoted.unavailable == true || model.deletedPostIDs.contains(quoted.id) { Text("Quoted post unavailable.").foregroundStyle(GiverColors.muted) }
+                            if quoted.unavailable == true || model.deletedPostIDs.contains(quoted.id) || model.blockedProfileHandles.contains(quoted.authorHandle) { Text("Quoted post unavailable.").foregroundStyle(GiverColors.muted) }
                             else {
                                 HStack(spacing: 4) {
                                     Text(quoted.authorName + " @" + quoted.authorHandle).font(.caption.bold())
@@ -1382,6 +1396,10 @@ struct ComposeScreen: View {
     private var mentionQuery: String { mentionKey == dismissedMention ? "" : (mentionDraft?.query ?? "") }
     @State private var waiting = false
     @State private var errorText: String?
+    @State private var flaggedDraft: String?
+    @State private var flaggedAccount: String?
+    @State private var piiFlags: [String] = []
+    private var confirmationAvailable: Bool { flaggedDraft == bodyText && flaggedAccount == model.member?.id && !piiFlags.isEmpty && !privateShareBlocked }
     @State private var photoItems: [PhotosPickerItem] = []
     @State private var videoItem: PhotosPickerItem?
     @State private var photos: [UIImage] = []
@@ -1409,6 +1427,10 @@ struct ComposeScreen: View {
         .task {
             replyControl = model.member?.replyPolicy ?? "everyone"
             #if DEBUG
+            if ProcessInfo.processInfo.arguments.contains("--giver-preview-pii-confirmation"), bodyText.isEmpty {
+                bodyText = "Fixture fundraiser at 123 Example Street"
+                mentionSelection = NSRange(location:bodyText.utf16.count,length:0)
+            }
             if ProcessInfo.processInfo.arguments.contains("--giver-preview-share-conversion"), bodyText.isEmpty {
                 bodyText = "Shared clip: https://www.facebook.com/share/r/ComposerFixture123/?mibextid=do-not-forward"
                 mentionSelection = NSRange(location:bodyText.utf16.count,length:0)
@@ -1426,6 +1448,13 @@ struct ComposeScreen: View {
                 selectedGIF = gif
             }
         }
+        .onChange(of:bodyText) { _,_ in clearPiiConfirmation() }
+        .onChange(of:replyControl) { _,_ in clearPiiConfirmation() }
+        .onChange(of:photoItems) { _,_ in clearPiiConfirmation() }
+        .onChange(of:videoItem) { _,_ in clearPiiConfirmation() }
+        .onChange(of:selectedGIF?.id) { _,_ in clearPiiConfirmation() }
+        .onChange(of:model.member?.id) { _,_ in clearPiiConfirmation() }
+        .onChange(of:model.member?.agePolicy?.access) { _,_ in clearPiiConfirmation() }
         .task(id: photoItems) { await preparePhotos() }
         .task(id: videoItem) { await prepareVideo() }
         .task(id: mentionQuery) {
@@ -1536,10 +1565,14 @@ struct ComposeScreen: View {
                         Text("People I follow").tag("following")
                         Text("Mentioned only").tag("mentioned")
                     }.pickerStyle(.menu)
-                    Text("If a post may contain private information, Giv’er asks you to edit it before trying again.")
+                    Text("If a post may contain personal information, Giv’er asks you to review it before publishing. Sharing private links remains blocked.")
                         .font(.caption).foregroundStyle(GiverColors.muted)
                     if let problem = PostBodyLength.problem(bodyText) { Text(problem).foregroundStyle(.red) }
                     else if let errorText { Text(errorText).foregroundStyle(.red) }
+                    if confirmationAvailable {
+                        Text("This may include personal information (" + piiFlags.map { $0 == "phone" ? "possible phone number" : $0 == "sin" ? "possible SIN-like number" : "possible street address" }.joined(separator:", ") + "). Publishing it can put someone at risk. Edit the post or confirm only if safe to share.").font(.caption).foregroundStyle(GiverColors.warning)
+                        Button("Confirm and publish",role:.destructive) { submit(confirmPii:true) }.buttonStyle(.bordered).accessibilityIdentifier("confirm-pii-publish").disabled(waiting || preparingMedia || privateShareBlocked)
+                    }
                     Button { submit() } label: { GiverPill(title: waiting ? "Posting…" : "Full Send", selected: true).frame(maxWidth: .infinity, alignment: .trailing) }
                         .accessibilityIdentifier("publish-public-draft")
                         .disabled(waiting || preparingMedia || privateShareBlocked || (bodyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && photoData.isEmpty && videoData == nil && selectedGIF == nil && quoteOfId == nil))
@@ -1581,8 +1614,14 @@ struct ComposeScreen: View {
             videoData = selected.data
         } catch { if !Task.isCancelled { errorText = error.localizedDescription } }
     }
-    private func submit() {
-        guard !waiting else { return }
+    private func clearPiiConfirmation() {
+        if !piiFlags.isEmpty { errorText = nil }
+        piiFlags = []; flaggedDraft = nil; flaggedAccount = nil
+    }
+    private func submit(confirmPii: Bool = false) {
+        guard !waiting, let account = model.member?.id, model.member?.agePolicy?.restricted != true else { return }
+        guard !confirmPii || confirmationAvailable else { return }
+        let draft = bodyText
         guard !privateShareBlocked else { errorText = PublicShareProtection.warning; return }
         guard PostBodyLength.problem(bodyText) == nil else { return }
         errorText = nil
@@ -1596,11 +1635,18 @@ struct ComposeScreen: View {
                     uploadedPhotos.append(try await model.api.uploadPhoto(photoData[uploadedPhotos.count]))
                 }
                 if let videoData, uploaded == nil { uploaded = try await model.api.uploadVideo(videoData) }
-                try await model.api.publish(bodyText, replyControl: replyControl, mediaId: uploadedPhotos.count == 1 ? uploadedPhotos[0] : uploaded, replyToId: replyToId, quoteOfId: quoteOfId, giphyId: selectedGIF?.id, photoIds: uploadedPhotos.count > 1 ? uploadedPhotos : nil, cabinId: cabinId)
-                didPublish(); if inlineCancel == nil { dismiss() }
+                try await model.api.publish(bodyText, replyControl: replyControl, mediaId: uploadedPhotos.count == 1 ? uploadedPhotos[0] : uploaded, replyToId: replyToId, quoteOfId: quoteOfId, giphyId: selectedGIF?.id, photoIds: uploadedPhotos.count > 1 ? uploadedPhotos : nil, cabinId: cabinId,confirmPii:confirmPii)
+                guard model.member?.id == account, bodyText == draft else { return }
+                clearPiiConfirmation(); didPublish(); if inlineCancel == nil { dismiss() }
             } catch {
                 if (error as? APIError)?.status == 401 { if let inlineCancel { inlineCancel() } else { dismiss() }; model.present(error) }
-                else { errorText = error.localizedDescription }
+                else {
+                    guard model.member?.id == account, bodyText == draft else { return }
+                    if let apiError = error as? APIError, apiError.requiresPiiConfirmation, !privateShareBlocked {
+                        piiFlags = apiError.piiFlags; flaggedDraft = draft; flaggedAccount = account
+                    } else { clearPiiConfirmation() }
+                    errorText = error.localizedDescription
+                }
             }
         }
     }
@@ -2562,9 +2608,12 @@ struct DMReportScreen: View {
     }
 }
 struct ReportTarget: Identifiable {
-    let post: Post
-    let profile: Bool
-    var id: String { profile ? "profile:\(post.author.id)" : "post:\(post.id)" }
+    let author: Member
+    let postID: String?
+    var profile: Bool { postID == nil }
+    var id: String { profile ? "profile:\(author.id)" : "post:\(postID ?? "")" }
+    init(post: Post, profile: Bool) { author = post.author; postID = profile ? nil : post.id }
+    init(profile: Member) { author = profile; postID = nil }
 }
 
 struct ReportScreen: View {
@@ -2581,7 +2630,7 @@ struct ReportScreen: View {
         NavigationStack {
             Form {
                 Section("Reporting") {
-                    Text(target.profile ? "Account @\(target.post.author.handle)" : "Post by @\(target.post.author.handle)")
+                    Text(target.profile ? "Account @\(target.author.handle)" : "Post by @\(target.author.handle)")
                     Picker("Reason", selection: $category) {
                         Text("Choose a reason").tag(ReportCategory?.none)
                         ForEach(ReportCategory.allCases) { Text($0.title).tag(Optional($0)) }
@@ -2601,9 +2650,15 @@ struct ReportScreen: View {
                         Task {
                             defer { waiting = false }
                             let input = ReportInput(targetType: target.profile ? "profile" : "post", category: category.rawValue,
-                                                    details: details, postId: target.profile ? nil : target.post.id,
-                                                    handle: target.profile ? target.post.author.handle : nil)
-                            do { try await model.api.report(input); sent = true }
+                                                    details: details, postId: target.profile ? nil : target.postID,
+                                                    handle: target.profile ? target.author.handle : nil)
+                            do {
+                                guard let viewer = model.member?.id, viewer != target.author.id else { return }
+                                if target.profile { try await model.api.reportVisibleProfile(viewer,target:target.author,category:category,details:details) }
+                                else { try await model.api.report(input) }
+                                guard model.member?.id == viewer else { return }
+                                sent = true
+                            }
                             catch {
                                 if (error as? APIError)?.status == 401 { dismiss(); model.present(error) }
                                 else { errorText = error.localizedDescription }
@@ -2626,6 +2681,7 @@ struct SafetyScreen: View {
 
     var body: some View {
         List {
+            if let member = model.member { MutedKeywordsPanel(model:model,member:member) }
             Section("My reports") {
                 if loading && reports.isEmpty { ProgressView("Loading reports…") }
                 if !loading && reports.isEmpty { Text("No reports filed. Pull down to refresh.").foregroundStyle(.secondary) }
@@ -2646,6 +2702,77 @@ struct SafetyScreen: View {
         defer { loading = false }
         do { reports = try await model.api.reports() }
         catch { model.present(error) }
+    }
+}
+
+private struct MutedKeywordsPanel: View {
+    @ObservedObject var model: AppModel
+    let member: Member
+    @State private var keywords: [MutedKeyword]?
+    @State private var phrase = ""
+    @State private var busy = false
+    @State private var notice: String?
+    private var eligible: Bool { model.member?.id == member.id && model.member?.agePolicy?.restricted != true }
+    private var phraseValid: Bool { (2...40).contains(phrase.trimmingCharacters(in:.whitespacesAndNewlines).utf16.count) }
+    var body: some View {
+        Section("Muted keywords") {
+            Text("Hide matching posts from your feeds. Your muted words are private.").font(.caption).foregroundStyle(GiverColors.muted)
+            if let keywords {
+                ForEach(keywords) { keyword in
+                    HStack {
+                        Text(keyword.phrase)
+                        Spacer()
+                        Button("Remove",role:.destructive) { remove(keyword) }.buttonStyle(.borderless)
+                            .accessibilityIdentifier("remove-muted-keyword-" + keyword.id)
+                    }
+                }
+                TextField("Word or phrase",text:$phrase).textInputAutocapitalization(.never)
+                    .accessibilityIdentifier("muted-keyword-input")
+                Button("Mute keyword") { add() }.disabled(!phraseValid || keywords.count >= 50)
+                    .accessibilityIdentifier("mute-keyword")
+                if keywords.count >= 50 { Text("You can mute up to 50 phrases.").font(.caption) }
+            } else if busy { ProgressView("Loading muted keywords…") }
+            if let notice { Text(notice).font(.caption).foregroundStyle(GiverColors.muted) }
+            Button("Refresh muted keywords") { Task { await load() } }
+        }.disabled(busy || !eligible)
+        .task(id:member.id) { await load() }
+        .onChange(of:eligible) { _,value in if !value { keywords = nil; phrase = ""; notice = nil } }
+    }
+    private func load() async {
+        guard eligible else { return }
+        busy = true; defer { busy = false }
+        await reload()
+    }
+    private func reload() async {
+        do {
+            let list = try await model.api.mutedKeywords(member.id)
+            guard eligible, !Task.isCancelled else { return }
+            keywords = list
+        } catch { if eligible, !Task.isCancelled { keywords = nil; notice = error.localizedDescription } }
+    }
+    private func add() {
+        guard eligible, !busy, phraseValid, let keywords, keywords.count < 50 else { return }
+        let draft = phrase; busy = true; notice = nil
+        Task {
+            defer { busy = false }
+            do {
+                try await model.api.addMutedKeyword(member.id,phrase:draft)
+                guard eligible,!Task.isCancelled else { return }
+                model.mutedKeywordsChanged(viewerID:member.id); phrase = ""; await reload()
+            } catch { if eligible,!Task.isCancelled { notice = error.localizedDescription } }
+        }
+    }
+    private func remove(_ keyword: MutedKeyword) {
+        guard eligible,!busy,keywords?.contains(where:{$0.id == keyword.id}) == true else { return }
+        busy = true; notice = nil
+        Task {
+            defer { busy = false }
+            do {
+                try await model.api.removeMutedKeyword(member.id,id:keyword.id)
+                guard eligible,!Task.isCancelled else { return }
+                model.mutedKeywordsChanged(viewerID:member.id); await reload()
+            } catch { if eligible,!Task.isCancelled { notice = error.localizedDescription } }
+        }
     }
 }
 
@@ -3107,8 +3234,7 @@ struct AccountScreen: View {
     let member: Member
     @State private var waiting = false
     @State private var showDelete = false
-    @State private var dmPolicy = "following"
-    @State private var savingPolicy = false
+
     var body: some View {
         Form {
             Section("Signed in") {
@@ -3141,23 +3267,7 @@ struct AccountScreen: View {
                     Label("Notification preferences", systemImage: "bell.badge")
                 }
             }
-            Section("Direct messages") {
-                Picker("Who can message you", selection: $dmPolicy) {
-                    Text("Everyone").tag("everyone")
-                    Text("People I follow").tag("following")
-                    Text("Off").tag("off")
-                }
-                Button(savingPolicy ? "Saving…" : "Save message privacy") {
-                    savingPolicy = true
-                    Task {
-                        defer { savingPolicy = false }
-                        do {
-                            try await model.api.setDMPolicy(dmPolicy)
-                            model.member = try await model.api.viewer()
-                        } catch { model.present(error) }
-                    }
-                }.disabled(savingPolicy)
-            }
+            NativePrivacyPreferencesPanel(model:model,member:member)
             Section("External videos") {
                 if #available(iOS 18.0, *) {
                     Toggle("Always show external videos", isOn: Binding(
@@ -3188,11 +3298,136 @@ struct AccountScreen: View {
                 Button("Delete account", role: .destructive) { showDelete = true }.disabled(waiting)
             }
         }.navigationTitle("Privacy & Security")
-            .task { dmPolicy = model.member?.dmPolicy ?? "following" }
             .sheet(isPresented: $showDelete) { DeleteAccountScreen(model: model, member: member) }
     }
 }
 
+
+private struct NativePrivacyPreferencesPanel: View {
+    @ObservedObject var model: AppModel
+    let member: Member
+    @State private var original: OwnPrivacyPreferences?
+    @State private var draft: OwnPrivacyPreferences?
+    @State private var requests: [PendingFollowRequest]?
+    @State private var busy = false
+    @State private var loading = false
+    @State private var notice: String?
+    @State private var requestNotice: String?
+    @State private var loadedAccount: String?
+    private var eligible: Bool { model.member?.id == member.id && model.member?.agePolicy?.restricted != true }
+    var body: some View {
+        Group {
+        Section("Account privacy") {
+            if let current = draft {
+                let value = Binding(get:{draft ?? current},set:{draft = $0})
+                Picker("Account visibility",selection:value.visibility) {
+                    Text("Public").tag("public")
+                    Text("Approved followers only").tag("approved")
+                }.accessibilityIdentifier("privacy-visibility")
+                Toggle("Hide Crew and Crowd lists",isOn:Binding(
+                    get:{draft?.hideFollowLists ?? current.hideFollowLists},set:{draft?.hideFollowLists = $0}))
+                    .accessibilityIdentifier("privacy-hide-follow-lists")
+                Toggle("Opt out of public search indexing",isOn:Binding(
+                    get:{!(draft ?? current).searchIndexable},set:{v in draft?.searchIndexable = !v}))
+                Picker("Who can mention you",selection:value.mentionPolicy) {
+                    Text("Everyone").tag("everyone")
+                    Text("People I follow").tag("following")
+                    Text("Mentioned only").tag("mentioned")
+                }
+                Picker("Default reply control",selection:value.replyPolicy) {
+                    Text("Everyone").tag("everyone")
+                    Text("People I follow").tag("following")
+                    Text("Mentioned only").tag("mentioned")
+                }
+                Picker("Who can send you messages",selection:value.dmPolicy) {
+                    Text("Everyone").tag("everyone")
+                    Text("People I follow").tag("following")
+                    Text("Off").tag("off")
+                }
+                Text("Off stops all new incoming messages, including replies in existing chats. You can still read past messages.").font(.caption).foregroundStyle(GiverColors.muted)
+                Button(busy ? "Saving…" : "Save privacy settings") { save() }
+                    .accessibilityIdentifier("save-privacy-settings").disabled(busy || !eligible || original == draft)
+                if let notice { Text(notice).font(.caption).foregroundStyle(GiverColors.muted) }
+            } else if loading { ProgressView("Loading account privacy…") }
+            else { Text(notice ?? "Privacy preferences are unavailable.").font(.caption) }
+            Button("Reload privacy settings") { Task { await load() } }.disabled(loading || busy)
+        }.disabled(!eligible || busy)
+        Section("Follow requests") {
+            if let requests {
+                if requests.isEmpty { Text("No pending follow requests.").font(.caption).foregroundStyle(GiverColors.muted) }
+                ForEach(requests) { request in
+                    VStack(alignment:.leading,spacing:6) {
+                        Text(request.displayName).font(.subheadline.bold())
+                        Text("@" + request.handle).font(.caption).foregroundStyle(GiverColors.muted)
+                        HStack {
+                            Button("Approve") { resolve(request,approve:true) }.buttonStyle(.borderedProminent)
+                                .accessibilityIdentifier("approve-follow-request-" + request.handle)
+                            Button("Deny",role:.destructive) { resolve(request,approve:false) }.buttonStyle(.bordered)
+                                .accessibilityIdentifier("deny-follow-request-" + request.handle)
+                        }
+                    }
+                }
+            } else if loading { ProgressView("Loading follow requests…") }
+            else { Text("Follow requests are unavailable.").font(.caption) }
+            if let requestNotice { Text(requestNotice).font(.caption).foregroundStyle(GiverColors.muted) }
+            Button("Refresh follow requests") { Task { await loadRequests() } }.disabled(loading || busy)
+        }.disabled(!eligible || busy)
+        }
+        .task(id:member.id) {
+            guard loadedAccount != member.id else { return }
+            loadedAccount = member.id
+            await load()
+        }
+        .onChange(of:eligible) { _,value in
+            if !value { original = nil; draft = nil; requests = nil; notice = nil; requestNotice = nil; loadedAccount = nil }
+        }
+    }
+    private func load() async {
+        guard eligible, !busy, !loading else { return }
+        loading = true; notice = nil; original = nil; draft = nil
+        defer { loading = false }
+        do {
+            let value = try await model.api.ownPrivacyPreferences(member.id)
+            guard eligible, !Task.isCancelled else { return }
+            original = value; draft = value
+        } catch { if eligible, !Task.isCancelled { notice = error.localizedDescription } }
+        await loadRequests()
+    }
+    private func loadRequests() async {
+        guard eligible, !busy else { return }
+        requestNotice = nil
+        do {
+            let results = try await model.api.pendingFollowRequests(member.id)
+            guard eligible, !Task.isCancelled else { return }
+            requests = results
+        } catch { if eligible, !Task.isCancelled { requests = nil; requestNotice = error.localizedDescription } }
+    }
+    private func save() {
+        guard eligible, !busy, let original, let draft, original != draft, draft.valid else { return }
+        busy = true; notice = nil
+        Task {
+            defer { busy = false }
+            do {
+                let updated = try await model.api.updateOwnPrivacy(member.id,original:original,updated:draft)
+                guard eligible, !Task.isCancelled else { return }
+                model.member = updated; self.original = draft; notice = "Privacy settings saved."
+            } catch { if eligible, !Task.isCancelled { notice = error.localizedDescription } }
+        }
+    }
+    private func resolve(_ request: PendingFollowRequest, approve: Bool) {
+        guard eligible, !busy, requests?.contains(where:{$0.handle == request.handle}) == true else { return }
+        busy = true; requestNotice = nil
+        Task {
+            defer { busy = false }
+            do {
+                try await model.api.resolveFollowRequest(member.id,handle:request.handle,approve:approve)
+                guard eligible, !Task.isCancelled else { return }
+                requests?.removeAll { $0.handle == request.handle }
+                requestNotice = approve ? "Follow request approved." : "Follow request denied."
+            } catch { if eligible, !Task.isCancelled { requestNotice = error.localizedDescription } }
+        }
+    }
+}
 struct ProfileScreen: View {
     @ObservedObject var model: AppModel
     let member: Member
@@ -3201,6 +3436,9 @@ struct ProfileScreen: View {
     @State private var mode = "posts"
     @State private var busy = false
     @State private var editingProfile = false
+    @State private var confirmProfileBlock = false
+    @State private var profileReport: ReportTarget?
+    @Environment(\.dismiss) private var dismiss
     @State private var loadID = UUID()
     private var currentName: String { data?.profile.displayName ?? (model.member?.id == member.id ? model.member?.displayName ?? member.displayName : member.displayName) }
     var body: some View {
@@ -3300,6 +3538,14 @@ struct ProfileScreen: View {
                                 Label(profile.muted == true ? "Unmute account" : "Mute account",
                                       systemImage: profile.muted == true ? "speaker.wave.2" : "speaker.slash")
                             }.disabled(busy)
+                            HStack {
+                                Button("Hard block",role:.destructive) { confirmProfileBlock = true }
+                                    .disabled(busy).accessibilityIdentifier("profile-hard-block")
+                                if profile.canView {
+                                    Button("Report account") { profileReport = ReportTarget(profile:member) }
+                                        .disabled(busy).accessibilityIdentifier("profile-report-account")
+                                }
+                            }.font(.subheadline)
                             Text(profile.muted == true ? "Muted accounts are hidden from your Home feeds." : "Mute hides this account from your Home feeds without blocking them.")
                                 .font(.caption).foregroundStyle(GiverColors.muted)
                         }
@@ -3317,27 +3563,7 @@ struct ProfileScreen: View {
                     if data.posts.isEmpty { Text("Nothing here yet.").padding(16).foregroundStyle(GiverColors.muted) }
                     if let viewer = model.member {
                         ForEach(data.posts.filter { !model.deletedPostIDs.contains($0.id) }) { post in
-                            if mode == "posts" && post.replyToId == nil && post.hidden != true && post.removed != true {
-                                let pinned = data.profile.pinnedPostId == post.id
-                                if pinned || (data.profile.pinning == true && post.author.id == viewer.id && viewer.id == member.id) {
-                                    HStack {
-                                        if pinned { Label("Pinned post", systemImage: "pin.fill").font(.caption.bold()).foregroundStyle(GiverColors.muted) }
-                                        Spacer()
-                                        if data.profile.pinning == true && post.author.id == viewer.id && viewer.id == member.id {
-                                            Button(pinned ? "Unpin from profile" : "Pin to profile") {
-                                                busy = true
-                                                Task {
-                                                    defer { busy = false }
-                                                    do { try await model.api.setPinnedPost(post.id, pinned: !pinned); await load() }
-                                                    catch { model.present(error) }
-                                                }
-                                            }.font(.subheadline).disabled(busy)
-                                        }
-                                    }.padding(.horizontal, 16).padding(.vertical, 6)
-                                }
-                            }
-                            PostTile(model: model, member: viewer, post: post, didBlock: { _ in Task { await load() } })
-                            Divider()
+                            profilePost(post,profile:data.profile,viewer:viewer)
                         }
                     }
                 }
@@ -3345,11 +3571,47 @@ struct ProfileScreen: View {
         }.background(GiverColors.bg).navigationTitle("Profile").navigationBarTitleDisplayMode(.inline)
             .task(id: mode) { await load() }.refreshable { await load() }
             .onChange(of: model.deletedPostIDs) { _, _ in Task { await load() } }
+            .confirmationDialog("Hard block @" + member.handle + "?",isPresented:$confirmProfileBlock,titleVisibility:.visible) {
+                Button("Block account",role:.destructive) {
+                    busy = true
+                    Task {
+                        defer { busy = false }
+                        do { try await model.blockVisibleProfile(member); data = nil; dismiss() }
+                        catch { model.present(error) }
+                    }
+                }.accessibilityIdentifier("confirm-profile-block")
+                Button("Cancel",role:.cancel) {}
+            } message: { Text("Blocking ends contact with this account and removes follow connections. The profile will no longer be available.") }
+            .sheet(item:$profileReport) { ReportScreen(model:model,target:$0) }
             .sheet(isPresented: $editingProfile, onDismiss: { Task { await load() } }) {
                 if let profile = data?.profile, profile.isEditableBy(model.member, selectedMemberID: member.id) {
                     ProfileEditor(model: model, profile: profile, ownerID: member.id)
                 }
             }
+    }
+    @ViewBuilder private func profilePost(_ post: Post, profile: Profile, viewer: Member) -> some View {
+        if mode == "posts", post.replyToId == nil, post.hidden != true, post.removed != true {
+            let pinned = profile.pinnedPostId == post.id
+            let canPin = profile.pinning == true && post.author.id == viewer.id && viewer.id == member.id
+            if pinned || canPin {
+                HStack {
+                    if pinned { Label("Pinned post",systemImage:"pin.fill").font(.caption.bold()).foregroundStyle(GiverColors.muted) }
+                    Spacer()
+                    if canPin {
+                        Button(pinned ? "Unpin from profile" : "Pin to profile") {
+                            busy = true
+                            Task {
+                                defer { busy = false }
+                                do { try await model.api.setPinnedPost(post.id,pinned:!pinned); await load() }
+                                catch { model.present(error) }
+                            }
+                        }.font(.subheadline).disabled(busy)
+                    }
+                }.padding(.horizontal,16).padding(.vertical,6)
+            }
+        }
+        PostTile(model:model,member:viewer,post:post,didBlock:{ _ in Task { await load() } })
+        Divider()
     }
     private func load() async {
         failed = false; let requested = mode
@@ -3678,6 +3940,10 @@ struct DeleteAccountScreen: View {
 final class GiverPreviewProtocol: URLProtocol, @unchecked Sendable {
     private static let profileLock = NSLock()
     private static var previewDetails = ProfileDetailsInput(displayName:"Demo Member",bio:"A Canadian place to connect.",location:"Ontario")
+    private static var previewPrivacy:[String:Any] = ["visibility":"public","mentionPolicy":"everyone","replyPolicy":"everyone","dmPolicy":"following","hideFollowLists":false,"searchIndexable":true]
+    private static var pendingHandles:Set<String> = ["mayar","marcqc"]
+    private static var previewKeywords:[[String:String]] = []
+    private static func privacy() -> [String:Any] { profileLock.lock(); defer { profileLock.unlock() }; return previewPrivacy }
     private static func details() -> ProfileDetailsInput {
         profileLock.lock(); defer { profileLock.unlock() }; return previewDetails
     }
@@ -3704,11 +3970,15 @@ final class GiverPreviewProtocol: URLProtocol, @unchecked Sendable {
         let tikTokPreview = ProcessInfo.processInfo.arguments.contains("--giver-preview-tiktok")
         let opaqueViewerPreview = ProcessInfo.processInfo.arguments.contains("--giver-preview-opaque-viewer")
         let authorRepairPreview = ProcessInfo.processInfo.arguments.contains("--giver-preview-author-repair")
+        let privacyPreview = ProcessInfo.processInfo.arguments.contains("--giver-preview-privacy") || ProcessInfo.processInfo.arguments.contains("--giver-preview-profile-safety")
+        let piiPreview = ProcessInfo.processInfo.arguments.contains("--giver-preview-pii-confirmation")
+        let keywordsPreview = ProcessInfo.processInfo.arguments.contains("--giver-preview-muted-keywords")
         let adminPreview = ProcessInfo.processInfo.arguments.contains("--giver-preview-admin")
         let ineligiblePreview = ProcessInfo.processInfo.arguments.contains("--giver-preview-ineligible")
         let declarePreview = ProcessInfo.processInfo.arguments.contains("--giver-preview-age-declare")
         let currentDetails = Self.details()
         var owner: [String: Any] = ["id": "demo-owner", "handle": "demo", "displayName": currentDetails.displayName, "founderBadge": true, "avatarColor": "#ad4756", "dmPolicy": "following", "isAdmin":adminPreview]
+        owner.merge(Self.privacy()) { _,new in new }
         if ineligiblePreview || declarePreview {
             owner["agePolicy"] = ["enabled": true, "access": ineligiblePreview ? "ineligible" : "declare", "canRedeclare": declarePreview]
             owner["dmPolicy"] = "off"
@@ -3743,13 +4013,65 @@ final class GiverPreviewProtocol: URLProtocol, @unchecked Sendable {
         let data: [String: Any]
         switch url.path {
         case "/api/me" where request.httpMethod == "PATCH":
-            if let values = try? JSONSerialization.jsonObject(with:requestBytes()) as? [String:String],
+            let patchBody = requestBytes()
+            if let values = try? JSONSerialization.jsonObject(with:patchBody) as? [String:String],
                let name = values["displayName"], let bio = values["bio"], let location = values["location"] {
                 Self.profileLock.lock()
                 Self.previewDetails = ProfileDetailsInput(displayName:name,bio:bio,location:location)
                 Self.profileLock.unlock()
                 data = ["ok":true]
+            } else if privacyPreview, let patch = try? JSONSerialization.jsonObject(with:patchBody) as? [String:Any],
+                      !patch.isEmpty, Set(patch.keys).isSubset(of:Set(Self.privacy().keys)) {
+                Self.profileLock.lock()
+                Self.previewPrivacy.merge(patch) { _,new in new }
+                Self.profileLock.unlock()
+                data = ["ok":true]
             } else { status = 400; data = ["error":"Incomplete synthetic profile details."] }
+        case "/api/requests":
+            Self.profileLock.lock()
+            let pending = Self.pendingHandles
+            Self.profileLock.unlock()
+            data = ["requests":privacyPreview ? [maya,marc].filter { pending.contains($0["handle"] as? String ?? "") } : []]
+        case let path where privacyPreview && ["/api/users/mayar/relate","/api/users/marcqc/relate"].contains(path):
+            let input = (try? JSONSerialization.jsonObject(with:requestBytes()) as? [String:String]) ?? [:]
+            if ["approve","deny"].contains(input["action"] ?? "") {
+                let handle = url.path.contains("/mayar/") ? "mayar" : "marcqc"
+                Self.profileLock.lock()
+                let removed = Self.pendingHandles.remove(handle) != nil
+                Self.profileLock.unlock()
+                if removed { data = ["ok":true] } else { status = 404; data = ["error":"No pending request."] }
+            } else if input["action"] == "block" { data = ["blocked":true] }
+            else { status = 400; data = ["error":"Unknown synthetic action."] }
+        case "/api/keywords" where keywordsPreview:
+            if request.httpMethod == "POST",
+               let input = try? JSONSerialization.jsonObject(with:requestBytes()) as? [String:String],
+               let phrase = input["phrase"] {
+                Self.profileLock.lock()
+                Self.previewKeywords.append(["id":"00000000-0000-4000-8000-000000000001","phrase":phrase.lowercased()])
+                Self.profileLock.unlock()
+                data = ["ok":true]
+            } else if request.httpMethod == "DELETE" {
+                let id = URLComponents(url:url,resolvingAgainstBaseURL:false)?.queryItems?.first?.value
+                Self.profileLock.lock()
+                Self.previewKeywords.removeAll { $0["id"] == id }
+                Self.profileLock.unlock()
+                data = ["ok":true]
+            } else {
+                Self.profileLock.lock(); let list = Self.previewKeywords; Self.profileLock.unlock()
+                data = ["keywords":list]
+            }
+        case "/api/reports" where keywordsPreview && request.httpMethod == "GET":
+            data = ["reports":[]]
+        case "/api/reports" where privacyPreview && request.httpMethod == "POST":
+            let input = (try? JSONSerialization.jsonObject(with:requestBytes()) as? [String:Any]) ?? [:]
+            if input["targetType"] as? String == "profile", input["handle"] as? String == "mayar" { data = ["ok":true] }
+            else { status = 400; data = ["error":"Invalid synthetic report."] }
+        case "/api/posts" where piiPreview && request.httpMethod == "POST":
+            let input = (try? JSONSerialization.jsonObject(with:requestBytes()) as? [String:Any]) ?? [:]
+            if input["body"] as? String == "Fixture fundraiser at 123 Example Street" {
+                if input["confirmPii"] as? Bool == true { data = ["ok":true] }
+                else { status = 409; data = ["error":"This post may contain personal information. Confirm before publishing.","piiFlags":["address"]] }
+            } else { status = 400; data = ["error":"Unexpected synthetic public draft."] }
         case "/api/me":
             let signedOut = ProcessInfo.processInfo.arguments.contains("--giver-preview-recovery") || ProcessInfo.processInfo.arguments.contains("--giver-preview-feedback")
             data = ["user": signedOut ? NSNull() as Any : owner as Any, "csrf":"fixture-only"]
@@ -3805,7 +4127,7 @@ final class GiverPreviewProtocol: URLProtocol, @unchecked Sendable {
         case "/api/users/demo/following", "/api/users/demo/followers":
             data = ["members": url.path.hasSuffix("/following") ? [maya, marc] : [maya], "page":1, "hasNext":false]
         case "/api/users/mayar":
-            data = ["profile": ["id":"00000000-0000-4000-8000-000000000005","displayName":"Maya R.","handle":"mayar","founderBadge":true,"bio":"","canView":true,"followers":1,"following":0], "posts":[first]]
+            data = ["profile": ["id":privacyPreview ? "demo-maya" : "00000000-0000-4000-8000-000000000005","displayName":"Maya R.","handle":"mayar","founderBadge":true,"bio":"","canView":true,"followers":1,"following":0], "posts":[first]]
         case "/api/users/marcqc":
             data = ["profile": ["displayName":"Marc T.","handle":"marcqc","founderBadge":false,"bio":"","canView":true,"followers":1,"following":0], "posts":[second]]
         case "/api/feed":

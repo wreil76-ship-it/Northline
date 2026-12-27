@@ -12,10 +12,52 @@ struct Member: Decodable, Identifiable {
     let id, handle, displayName: String
     let avatarColor, avatarUrl, followStatus, province, replyPolicy, dmPolicy, warningNote, role: String?
     let isAdmin: Bool?
+    var visibility: String? = nil
+    var mentionPolicy: String? = nil
+    var hideFollowLists: Bool? = nil
+    var searchIndexable: Bool? = nil
     let founderBadge: Bool?
     let agePolicy: AgePolicyState?
     var canModerate: Bool { role == "moderator" || isAdmin == true }
 }
+struct OwnPrivacyPreferences: Codable, Equatable, Sendable {
+    var visibility, mentionPolicy, replyPolicy, dmPolicy: String
+    var hideFollowLists, searchIndexable: Bool
+    init?(member: Member) {
+        guard let visibility = member.visibility, let mention = member.mentionPolicy,
+              let reply = member.replyPolicy, let dm = member.dmPolicy,
+              let hide = member.hideFollowLists, let index = member.searchIndexable else { return nil }
+        self.visibility = visibility; mentionPolicy = mention; replyPolicy = reply; dmPolicy = dm
+        hideFollowLists = hide; searchIndexable = index
+        guard valid else { return nil }
+    }
+    var valid: Bool {
+        ["public","approved"].contains(visibility) &&
+        ["everyone","following","mentioned"].contains(mentionPolicy) &&
+        ["everyone","following","mentioned"].contains(replyPolicy) &&
+        ["everyone","following","off"].contains(dmPolicy)
+    }
+    struct Patch: Encodable {
+        let visibility, mentionPolicy, replyPolicy, dmPolicy: String?
+        let hideFollowLists, searchIndexable: Bool?
+        init(before: OwnPrivacyPreferences, after: OwnPrivacyPreferences) {
+            visibility = before.visibility == after.visibility ? nil : after.visibility
+            mentionPolicy = before.mentionPolicy == after.mentionPolicy ? nil : after.mentionPolicy
+            replyPolicy = before.replyPolicy == after.replyPolicy ? nil : after.replyPolicy
+            dmPolicy = before.dmPolicy == after.dmPolicy ? nil : after.dmPolicy
+            hideFollowLists = before.hideFollowLists == after.hideFollowLists ? nil : after.hideFollowLists
+            searchIndexable = before.searchIndexable == after.searchIndexable ? nil : after.searchIndexable
+        }
+    }
+}
+struct PendingFollowRequest: Decodable, Identifiable, Sendable {
+    let handle, displayName: String
+    let avatarColor, avatarUrl: String?
+    var id: String { handle }
+}
+private struct PendingFollowRequests: Decodable, Sendable { let requests: [PendingFollowRequest] }
+struct MutedKeyword: Decodable, Identifiable, Sendable { let id, phrase: String }
+private struct MutedKeywords: Decodable, Sendable { let keywords: [MutedKeyword] }
 struct Viewer: Decodable { let user: Member?; let csrf: String }
 struct SignupInput: Encodable {
     let handle, displayName, email, password: String
@@ -202,7 +244,8 @@ struct Post: Decodable, Identifiable {
     var mediaReviewState: MediaReviewState { MediaReviewState(mediaReviewStatus) }
     // Screen refresh must revoke any previously displayed attachment if the server redacts it.
     var mediaAccessFingerprint: [String?] {
-        [editedAt, quote?.editedAt, mediaId, mediaKind, mediaReviewStatus, hidden.map { String($0) }, removed.map { String($0) },
+        let textPolicy: [String?] = [body, piiFlags?.sorted().joined(separator:","), quote?.body]
+        return textPolicy + [editedAt, quote?.editedAt, mediaId, mediaKind, mediaReviewStatus, hidden.map { String($0) }, removed.map { String($0) },
          quote?.id, quote?.mediaId, quote?.mediaKind, quote?.mediaReviewStatus,
          quote?.unavailable.map { String($0) }, quote?.hidden.map { String($0) }, quote?.removed.map { String($0) },
          photoIds?.joined(separator: ","), quote?.photoIds?.joined(separator: ",")]
@@ -474,9 +517,16 @@ enum FeedTab: String, CaseIterable, Identifiable {
 struct APIError: LocalizedError {
     let status: Int
     let message: String
+    let piiFlags: [String]
+    init(status:Int,message:String,piiFlags:[String] = []) {
+        self.status = status; self.message = message; self.piiFlags = piiFlags
+    }
     var errorDescription: String? { message }
+    var requiresPiiConfirmation: Bool {
+        status == 409 && !piiFlags.isEmpty && piiFlags.allSatisfy { ["phone","sin","address"].contains($0) }
+    }
 }
-private struct ServerError: Decodable { let error: String }
+private struct ServerError: Decodable { let error: String; let piiFlags: [String]? }
 private final class NoRedirects: NSObject, URLSessionTaskDelegate, Sendable {
     func urlSession(_ session: URLSession, task: URLSessionTask,
                     willPerformHTTPRedirection response: HTTPURLResponse,
@@ -616,6 +666,90 @@ private final class NoRedirects: NSObject, URLSessionTaskDelegate, Sendable {
         }
         try Task.checkCancellation()
         return (current, sessionGeneration)
+    }
+
+    func ownPrivacyPreferences(_ ownerID: String) async throws -> OwnPrivacyPreferences {
+        let (viewer, _) = try await beginOwnProfileChange(ownerID)
+        guard let settings = OwnPrivacyPreferences(member:viewer) else { throw APIError(status:503,message:"Privacy preferences are unavailable. Try again or use the website.") }
+        return settings
+    }
+
+    func updateOwnPrivacy(_ ownerID: String, original: OwnPrivacyPreferences, updated: OwnPrivacyPreferences) async throws -> Member {
+        guard original.valid, updated.valid else { throw APIError(status:400,message:"Choose valid privacy preferences.") }
+        let (viewer, generation) = try await beginOwnProfileChange(ownerID)
+        guard let current = OwnPrivacyPreferences(member:viewer), current == original else {
+            throw APIError(status:409,message:"Your privacy settings changed. Reload them before saving.")
+        }
+        if original != updated {
+            let result: Reply = try await write("/api/me", OwnPrivacyPreferences.Patch(before:original,after:updated), method:"PATCH")
+            guard generation == sessionGeneration, viewerID == ownerID, !Task.isCancelled else { throw CancellationError() }
+            guard result.ok == true else { throw APIError(status:500,message:"Could not verify privacy update.") }
+        }
+        guard let fresh = try await self.viewer(), fresh.id == ownerID, fresh.agePolicy?.restricted != true,
+              generation == sessionGeneration, !Task.isCancelled else { throw CancellationError() }
+        guard OwnPrivacyPreferences(member:fresh) == updated else {
+            throw APIError(status:409,message:"Your privacy settings changed. Reload them before saving.")
+        }
+        return fresh
+    }
+    func pendingFollowRequests(_ ownerID: String) async throws -> [PendingFollowRequest] {
+        let (_,generation) = try await beginOwnProfileChange(ownerID)
+        let response: PendingFollowRequests = try await read("/api/requests")
+        guard generation == sessionGeneration, viewerID == ownerID, !Task.isCancelled else { throw CancellationError() }
+        return response.requests.filter { request in
+            do { try validateHandle(request.handle); return true } catch { return false }
+        }
+    }
+    func resolveFollowRequest(_ ownerID: String, handle: String, approve: Bool) async throws {
+        try validateHandle(handle)
+        let (current,generation) = try await beginOwnProfileChange(ownerID)
+        guard current.handle != handle else { throw APIError(status:400,message:"Choose another account.") }
+        let receipt: Reply = try await write("/api/users/\(handle)/relate", ["action":approve ? "approve" : "deny"])
+        guard generation == sessionGeneration, viewerID == ownerID, !Task.isCancelled else { throw CancellationError() }
+        guard receipt.ok == true else { throw APIError(status:500,message:"Could not verify request update.") }
+    }
+    func mutedKeywords(_ ownerID: String) async throws -> [MutedKeyword] {
+        let (_,generation) = try await beginOwnProfileChange(ownerID)
+        let result: MutedKeywords = try await read("/api/keywords")
+        guard generation == sessionGeneration, viewerID == ownerID, !Task.isCancelled else { throw CancellationError() }
+        return result.keywords.filter { UUID(uuidString:$0.id) != nil }
+    }
+    func addMutedKeyword(_ ownerID: String, phrase: String) async throws {
+        let normalized = phrase.trimmingCharacters(in:.whitespacesAndNewlines)
+        guard (2...40).contains(normalized.utf16.count) else { throw APIError(status:400,message:"Enter a word or phrase 2 to 40 characters.") }
+        let (_,generation) = try await beginOwnProfileChange(ownerID)
+        let result: Reply = try await write("/api/keywords",["phrase":normalized])
+        guard generation == sessionGeneration, viewerID == ownerID, !Task.isCancelled else { throw CancellationError() }
+        guard result.ok == true else { throw APIError(status:500,message:"Could not verify muted keyword.") }
+    }
+    func removeMutedKeyword(_ ownerID: String, id: String) async throws {
+        try validateID(id)
+        let (_,generation) = try await beginOwnProfileChange(ownerID)
+        let result: Reply = try await write("/api/keywords",[String:String](),method:"DELETE",query:[.init(name:"id",value:id)])
+        guard generation == sessionGeneration, viewerID == ownerID, !Task.isCancelled else { throw CancellationError() }
+        guard result.ok == true else { throw APIError(status:500,message:"Could not verify muted keyword removal.") }
+    }
+    func blockVisibleProfile(_ ownerID: String, target: Member) async throws {
+        try validateHandle(target.handle)
+        let (current,generation) = try await beginOwnProfileChange(ownerID)
+        guard current.id != target.id, current.handle != target.handle else { throw APIError(status:400,message:"Choose another account.") }
+        let visible = try await profile(target.handle)
+        guard generation == sessionGeneration, viewerID == ownerID, visible.profile.id == target.id,
+              visible.profile.handle == target.handle, !Task.isCancelled else { throw CancellationError() }
+        struct Receipt: Decodable { let blocked: Bool }
+        let result: Receipt = try await write("/api/users/\(target.handle)/relate",["action":"block"])
+        guard generation == sessionGeneration, viewerID == ownerID, !Task.isCancelled else { throw CancellationError() }
+        guard result.blocked else { throw APIError(status:500,message:"Could not verify block.") }
+    }
+    func reportVisibleProfile(_ ownerID: String, target: Member, category: ReportCategory, details: String) async throws {
+        try validateHandle(target.handle)
+        let (current,generation) = try await beginOwnProfileChange(ownerID)
+        guard current.id != target.id, current.handle != target.handle else { throw APIError(status:400,message:"Choose another account.") }
+        let visible = try await profile(target.handle)
+        guard generation == sessionGeneration, viewerID == ownerID, visible.profile.id == target.id,
+              visible.profile.canView, !Task.isCancelled else { throw CancellationError() }
+        try await report(ReportInput(targetType:"profile",category:category.rawValue,details:String(details.prefix(500)),postId:nil,handle:target.handle))
+        guard generation == sessionGeneration, viewerID == ownerID, !Task.isCancelled else { throw CancellationError() }
     }
 
     func updateOwnProfile(_ ownerID: String, details: ProfileDetailsInput) async throws {
@@ -828,7 +962,7 @@ private final class NoRedirects: NSObject, URLSessionTaskDelegate, Sendable {
         return result.cabin
     }
     func publish(_ body: String, replyControl: String? = nil, mediaId: String? = nil,
-                 replyToId: String? = nil, quoteOfId: String? = nil, giphyId: String? = nil, photoIds: [String]? = nil, cabinId: String? = nil) async throws {
+                 replyToId: String? = nil, quoteOfId: String? = nil, giphyId: String? = nil, photoIds: [String]? = nil, cabinId: String? = nil, confirmPii: Bool = false) async throws {
         let body = try protectedPublicText(body)
         if let problem = PostBodyLength.problem(body) { throw APIError(status: 400, message: problem) }
         if let cabinId {
@@ -848,8 +982,9 @@ private final class NoRedirects: NSObject, URLSessionTaskDelegate, Sendable {
             let body: String
             let replyControl, mediaId, replyToId, quoteOfId, giphyId: String?
             let photoIds: [String]?
+            let confirmPii: Bool?
         }
-        let payload = Input(body: body, replyControl: replyControl, mediaId: mediaId, replyToId: replyToId, quoteOfId: quoteOfId, giphyId: giphyId, photoIds: photoIds)
+        let payload = Input(body: body, replyControl: replyControl, mediaId: mediaId, replyToId: replyToId, quoteOfId: quoteOfId, giphyId: giphyId, photoIds: photoIds, confirmPii:confirmPii ? true : nil)
         if let cabinId {
             // No fallback to the regular composer if the server is older.
             if csrf == nil { _ = try await viewer() }
@@ -1240,8 +1375,9 @@ private final class NoRedirects: NSObject, URLSessionTaskDelegate, Sendable {
                 invalidateSessionWork()
                 viewerID = nil
             }
-            let message = (try? JSONDecoder().decode(ServerError.self, from: data))?.error
-            throw APIError(status: http.statusCode, message: message ?? "Giv’er couldn’t complete this request. Try again.")
+            let failure = try? JSONDecoder().decode(ServerError.self,from:data)
+            let message = failure?.error
+            throw APIError(status: http.statusCode, message: message ?? "Giv’er couldn’t complete this request. Try again.", piiFlags:failure?.piiFlags ?? [])
         }
         // Decode feed/thread payloads off the main actor.
         let value = try await Task.detached(priority: .userInitiated) {

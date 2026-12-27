@@ -135,6 +135,102 @@ final class ProfileEditorUITests: XCTestCase {
         XCTAssertFalse(repair.exists)
     }
 
+    @MainActor func testNativePrivacyAndFollowRequestControls() {
+        let app = XCUIApplication()
+        app.launchArguments = ["--giver-preview","--giver-preview-privacy"]
+        app.launch()
+        let toggle = app.switches["privacy-hide-follow-lists"].firstMatch
+        if !toggle.waitForExistence(timeout:15) { app.swipeUp() }
+        XCTAssertTrue(toggle.waitForExistence(timeout:10))
+        if !toggle.isHittable { app.swipeUp() }
+        XCTAssertTrue(toggle.isHittable && toggle.isEnabled)
+        let oldValue = toggle.value as? String
+        toggle.coordinate(withNormalizedOffset:CGVector(dx:0.92,dy:0.5)).tap()
+        let changed = XCTNSPredicateExpectation(predicate:NSPredicate(format:"value != %@",oldValue ?? "0"),object:toggle)
+        XCTAssertEqual(XCTWaiter.wait(for:[changed],timeout:10),.completed)
+        XCTAssertNotEqual(toggle.value as? String,oldValue)
+        let save = app.buttons["save-privacy-settings"].firstMatch
+        for _ in 0..<3 where !save.isHittable { app.swipeUp() }
+        XCTAssertTrue(save.isHittable && save.isEnabled)
+        save.tap()
+        XCTAssertTrue(app.staticTexts["Privacy settings saved."].waitForExistence(timeout:15))
+        let approve = app.buttons["approve-follow-request-mayar"].firstMatch
+        for _ in 0..<3 where !approve.isHittable { app.swipeUp() }
+        XCTAssertTrue(approve.isHittable)
+        approve.tap()
+        XCTAssertTrue(app.staticTexts["Follow request approved."].waitForExistence(timeout:15))
+        XCTAssertFalse(approve.exists)
+    }
+    @MainActor func testMutedKeywordsListAddAndRemove() {
+        let app = XCUIApplication()
+        app.launchArguments = ["--giver-preview","--giver-preview-muted-keywords"]
+        app.launch()
+        let input = app.textFields["muted-keyword-input"].firstMatch
+        XCTAssertTrue(input.waitForExistence(timeout:20))
+        input.tap()
+        input.typeText("fixture phrase")
+        let mute = app.buttons["mute-keyword"].firstMatch
+        if !mute.isHittable { app.swipeUp() }
+        XCTAssertTrue(mute.isHittable)
+        mute.tap()
+        let remove = app.buttons["remove-muted-keyword-00000000-0000-4000-8000-000000000001"].firstMatch
+        XCTAssertTrue(remove.waitForExistence(timeout:15))
+        XCTAssertTrue(app.staticTexts["fixture phrase"].exists)
+        if !remove.isHittable { app.swipeDown() }
+        XCTAssertTrue(remove.isHittable)
+        remove.tap()
+        XCTAssertTrue(app.staticTexts["fixture phrase"].waitForNonExistence(timeout:15))
+    }
+    @MainActor func testVisibleProfileHasDirectSafetyActions() {
+        let app = XCUIApplication()
+        app.launchArguments = ["--giver-preview","--giver-preview-profile-safety"]
+        app.launch()
+        let profile = app.buttons.matching(NSPredicate(format:"label CONTAINS %@","Maya R.")).firstMatch
+        XCTAssertTrue(profile.waitForExistence(timeout:20))
+        profile.tap()
+        let report = app.buttons["profile-report-account"].firstMatch
+        let block = app.buttons["profile-hard-block"].firstMatch
+        XCTAssertTrue(report.waitForExistence(timeout:15))
+        if !report.isHittable { app.swipeUp() }
+        XCTAssertTrue(report.isHittable)
+        report.tap()
+        XCTAssertTrue(app.navigationBars["Send a report"].waitForExistence(timeout:10))
+        app.buttons["Cancel"].firstMatch.tap()
+        XCTAssertTrue(block.waitForExistence(timeout:10))
+        if !block.isHittable { app.swipeUp() }
+        block.tap()
+        let dialog = app.sheets["Hard block @mayar?"].firstMatch
+        XCTAssertTrue(dialog.waitForExistence(timeout:10))
+        let matches = dialog.buttons.matching(identifier:"confirm-profile-block")
+        XCTAssertTrue(matches.firstMatch.waitForExistence(timeout:10))
+        let confirm = matches.allElementsBoundByIndex.first(where:{$0.isHittable}) ?? matches.firstMatch
+        XCTAssertTrue(confirm.isHittable)
+        confirm.tap()
+        let home = app.buttons["open-public-composer"]
+        XCTAssertTrue(home.waitForExistence(timeout:15))
+        XCTAssertFalse(block.exists)
+    }
+
+    @MainActor func testNewPostRequiresExplicitPiiConfirmation() {
+        let app = XCUIApplication()
+        app.launchArguments = ["--giver-preview","--giver-preview-pii-confirmation"]
+        app.launch()
+        let composer = app.buttons["open-public-composer"]
+        XCTAssertTrue(composer.waitForExistence(timeout:20))
+        composer.tap()
+        let publish = app.buttons["publish-public-draft"]
+        XCTAssertTrue(publish.waitForExistence(timeout:15))
+        XCTAssertFalse(app.buttons["confirm-pii-publish"].exists)
+        for _ in 0..<3 where !publish.isHittable { app.swipeUp() }
+        XCTAssertTrue(publish.isHittable)
+        publish.tap()
+        let confirm = app.buttons["confirm-pii-publish"].firstMatch
+        XCTAssertTrue(confirm.waitForExistence(timeout:15))
+        for _ in 0..<2 where !confirm.isHittable { app.swipeUp() }
+        XCTAssertTrue(confirm.isHittable)
+        confirm.tap()
+        XCTAssertTrue(composer.waitForExistence(timeout:15))
+    }
     @MainActor func testOpaqueViewerNeverRendersPlayerEvenWithPriorConsent() {
         let app = XCUIApplication()
         app.launchArguments = ["--giver-preview", "--giver-preview-opaque-viewer", "--giver-preview-meta-consent"]
