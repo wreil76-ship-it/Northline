@@ -1,5 +1,6 @@
 import type { SqlQuery } from "./db";
 import { cleanText } from "./text";
+import {protectPublicLinks} from "./public-link-privacy";
 
 export type JukeboxSubmission = { title:string; artist:string; link:string; provider:string; trackKey:string; nameKey:string; comment:string };
 export type JukeboxSlot = { startsAt:string; endsAt:string };
@@ -33,9 +34,15 @@ function nameKey(title:string,artist:string):string {
   return norm(artist)+"|"+norm(title);
 }
 export function parseJukeboxSubmission(input:Record<string,unknown>):JukeboxSubmission|null {
-  const title=cleanText(input.title,100).replace(/\s+/g," "), artist=cleanText(input.artist,100).replace(/\s+/g," ");
-  const comment=cleanText(input.comment,500);
-  const link=canonicalMusicLink(input.link);
+  const titleResult=protectPublicLinks(cleanText(input.title,100).replace(/\s+/g," "));
+  const artistResult=protectPublicLinks(cleanText(input.artist,100).replace(/\s+/g," "));
+  const commentResult=protectPublicLinks(cleanText(input.comment,500));
+  if(typeof input.link!=="string"||input.link.length>500)return null;
+  const linkResult=protectPublicLinks(input.link);
+  if([titleResult,artistResult,commentResult,linkResult].some(r=>r.blocked))return null;
+  const title=titleResult.text,artist=artistResult.text,comment=commentResult.text;
+  if(title.length>100||artist.length>100||comment.length>500)return null;
+  const link=canonicalMusicLink(linkResult.text);
   if(!title||!artist||!link||!/[\p{L}\p{N}]/u.test(title)||!/[\p{L}\p{N}]/u.test(artist))return null;
   return{title,artist,...link,nameKey:nameKey(title,artist),comment};
 }
