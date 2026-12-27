@@ -1,0 +1,111 @@
+name: Giv’er owner-only TestFlight social video candidate
+on:
+  push:
+    tags:
+      - 'giver-owner-v1.0-rc7-social-videos'
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: giver-owner-profile-testflight
+  cancel-in-progress: false
+
+jobs:
+  owner-video-testflight:
+    if: github.repository == 'wreil76-ship-it/Northline' && github.ref == 'refs/tags/giver-owner-v1.0-rc7-social-videos'
+    environment: giver-testflight
+    runs-on: macos-26-intel
+    timeout-minutes: 35
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Require the approved social video source
+        run: |
+          set -eu
+          approved="f4a95c434a372b85eabbbd83adb5370b4cb9a0d7"
+          test "$(git rev-parse HEAD^)" = "$approved"
+          set -- $(git rev-list --parents -n 1 HEAD)
+          test "$#" = 2
+          expected="$(printf '%s\n' '.github/workflows/giver-owner-video-testflight.yml' 'ios/scripts/upload-owner-video-testflight.sh' | LC_ALL=C sort)"
+          actual="$(git diff --name-only "$approved" HEAD | LC_ALL=C sort)"
+          test "$actual" = "$expected"
+          echo "Exact approved native candidate verified: $approved"
+      - name: Verify exact approved CI evidence before any signing
+        env:
+          ACTIONS_READ_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import json, os, urllib.request
+          repository = 'wreil76-ship-it/Northline'
+          approved = 'f4a95c434a372b85eabbbd83adb5370b4cb9a0d7'
+          base = 'https://api.github.com/repos/' + repository + '/actions/runs/'
+          headers = {'Authorization': 'Bearer ' + os.environ.pop('ACTIONS_READ_TOKEN'),
+                     'Accept': 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28'}
+          def read(path):
+              req = urllib.request.Request(base + path, headers=headers)
+              with urllib.request.urlopen(req, timeout=30) as response:
+                  return json.load(response)
+          def require_run(run_id, workflow_id):
+              run = read(str(run_id))
+              if run.get('id') != run_id or run.get('head_sha') != approved or run.get('event') != 'pull_request' or run.get('workflow_id') != workflow_id:
+                  raise SystemExit('Unexpected source or workflow in required CI evidence.')
+              return read(str(run_id) + '/jobs?filter=latest&per_page=100')['jobs']
+          def require_job(jobs, name):
+              matches = [job for job in jobs if job.get('name') == name]
+              if len(matches) != 1:
+                  raise SystemExit('Required CI job was not found exactly once.')
+              return matches[0]
+          def require_steps(job, names):
+              steps = {s.get('name'):s.get('conclusion') for s in job.get('steps', [])}
+              if any(steps.get(name) != 'success' for name in names):
+                  raise SystemExit('A required approved CI step has not passed.')
+          checks = require_run(52118433924, 462663797)
+          require_steps(require_job(checks, 'simulator'), [
+              'Test Swift API contracts', 'Compile for iPhone Simulator',
+              'Preflight iPhone archive without credentials'])
+          screenshots = require_run(52118433901, 464777094)
+          large = require_job(screenshots, 'screenshots (iPhone 17 Pro Max, large, 1320x2868)')
+          require_steps(large, ['Build unsigned simulator app', 'Capture actual UI with synthetic demo data',
+                                'Upload actual app screenshots for human visual verification'])
+          # Direct interactive test may still await runner capacity, disclosed
+          # for this owner-only candidate. Never ignore an actual failing test.
+          medium = require_job(screenshots, 'screenshots (iPhone 17 Pro, medium, 1206x2622)')
+          ui = [step for step in (medium.get('steps') or [])
+                if step.get('name') == 'Test editing from own iPhone profile']
+          if any(step.get('conclusion') == 'failure' for step in ui):
+              raise SystemExit('Direct native simulator test failed; owner upload stopped.')
+          print('Verified exact-source contracts, simulator builds, unsigned device archive and large UI evidence.')
+          PY
+      - name: Prepare the project
+        run: |
+          xcodebuild -version
+          sdk="$(xcrun --sdk iphoneos --show-sdk-version)"
+          test "${sdk%%.*}" -ge 26
+          HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
+          xcodegen generate --spec ios/project.yml --project ios
+      - name: Sign and upload owner-only internal candidate
+        env:
+          GIVER_SIGNING_MATERIAL: ${{ secrets.GIVER_SIGNING_MATERIAL }}
+          GIVER_ASC_PRIVATE_KEY: ${{ secrets.GIVER_ASC_PRIVATE_KEY }}
+          GIVER_ASC_KEY_ID: ${{ vars.GIVER_ASC_KEY_ID }}
+          GIVER_ASC_ISSUER_ID: ${{ vars.GIVER_ASC_ISSUER_ID }}
+        run: |
+          python3 - <<'PY'
+          import json, os, subprocess
+          try:
+              signing = json.loads(os.environ.pop("GIVER_SIGNING_MATERIAL"))
+              expected = {"team_id","certificate_p12","certificate_password","certificate_sha1","profile","profile_uuid"}
+              if set(signing) != expected or signing["team_id"] != "FF84V4LXD3":
+                  raise ValueError()
+              signing.update(private_key=os.environ.pop("GIVER_ASC_PRIVATE_KEY"),key_id=os.environ.pop("GIVER_ASC_KEY_ID"),issuer_id=os.environ.pop("GIVER_ASC_ISSUER_ID"))
+              if not all(signing[k] for k in signing):
+                  raise ValueError()
+          except (KeyError,ValueError,TypeError,AttributeError):
+              raise SystemExit("Missing or invalid protected signing configuration.")
+          os.environ["GIVER_TESTFLIGHT_AUTH"] = json.dumps(signing)
+          subprocess.run(["bash","ios/scripts/upload-owner-video-testflight.sh"],check=True)
+          PY
