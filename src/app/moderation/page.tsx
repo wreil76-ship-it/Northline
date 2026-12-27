@@ -13,7 +13,8 @@ type QueueItem = {
   category: string;
   status: string;
   details: string;
-  reporter_handle: string;
+  reporter_handle: string | null;
+  child_safety_case?: {targetType: string} | null;
   target_type: string;
   created_at: string;
   resolved_at: string | null;
@@ -115,7 +116,7 @@ export default function ModerationPage() {
           <span className="badge">Reviewing: {counts.reviewing}</span>
           <span className="badge">Closed: {counts.closed}</span>
         </div> : null}
-        <p className="small muted">Reports of threats, doxxing, nonconsensual intimate imagery and graphic violence appear first for human review. A report is a claim, not proof of a violation. Older active reports are next.</p>
+        <p className="small muted">Child safety reports are routed privately to the designated owner. Reports of threats, doxxing, nonconsensual intimate imagery and graphic violence are also priority cases. A report is a claim, not proof of a violation. Older active reports are next.</p>
         <div className="row">
           <label className="stack">Status
             <select className="field" value={status} disabled={busy} onChange={(e) => { setStatus(e.target.value); setPage(1); setError(""); }}>
@@ -138,7 +139,15 @@ export default function ModerationPage() {
       {error ? <p className="panel error" role="alert">{error}</p> : null}
       {!loaded ? <div className="empty">Loading reports…</div> : null}
       {loaded && reports.length === 0 ? <div className="empty">No reports match these filters.</div> : null}
-      {reports.map((report) => (
+      {reports.map((report) => report.child_safety_case ? (
+        <div key={report.id} className="panel stack">
+          <div className="spread"><b>Child safety · restricted case</b><span className="badge warn">Priority review</span><span className="badge">{report.status}</span></div>
+          <p className="small">Case {report.id} · {report.child_safety_case.targetType} report · {readableDate(report.created_at)}</p>
+          <Link className="ghost" href={"/admin/child-safety-holds?report="+encodeURIComponent(report.id)}>Restricted safeguarding process</Link>
+          <p>No suspected material, previews or attachments are displayed here. Follow the restricted safeguarding procedure. Never download, copy or forward suspected illegal material. Contact emergency services if a child is in immediate danger.</p>
+          {report.status === "open" ? <button className="ghost" disabled={busy} onClick={() => act(report.id, "review")}>Mark reviewing</button> : null}
+        </div>
+      ) : (
         <div key={report.id} className="panel stack">
           <div className="spread">
             <b>{reportCategoryLabel(report.category)}</b>

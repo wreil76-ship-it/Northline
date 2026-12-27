@@ -1,8 +1,10 @@
 import { isResponse, requireUser } from "@/lib/guard";
 import { withTransaction } from "@/lib/db";
+import { lockChildSafetyHoldGate } from "@/lib/child-safety-holds";
 import { error, json, readJson } from "@/lib/http";
 import { cleanText } from "@/lib/text";
 import { parseAdminHandles } from "@/lib/admin";
+import { CHILD_SAFETY_REPORT_CATEGORY } from "@/lib/report-categories";
 
 const ACTIONS = new Set(["remove", "hide", "warn", "suspend", "dismiss", "review"]);
 
@@ -20,13 +22,24 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
 
   // Serialize human decisions on the same case, including its side effects.
   return withTransaction(async (query) => {
+    await lockChildSafetyHoldGate(query);
     const [report] = await query<{
       id: string;
       target_post_id: string | null;
       target_user_id: string | null;
       status: string;
-    }>("select id, target_post_id, target_user_id, status from reports where id = $1 for update", [id]);
+      category: string;
+      message_id: string|null;
+    }>("select id, target_post_id, target_user_id, status, category, message_id from reports where id = $1 for update", [id]);
     if (!report) return error("Report not found.", 404);
+    if(report.category!==CHILD_SAFETY_REPORT_CATEGORY){
+      const [held]=await query("select 1 where exists(select 1 from posts where id=$1 and safety_quarantined) or exists(select 1 from direct_messages where id=$2 and safety_quarantined)",[report.target_post_id,report.message_id]);
+      if(held)return error("Report not found.",404);
+    }
+    if (report.category === CHILD_SAFETY_REPORT_CATEGORY) {
+      if (!parseAdminHandles().includes(session.user.handle.toLowerCase())) return error("Report not found.", 404);
+      if (action !== "review") return error("Child safety cases require the separate restricted safeguarding process.", 409);
+    }
     if (!["open", "reviewing"].includes(report.status)) {
       return error("This report is already closed. Refresh the queue.", 409);
     }

@@ -105,7 +105,7 @@ export async function eligibleRecipient(event: Event): Promise<string | null> {
   if (event.kind === "dm") {
     result = await sqlOne<{ recipient: string }>(`select d.recipient_id as recipient from direct_messages d
       join users recipient on recipient.id = d.recipient_id join users actor on actor.id = d.sender_id
-      where d.id = $1 and d.unread and d.created_at > now() - interval '1 minute'
+      where d.id = $1 and d.unread and not d.safety_quarantined and d.created_at > now() - interval '1 minute'
       and not recipient.suspended and not actor.suspended and ${adultContactSql("recipient")} and ${adultContactSql("actor")}
       and ${allowedToReceive("actor.id", "recipient")}
       and ${notBlockedOrMuted("recipient.id", "actor.id")}

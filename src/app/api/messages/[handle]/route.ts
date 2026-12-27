@@ -20,7 +20,7 @@ export async function GET(request: Request, context: Context) {
   const messages = await sql<DirectMessage>(
     `with conversation as (
        select id, body, sender_id, created_at, unread from direct_messages
-       where (sender_id = $1 and recipient_id = $2) or (sender_id = $2 and recipient_id = $1)
+       where not safety_quarantined and ((sender_id = $1 and recipient_id = $2) or (sender_id = $2 and recipient_id = $1))
      )
      select id, body, (sender_id = $1) as outgoing, (sender_id <> $1 and unread) as unread, created_at as "createdAt"
        from conversation
@@ -44,10 +44,10 @@ export async function PATCH(request: Request, context: Context) {
   // message that arrives after the loaded marker stays unread.
   await sql(
     `update direct_messages d set unread = false
-     where d.recipient_id = $1 and d.sender_id = $2 and d.unread
+     where d.recipient_id = $1 and d.sender_id = $2 and d.unread and not d.safety_quarantined
        and (d.created_at, d.id) <= (
          select created_at, id from direct_messages
-         where id = $3 and recipient_id = $1 and sender_id = $2
+         where id = $3 and recipient_id = $1 and sender_id = $2 and not safety_quarantined
        )`,
     [viewer, peer.id, input.through],
   );

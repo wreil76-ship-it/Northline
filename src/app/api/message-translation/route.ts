@@ -19,7 +19,7 @@ export async function POST(request: Request) {
   const row = await sqlOne<{ body: string }>(
     `select d.body from direct_messages d
       join users peer on peer.id = case when d.sender_id = $2 then d.recipient_id else d.sender_id end
-      where d.id = $1 and (d.recipient_id = $2 or d.sender_id = $2) and not peer.suspended`, [body.id, viewer],
+      where d.id = $1 and (d.recipient_id = $2 or d.sender_id = $2) and not d.safety_quarantined and not peer.suspended`, [body.id, viewer],
   );
   if (!row) return error("Message unavailable.", 404);
   if (body.source === body.target) return json({ text: row.body });

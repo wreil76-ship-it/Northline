@@ -4,7 +4,7 @@ import Link from "next/link";
 import { FounderBadge } from "@/components/FounderBadge";
 import { useEffect, useId, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import { api } from "@/lib/client";
-import { REPORT_CATEGORIES } from "@/lib/report-categories";
+import { CHILD_SAFETY_REPORT_CATEGORY, CHILD_SAFETY_REPORT_WARNING, REPORT_CATEGORIES } from "@/lib/report-categories";
 import { GiphyMedia } from "./GiphyMedia";
 import { Avatar } from "./Avatar";
 import { useMe } from "./AppFrame";
@@ -331,7 +331,7 @@ export function PostCard({
   async function submitReport() {
     await api("/api/reports", {
       method: "POST",
-      body: JSON.stringify({ targetType: "post", postId: post.id, category, details }),
+      body: JSON.stringify({ targetType: "post", postId: post.id, category, details: category === CHILD_SAFETY_REPORT_CATEGORY ? "" : details }),
     });
     setReporting(false);
     setMessage("Report sent. You can follow its status in Safety Center.");
@@ -488,7 +488,7 @@ export function PostCard({
                 </option>
               ))}
             </select>
-            <textarea className="field" value={details} onChange={(e) => setDetails(e.target.value)} placeholder="Optional details" />
+            {category === CHILD_SAFETY_REPORT_CATEGORY ? <p className="small muted">{CHILD_SAFETY_REPORT_WARNING}</p> : <textarea className="field" value={details} onChange={(e) => setDetails(e.target.value)} placeholder="Optional details" />}
             <button className="primary" onClick={submitReport}>
               Submit report
             </button>

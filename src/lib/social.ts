@@ -153,8 +153,8 @@ const POST_SELECT = `
        then p.created_at + interval '5 minutes' else null end as edit_until, p.reply_control, p.cabin_id, (select name from cabins where id=p.cabin_id) as cabin_name, p.province, p.hidden, p.removed, p.pii_flags,
   context_note.id as context_note_id, context_note.body as context_note_body, context_note.source_url as context_note_source,
   (p.author_id <> $1 and ${NOTE_ELIGIBLE}) as can_suggest_note,
-  p.reply_to_id, p.quote_of_id, p.media_id, m.mime as media_mime, m.review_status as media_review_status, p.giphy_id, m.metadata_stripped,
-  (select coalesce(jsonb_agg(jsonb_build_object('id', pm.id, 'review_status', pm.review_status) order by pp.position), '[]'::jsonb) from post_photos pp join media pm on pm.id=pp.media_id where pp.post_id=p.id and pm.owner_id=p.author_id and pm.mime='image/webp') as extra_photos,
+  p.reply_to_id, p.quote_of_id, m.id as media_id, m.mime as media_mime, m.review_status as media_review_status, p.giphy_id, m.metadata_stripped,
+  (select coalesce(jsonb_agg(jsonb_build_object('id', pm.id, 'review_status', pm.review_status) order by pp.position), '[]'::jsonb) from post_photos pp join media pm on pm.id=pp.media_id where pp.post_id=p.id and pm.owner_id=p.author_id and pm.mime='image/webp' and not pm.safety_quarantined) as extra_photos,
   u.id as author_id, u.handle, u.display_name, u.founder_badge, u.avatar_color, u.avatar_id, u.province as author_province, u.role,
   (select f.status from follows f where f.follower_id = $1 and f.followee_id = p.author_id) as author_follow_status,
   reaction_summary.total::text as like_count,
@@ -167,14 +167,14 @@ const POST_SELECT = `
   exists(select 1 from bookmarks bm where bm.post_id = p.id and bm.user_id = $1) as bookmarked,
   qp.body as quote_body, qp.edited_at as quote_edited_at, qp.cabin_id as quote_cabin_id, (select name from cabins where id=qp.cabin_id) as quote_cabin_name, qu.handle as quote_handle, qu.display_name as quote_name, qu.founder_badge as quote_founder_badge,
   qu.avatar_color as quote_avatar_color, qu.avatar_id as quote_avatar_id,
-  qp.hidden as quote_hidden, qp.removed as quote_removed, qp.media_id as quote_media_id, qm.mime as quote_media_mime, qm.review_status as quote_media_review_status, qp.giphy_id as quote_giphy_id,
-  (select coalesce(jsonb_agg(jsonb_build_object('id', pm.id, 'review_status', pm.review_status) order by pp.position), '[]'::jsonb) from post_photos pp join media pm on pm.id=pp.media_id where pp.post_id=qp.id and pm.owner_id=qp.author_id and pm.mime='image/webp') as quote_extra_photos,
+  qp.hidden as quote_hidden, qp.removed as quote_removed, qm.id as quote_media_id, qm.mime as quote_media_mime, qm.review_status as quote_media_review_status, qp.giphy_id as quote_giphy_id,
+  (select coalesce(jsonb_agg(jsonb_build_object('id', pm.id, 'review_status', pm.review_status) order by pp.position), '[]'::jsonb) from post_photos pp join media pm on pm.id=pp.media_id where pp.post_id=qp.id and pm.owner_id=qp.author_id and pm.mime='image/webp' and not pm.safety_quarantined) as quote_extra_photos,
   qp.author_id as quote_author_id, qu.visibility as quote_visibility, qu.suspended as quote_suspended
 `;
 
 const POST_JOINS = `
   from posts p
-  join users u on u.id = p.author_id
+  join users u on u.id = p.author_id and not p.safety_quarantined
   left join lateral (
     select coalesce(sum(c.total), 0) as total,
            coalesce(jsonb_object_agg(c.reaction, c.total), '{}'::jsonb) as counts
@@ -190,10 +190,10 @@ const POST_JOINS = `
       and not exists (select 1 from muted_keywords mk where mk.user_id = $1 and position(lower(mk.phrase) in lower(n.body)) > 0)
     limit 1
   ) context_note on true
-  left join media m on m.id = p.media_id
-  left join posts qp on qp.id = p.quote_of_id
+  left join media m on m.id = p.media_id and not m.safety_quarantined
+  left join posts qp on qp.id = p.quote_of_id and not qp.safety_quarantined
   left join users qu on qu.id = qp.author_id
-  left join media qm on qm.id = qp.media_id
+  left join media qm on qm.id = qp.media_id and not qm.safety_quarantined
 `;
 
 export function mapPost(row: PostRow, boostedBy: string | null = null): FeedPost {
@@ -682,6 +682,10 @@ export async function createPost(opts: {
   }
 
   const inserted = await withTransaction(async query => {
+    for(const ref of [...new Set([opts.replyToId,opts.quoteOfId].filter((id):id is string=>Boolean(id)))].sort()){
+      const [target]=await query("select id from posts where id=$1 and not safety_quarantined and not hidden and not removed for update",[ref]);
+      if(!target)return {id:null,targetUnavailable:true};
+    }
     if (cabinId && !opts.replyToId) {
       const [membership] = await query("select 1 from cabin_members where cabin_id=$1 and user_id=$2 for key share",[cabinId,opts.author.id]);
       if (!membership) return {id:null};
@@ -691,7 +695,7 @@ export async function createPost(opts: {
     const allIds = photos.length ? photos : primaryId ? [primaryId] : [];
     for (const id of [...allIds].sort()) {
       if (!idPattern.test(id)) return null;
-      const [media] = await query<{owner_id: string; mime: string}>("select owner_id, mime from media where id=$1 for update", [id]);
+      const [media] = await query<{owner_id: string; mime: string}>("select owner_id, mime from media where id=$1 and not safety_quarantined for update", [id]);
       if (!media || media.owner_id !== opts.author.id || (photos.length && media.mime !== "image/webp")) return null;
       if ((await query("select 1 from users where avatar_id=$1", [id])).length) return null;
     }
@@ -724,6 +728,7 @@ export async function createPost(opts: {
     return post;
   });
   if (!inserted) return { error: "Attachment not found.", status: 400 };
+  if ("targetUnavailable" in inserted) return {error:"That post is no longer available.",status:404};
   if (!inserted.id) return { error: "queueError" in inserted && inserted.queueError ? inserted.queueError : "Join this Cabin before posting.", status: "queueError" in inserted && inserted.queueError ? 409 : 403 };
 
   for (const tag of extractHashtags(body)) {

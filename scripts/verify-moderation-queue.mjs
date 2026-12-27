@@ -160,6 +160,54 @@ assert.equal((await request(member.jar,"/api/users/"+target.handle)).data.profil
 feed=(await request(member.jar,"/api/feed?tab=latest")).data.posts;
 assert.ok(feed.some(p=>p.id===postIds[1]));
 
+// Child-safety referrals use synthetic harmless text only, never actual abusive material.
+const childReporter=await signup("safetyreporter");
+const childTarget=await signup("safetytarget");
+const sentinel="Synthetic restricted case body never previewed";
+const childPost=await request(childTarget.jar,"/api/posts","POST",{body:sentinel});
+assert.equal(childPost.status,201);
+const childPostId=childPost.data.post.id;
+assert.equal((await request(childReporter.jar,"/api/reports","POST",{targetType:"post",postId:childPostId,category:"child_safety",details:"Synthetic pasted details must not be retained"})).status,201);
+assert.equal((await request(childReporter.jar,"/api/reports","POST",{targetType:"profile",handle:childTarget.handle,category:"child_safety"})).status,201);
+assert.equal((await request(childReporter.jar,"/api/me","PATCH",{dmPolicy:"everyone"})).status,200);
+assert.equal((await request(childTarget.jar,"/api/messages/"+childReporter.handle,"POST",{body:"Synthetic selected message never previewed"})).status,201);
+const childMessage=(await request(childReporter.jar,"/api/messages/"+childTarget.handle)).data.messages.find(m=>m.body==="Synthetic selected message never previewed");
+assert.ok(childMessage);
+assert.equal((await request(childReporter.jar,"/api/reports","POST",{targetType:"message",messageId:childMessage.id,category:"child_safety",details:"Synthetic pasted details must not be retained"})).status,201);
+const childOwner=await request(owner.jar,endpoint+"?category=child_safety&status=active&page=1");
+assert.equal(childOwner.status,200);
+assert.match(childOwner.cache,/no-store/);
+assert.equal(childOwner.data.reports.length,3);
+for(const item of childOwner.data.reports){
+  assert.deepEqual(item.child_safety_case,{targetType:item.target_type});
+  for(const field of ["post_body","post_id","media_id","media_mime","message_evidence","target_handle","pii_flags","moderator_note"])assert.equal(item[field],null,field);
+  assert.equal(item.reporter_handle,"");
+  assert.deepEqual(item.extra_photo_ids,[]);
+  assert.deepEqual(item.post_edits,[]);
+  assert.equal(item.details,"");
+}
+const ownerFirst=await request(owner.jar,endpoint+"?status=active&page=1");
+assert.ok(ownerFirst.data.reports.slice(0,3).every(r=>r.category==="child_safety"));
+const childMod=await request(moderator.jar,endpoint+"?category=child_safety&status=active&page=1");
+assert.equal(childMod.status,200);
+assert.deepEqual(childMod.data.reports,[]);
+assert.equal(childOwner.data.counts.urgent-childMod.data.counts.urgent,3);
+assert.equal(childOwner.data.counts.open-childMod.data.counts.open,3);
+const childId=childOwner.data.reports[0].id;
+assert.equal((await request(moderator.jar,endpoint+"/"+childId,"POST",{action:"review"})).status,404);
+assert.equal((await request(owner.jar,endpoint+"/"+childId,"POST",{action:"review"})).status,200);
+assert.equal((await request(owner.jar,endpoint+"/"+childId,"POST",{action:"dismiss",note:"Synthetic decision"})).status,409);
+const childHistory=await request(childReporter.jar,"/api/reports");
+assert.equal(childHistory.data.reports.length,3);
+for(const item of childHistory.data.reports){
+  assert.equal(item.category,"child_safety");
+  assert.equal(item.post_body,null);
+  assert.equal(item.details,"");
+  assert.equal(item.moderator_note,null);
+}
+assert.doesNotMatch(JSON.stringify(childOwner.data),/Synthetic restricted case body|Synthetic selected message|Synthetic pasted details/);
+assert.doesNotMatch(JSON.stringify(childHistory.data),/Synthetic restricted case body|Synthetic selected message|Synthetic pasted details/);
+
 // Revoked staff access must immediately remove both reports and aggregate totals.
 assert.equal((await request(owner.jar,"/api/admin/moderator","POST",{handle:moderator.handle,role:"user"})).status,200);
 const revoked=await request(moderator.jar,endpoint);

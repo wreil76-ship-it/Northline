@@ -141,9 +141,10 @@ export default async function CharterPage() {
         sexual exploitation, trafficking, and child sexual abuse material (CSAM), whether real or generated.
         Do not request, share, distribute, or link to such material.</p>
       <p>To report suspected child safety violations, use Report on the relevant post, profile or received
-        message and choose the closest reason, or contact <Link href="/support#child-safety">Giv’er Support</Link>.
+        message and choose Child Safety / Sexual Exploitation where available, or contact <Link href="/support#child-safety">Giv’er Support</Link>.
         Include only the minimum necessary context, such as a post reference. Do not download, copy, forward,
         or attach suspected illegal material. For immediate danger, contact local emergency services.</p>
+      <p>Child safety referrals are prioritized for the designated safeguarding owner. The ordinary report queue does not display the suspected content or attachments. Report the existing item rather than copying or describing its material.</p>
       <p>Authorized reviewers assess child safety reports, restrict access to prohibited content and accounts,
         and take action as appropriate, including reporting to relevant authorities and preserving information
         when required by law. We do not ask members to collect suspected illegal material.</p>
