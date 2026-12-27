@@ -30,7 +30,7 @@ export default function SupportPage() {
       <h3>Native iPhone beta in TestFlight</h3>
       <ol>
         <li>Install <a href="https://apps.apple.com/app/testflight/id899247664" rel="noreferrer">Apple TestFlight</a> from the App Store.</li>
-        <li>Open the Giv’er TestFlight invitation link you received on that device.</li>
+        <li>Open the Giv’er TestFlight invitation link you received on that device. On Apple’s invitation page, tap View in TestFlight and allow Open if prompted.</li>
         <li>In TestFlight, tap Accept and then Install, if a compatible build is offered.</li>
       </ol>
       <p>If Chrome opens the invitation page but does not launch TestFlight, tap the invitation from Mail or Messages,
