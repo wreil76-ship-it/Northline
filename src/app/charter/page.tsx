@@ -83,7 +83,7 @@ export default async function CharterPage() {
         <a href="https://www.apple.com/legal/privacy/en-ww/" rel="noreferrer"> privacy policy</a>.
         Apple controls the player, availability, previews, sign-in and subscription requirements.
         Close the player or open Apple Music directly at any time. No player starts with a featured turn,
-        and leaving the visible player closes it.</p>
+        and the selected player stays pinned visibly while the Jukebox discussion scrolls. Leaving the Jukebox, hiding the page or closing the player ends it.</p>
       <h2 id="external-videos">Optional Facebook, Instagram and TikTok embeds</h2>
       <p>On the website and supported versions of the iPhone and Android apps, public Facebook and TikTok video
         links and Instagram post links may offer an optional player provided by the external service. Players

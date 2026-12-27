@@ -869,3 +869,14 @@ a.notification-actor:focus-visible, a.notification-description:focus-visible { o
 .social-video-controls { border-block:1px solid var(--line); }
 .social-video-controls p { flex:1 0 100%; }
 .social-video-footer { padding:12px; display:flex; flex-wrap:wrap; align-items:center; gap:10px; }
+
+/* Explicit listening mode: the official player stays on screen; only the
+   discussion and queue scroll. The visual viewport drives bounds on phones. */
+.jukebox-listening-workspace { position:fixed; z-index:4; background:var(--bg-elev); display:flex; flex-direction:column; overflow:hidden; border:1px solid var(--line); }
+.jukebox-pinned-player { flex:0 0 auto; padding:max(5px,env(safe-area-inset-top)) 8px 5px; background:var(--bg-elev); border-bottom:1px solid var(--line); }
+.jukebox-player-controls { display:flex; align-items:center; gap:5px; min-width:0; font-size:.83rem; }
+.jukebox-playing-title { flex:1 1 0; min-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.jukebox-player-controls .ghost { flex:none; padding:5px 8px; font-size:.8rem; }
+.jukebox-listening-scroll { flex:1 1 0; min-height:0; overflow-y:auto; overscroll-behavior:contain; -webkit-overflow-scrolling:touch; scroll-padding:8px; }
+.jukebox-listening-scroll .topbar { position:static; }
+.jukebox-discussion { padding-top:12px; }
