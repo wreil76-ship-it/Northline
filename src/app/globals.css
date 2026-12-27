@@ -864,5 +864,8 @@ a.notification-actor:focus-visible, a.notification-description:focus-visible { o
 .social-video-placeholder button, .social-video-footer button { min-height:44px; }
 .social-video-icon { display:grid; place-items:center; border:1px solid currentColor; width:44px; height:44px; border-radius:50%; }
 .social-video-frame { width:100%; height:auto; aspect-ratio:16/9; border:0; display:block; background:#17191d; }
-.social-video-frame.social-video-vertical { aspect-ratio: auto; height: min(650px, 80dvh); min-height:360px; }
+.social-video-frame.social-video-vertical { aspect-ratio:auto; height:min(480px,60dvh); min-height:0; }
+.social-video-frame.social-video-story { aspect-ratio:552/500; height:auto; max-height:min(440px,60dvh); }
+.social-video-controls { border-block:1px solid var(--line); }
+.social-video-controls p { flex:1 0 100%; }
 .social-video-footer { padding:12px; display:flex; flex-wrap:wrap; align-items:center; gap:10px; }
