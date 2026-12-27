@@ -23,6 +23,9 @@ public class NativeFlowTest {
     private static final class Fixture implements GiverApi.Transport {
         volatile JSONObject submitted;
         volatile boolean profileOpened, radar, pinned, followed, portraitRequested;
+        volatile String postBody="Synthetic Canadian post",resolveUrl;
+        volatile int resolveRequests;
+        volatile String requestedShort,resolvePath;
         volatile String ownBody="My own post", ownEdited=null;
         volatile String name="Test viewer",bio="Original bio",province="",avatarId=null;
         volatile byte[] uploaded;volatile boolean failPhotoOnce;
@@ -30,7 +33,7 @@ public class NativeFlowTest {
         JSONObject ownPost() throws Exception {return GiverApi.json("id",ORIGINAL,"body",ownBody,"hidden",false,"removed",false,"author",viewer(),"replyToId",JSONObject.NULL,"editUntil",ownDeadline,"editedAt",ownEdited==null?JSONObject.NULL:ownEdited); }
         JSONObject viewer() throws Exception {return GiverApi.json("id",VIEWER,"handle","testviewer","displayName",name,"bio",bio,"province",province,"avatarId",avatarId==null?JSONObject.NULL:avatarId,"agePolicy",GiverApi.json("access","normal"));}
         JSONObject actor() throws Exception {return GiverApi.json("id",ACTOR,"handle","testactor","displayName","Test actor","founderBadge",true,"avatarId",ORIGINAL);}
-        JSONObject post() throws Exception {return GiverApi.json("id",POST,"body","Synthetic Canadian post","hidden",false,"removed",false,"author",actor(),"reaction",JSONObject.NULL,"likeCount",2,"replyCount",0,"quote",GiverApi.json("id",ORIGINAL,"body","Synthetic original","authorName","Test actor","unavailable",false,"removed",false,"hidden",false));}
+        JSONObject post() throws Exception {return GiverApi.json("id",POST,"body",postBody,"hidden",false,"removed",false,"author",actor(),"reaction",JSONObject.NULL,"likeCount",2,"replyCount",0,"quote",GiverApi.json("id",ORIGINAL,"body","Synthetic original","authorName","Test actor","unavailable",false,"removed",false,"hidden",false));}
         @Override public JSONObject request(String method,String path,JSONObject payload,String token)throws Exception{
             if(path.equals("/api/auth/login"))return GiverApi.json("ok",true);
             if(path.equals("/api/me")&&method.equals("PATCH")){
@@ -42,6 +45,10 @@ public class NativeFlowTest {
                 assertEquals("fixture-token",token);avatarId=null;return GiverApi.json("ok",true,"avatarId",JSONObject.NULL);
             }
             if(path.equals("/api/feed?tab=latest"))return GiverApi.json("posts",new JSONArray().put(post()));
+            if((path.equals("/api/facebook/resolve-share")||path.equals("/api/tiktok/resolve-share"))&&method.equals("POST")){
+                assertEquals("fixture-token",token);assertEquals(1,payload.length());requestedShort=payload.getString("url");resolvePath=path;resolveRequests++;
+                return GiverApi.json("url",resolveUrl==null?JSONObject.NULL:resolveUrl);
+            }
             if(path.equals("/api/posts")&&method.equals("POST")){
                 assertEquals("fixture-token",token);submitted=payload;return GiverApi.json("ok",true);
             }
@@ -79,6 +86,7 @@ public class NativeFlowTest {
         @Override public void clear(){}
     }
     private View find(View root,String text,boolean hint){
+        if(root.getVisibility()!=View.VISIBLE)return null;
         if(root instanceof TextView){
             TextView v=(TextView)root;CharSequence value=hint?v.getHint():v.getText();
             if(value!=null&&text.contentEquals(value))return v;
@@ -95,12 +103,20 @@ public class NativeFlowTest {
         scenario.onActivity(a->{View v=find(a.getWindow().getDecorView(),hint,true);assertTrue(v instanceof EditText);((EditText)v).setText(text);});
     }
     private View findClickable(View root,String text){
+        if(root.getVisibility()!=View.VISIBLE)return null;
         if(root.isClickable()&&((root.getContentDescription()!=null&&text.contentEquals(root.getContentDescription()))||(root instanceof TextView&&text.contentEquals(((TextView)root).getText()))))return root;
         if(root instanceof ViewGroup){ViewGroup g=(ViewGroup)root;for(int i=0;i<g.getChildCount();i++){View v=findClickable(g.getChildAt(i),text);if(v!=null)return v;}}
         return null;
     }
     private void click(ActivityScenario<MainActivity> scenario,String title){
-        scenario.onActivity(a->{View v=findClickable(a.getWindow().getDecorView(),title);assertNotNull(title,v);assertTrue(v.performClick());});
+        scenario.onActivity(a->{
+            View v=findClickable(a.getWindow().getDecorView(),title);assertNotNull("Visible clickable control missing: "+title,v);
+            if(v instanceof android.widget.CompoundButton){
+                android.widget.CompoundButton toggle=(android.widget.CompoundButton)v;boolean before=toggle.isChecked();
+                // CompoundButton.performClick toggles state but can return false without an OnClickListener.
+                toggle.performClick();assertNotEquals("Checkbox did not toggle: "+title,before,toggle.isChecked());
+            }else assertTrue("Control did not handle click: "+title,v.performClick());
+        });
     }
     private boolean hasPortrait(View root){
         if(root instanceof android.widget.ImageView&&((android.widget.ImageView)root).getDrawable()!=null&&root.getParent() instanceof android.widget.FrameLayout)return true;
@@ -129,6 +145,77 @@ public class NativeFlowTest {
         ParcelFileDescriptor output=instrumentation.getUiAutomation().executeShellCommand("screencap -p /data/local/tmp/"+name+".png");
         try(InputStream stream=new ParcelFileDescriptor.AutoCloseInputStream(output)){
             byte[] buffer=new byte[256];while(stream.read(buffer)!=-1){}
+        }
+    }
+    private void scrollTo(ActivityScenario<MainActivity> scenario,String title){
+        scenario.onActivity(a->{View v=findClickable(a.getWindow().getDecorView(),title);assertNotNull(title,v);
+            v.requestRectangleOnScreen(new android.graphics.Rect(0,0,v.getWidth(),v.getHeight()),true);
+        });
+    }
+    @Test public void externalVideosStayOffUntilConsentAndUseOfficialResolvedEmbed()throws Exception{
+        Fixture fixture=new Fixture();
+        fixture.postBody="Watch https://www.facebook.com/share/v/1BJZ8j6csX/?tracking=discard";
+        java.util.concurrent.atomic.AtomicInteger created=new java.util.concurrent.atomic.AtomicInteger(),released=new java.util.concurrent.atomic.AtomicInteger();
+        java.util.concurrent.atomic.AtomicReference<SocialVideo> chosen=new java.util.concurrent.atomic.AtomicReference<>();
+        AtomicBoolean auto=new AtomicBoolean();
+        try(ActivityScenario<MainActivity> scenario=ActivityScenario.launch(MainActivity.class)){
+            scenario.onActivity(a->{try{
+                a.getSharedPreferences("giver-external-video",0).edit().clear().commit();
+                Field apiField=MainActivity.class.getDeclaredField("api");apiField.setAccessible(true);apiField.set(a,new GiverApi(fixture));
+                Field factoryField=MainActivity.class.getDeclaredField("inlinePlayerFactory");factoryField.setAccessible(true);
+                // Test the real native consent/resolver path without contacting Meta or fetching media.
+                factoryField.set(a,(MainActivity.InlinePlayerFactory)(video,automatic,failure)->{
+                    chosen.set(video);auto.set(automatic);created.incrementAndGet();
+                    TextView standIn=new TextView(a);standIn.setText("Synthetic official player");
+                    return new MainActivity.InlinePlayer(){
+                        public View view(){return standIn;}
+                        public void release(){released.incrementAndGet();if(standIn.getParent() instanceof ViewGroup)((ViewGroup)standIn.getParent()).removeView(standIn);}
+                    };
+                });
+            }catch(Exception e){throw new AssertionError(e);}});
+            edit(scenario,"Handle or email","testviewer");edit(scenario,"Password","synthetic password");click(scenario,"Sign in");
+            awaitText(scenario,"Load Facebook video");assertEquals(0,fixture.resolveRequests);assertEquals(0,created.get());
+            scrollTo(scenario,"Load Facebook video");click(scenario,"Load Facebook video");
+            awaitText(scenario,"Facebook did not provide a public embed for this link. Retry or open the original.");
+            assertEquals(1,fixture.resolveRequests);assertEquals(0,created.get());
+            assertEquals("https://www.facebook.com/share/v/1BJZ8j6csX/",fixture.requestedShort);
+            fixture.resolveUrl="https://www.facebook.com/story.php?story_fbid=123&id=456&tracking=discard";
+            scrollTo(scenario,"Retry player");click(scenario,"Retry player");awaitText(scenario,"Synthetic official player");
+            assertEquals(2,fixture.resolveRequests);assertEquals(1,created.get());assertFalse("Manual load must not be automatic",auto.get());
+            assertEquals("https://www.facebook.com/story.php?story_fbid=123&id=456",chosen.get().url);
+            scenario.onActivity(a->{
+                View v=find(a.getWindow().getDecorView(),"Synthetic official player",false);assertNotNull(v);
+                int height=v.getLayoutParams().height;assertTrue("Bounded player height: "+height,height>0&&height<=Math.round(a.getResources().getDisplayMetrics().density*420));
+                assertNotNull(findClickable(a.getWindow().getDecorView(),"Open original ↗"));
+            });
+            scrollTo(scenario,"Close player");click(scenario,"Close player");awaitText(scenario,"Load Facebook video");assertTrue("Close releases the player",released.get()>=1);
+            click(scenario,"Privacy");awaitText(scenario,"Always show Facebook and Instagram videos");click(scenario,"Always show Facebook and Instagram videos");
+            click(scenario,"Home");awaitText(scenario,fixture.postBody);
+            scrollTo(scenario,"Open original ↗");awaitText(scenario,"Synthetic official player");assertTrue("Provider preference should load visibly",auto.get());
+            click(scenario,"Privacy");awaitText(scenario,"Always show Facebook and Instagram videos");
+            // Existing Meta consent must not connect to TikTok.
+            fixture.postBody="TikTok https://vm.tiktok.com/AbCd1234/?tracking=discard";
+            fixture.resolveUrl="https://www.tiktok.com/@synthetic/video/1234567890123456789?tracking=discard";
+            int beforeTikTok=created.get(),beforeShort=fixture.resolveRequests;
+            click(scenario,"Home");awaitText(scenario,"Load TikTok video");
+            assertEquals(beforeTikTok,created.get());assertEquals(beforeShort,fixture.resolveRequests);
+            scrollTo(scenario,"Load TikTok video");click(scenario,"Load TikTok video");awaitText(scenario,"Synthetic official player");
+            assertEquals("/api/tiktok/resolve-share",fixture.resolvePath);assertEquals("https://vm.tiktok.com/AbCd1234/",fixture.requestedShort);
+            assertEquals("https://www.tiktok.com/@synthetic/video/1234567890123456789",chosen.get().url);assertFalse(auto.get());
+            assertTrue("TikTok must never autoplay",chosen.get().frame(true).contains("autoplay=0"));
+            click(scenario,"Privacy");awaitText(scenario,"Always show TikTok videos");click(scenario,"Always show TikTok videos");
+            click(scenario,"Home");awaitText(scenario,fixture.postBody);scrollTo(scenario,"Open original ↗");awaitText(scenario,"Synthetic official player");
+            assertTrue(auto.get());assertTrue(chosen.get().frame(true).contains("autoplay=0"));
+            click(scenario,"Privacy");awaitText(scenario,"Always show Facebook and Instagram videos");
+            click(scenario,"Always show Facebook and Instagram videos");click(scenario,"Always show TikTok videos");
+            int before=created.get();int resolutions=fixture.resolveRequests;
+            fixture.postBody="Instagram https://www.instagram.com/reel/Abc123/?igsh=discard";
+            click(scenario,"Home");awaitText(scenario,"Load Instagram post");
+            assertEquals(before,created.get());assertEquals(resolutions,fixture.resolveRequests);
+            scrollTo(scenario,"Load Instagram post");click(scenario,"Load Instagram post");awaitText(scenario,"Synthetic official player");
+            assertFalse(auto.get());assertEquals("https://www.instagram.com/reel/Abc123/embed/",chosen.get().frame);assertEquals(resolutions,fixture.resolveRequests);
+            click(scenario,"Privacy");assertTrue("Navigation releases previous players",released.get()>=3);
+            scenario.onActivity(a->a.getSharedPreferences("giver-external-video",0).edit().clear().commit());
         }
     }
     private void deliverPhotoPickerResult(ActivityScenario<MainActivity> scenario, android.net.Uri uri){
