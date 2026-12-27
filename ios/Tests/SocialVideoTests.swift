@@ -149,7 +149,7 @@ final class SocialVideoTests: XCTestCase {
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [SocialResolverProtocol.self]
         let api = GiverAPI(base: URL(string:"https://fixture.invalid")!, configuration: config)
-        let post = try JSONDecoder().decode(Post.self,Data(#"{"id":"00000000-0000-4000-8000-000000000001","body":"[Link hidden to protect personal information. Ask for a direct public link.]","author":{"id":"fixture-user","handle":"testuser","displayName":"Test User"},"likeCount":12,"replyCount":3}"#.utf8))
+        let post = try JSONDecoder().decode(Post.self,from:Data(#"{"id":"00000000-0000-4000-8000-000000000001","body":"[Link hidden to protect personal information. Ask for a direct public link.]","author":{"id":"fixture-user","handle":"testuser","displayName":"Test User"},"likeCount":12,"replyCount":3}"#.utf8))
         XCTAssertTrue(post.canRepairPublicLink(viewerID:"fixture-user"))
         XCTAssertFalse(post.canRepairPublicLink(viewerID:"other"))
         let denied = try await api.previewPublicLinkRepair(post:post,memberID:"fixture-user",consent:false)
