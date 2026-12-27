@@ -23,7 +23,7 @@ public class NativeFlowTest {
     private static String multiId(int index){return String.format(java.util.Locale.ROOT,"00000000-0000-4000-8000-%012d",100+index);}
     private static final class Fixture implements GiverApi.Transport {
         volatile JSONObject submitted,cabinSubmitted,queuedSong,privacySubmitted,reported; volatile boolean photoFixture,failSecondPhotoOnce,videoFixture,failVideoPublishOnce;
-        volatile int videoUploads;final java.util.Set<String> videoHeads=java.util.concurrent.ConcurrentHashMap.newKeySet(),videoRanges=java.util.concurrent.ConcurrentHashMap.newKeySet();final java.util.concurrent.ConcurrentHashMap<String,Integer> photoReadCounts=new java.util.concurrent.ConcurrentHashMap<>(); volatile int photoUploadCalls,photoSuccesses; final java.util.Set<String> photoReads=java.util.concurrent.ConcurrentHashMap.newKeySet(); final java.util.concurrent.ConcurrentHashMap<String,byte[]> photoUploads=new java.util.concurrent.ConcurrentHashMap<>(); volatile int publishAttempts; volatile boolean piiMode,muted,blocked,hideLists,indexable=true; volatile String vis="public",mentionPolicy="everyone",replyPolicy="everyone",dmPolicy="following"; volatile boolean request1=true,request2=true,keywordMuted; final java.util.concurrent.ConcurrentHashMap<String,String> kinds=new java.util.concurrent.ConcurrentHashMap<>(); volatile boolean booksJoined,musicJoined,parityFixture; volatile int cabinReads,newsReads,jukeboxReads;
+        volatile int videoUploads;final java.util.Set<String> videoHeads=java.util.concurrent.ConcurrentHashMap.newKeySet(),videoRanges=java.util.concurrent.ConcurrentHashMap.newKeySet();final java.util.concurrent.ConcurrentHashMap<String,Integer> photoReadCounts=new java.util.concurrent.ConcurrentHashMap<>(); volatile int photoUploadCalls,photoSuccesses; final java.util.Set<String> photoReads=java.util.concurrent.ConcurrentHashMap.newKeySet(); final java.util.concurrent.ConcurrentHashMap<String,byte[]> photoUploads=new java.util.concurrent.ConcurrentHashMap<>(); volatile int publishAttempts; volatile boolean piiMode,muted,blocked,hideLists,indexable=true; volatile String vis="public",mentionPolicy="everyone",replyPolicy="everyone",dmPolicy="following"; volatile boolean request1=true,request2=true,keywordMuted; final java.util.concurrent.ConcurrentHashMap<String,String> kinds=new java.util.concurrent.ConcurrentHashMap<>(); volatile boolean booksJoined,musicJoined,parityFixture,hideAppleTrack;volatile int roomHeartbeats,roomLeaves,trackThreadReads;final java.util.concurrent.ConcurrentHashMap<String,Long> roomSequences=new java.util.concurrent.ConcurrentHashMap<>(); volatile int cabinReads,newsReads,jukeboxReads;
         volatile boolean profileOpened, radar, pinned, followed, portraitRequested;
         volatile String postBody="Synthetic Canadian post",resolveUrl;
         volatile int resolveRequests,legacyRequests,repairPreviews,repairConfirms,feedRequests;
@@ -118,6 +118,18 @@ public class NativeFlowTest {
                     .put(GiverApi.json("title","Unsafe publisher must not appear","source","Unknown","publishedAt","2026-12-26T12:00:00.000Z","url","https://www.cbc.ca.evil.invalid/news/synthetic"));
                 return GiverApi.json("updatedAt","2026-12-26T12:01:00.000Z","stories",new JSONArray().put(GiverApi.json("outletCount",1,"articles",articles)),"unavailable",false,"stale",false);
             }
+            if(parityFixture&&path.equals("/api/jukebox/presence")){assertEquals("POST",method);assertEquals("fixture-token",token);assertEquals(3,payload.length());String tab=payload.getString("tabId"),action=payload.getString("action");long seq=payload.getLong("sequence");
+                assertEquals(4,java.util.UUID.fromString(tab).version());Long last=roomSequences.put(tab,seq);assertTrue(last==null||seq>last);
+                if("heartbeat".equals(action))roomHeartbeats++;else{assertEquals("leave",action);roomLeaves++;}return GiverApi.json("activeCount",2);}
+            if(parityFixture&&path.equals("/api/posts/"+multiId(7))&&"GET".equals(method)){
+                trackThreadReads++;JSONObject parent=cabinPost(multiId(7),"music","Synthetic music discussion 7",hideAppleTrack);
+                JSONArray direct=new JSONArray().put(cabinPost(multiId(70),"music","Synthetic direct song reply",false).put("replyToId",multiId(7)))
+                  .put(cabinPost(multiId(71),"books","Cross cabin must not show",false).put("replyToId",multiId(7)))
+                  .put(cabinPost(multiId(72),"music","Wrong parent must not show",false).put("replyToId",multiId(6)))
+                  .put(cabinPost(multiId(73),"music","Hidden reply must not show",true).put("replyToId",multiId(7)));
+                if(submitted!=null&&multiId(7).equals(submitted.optString("replyToId")))direct.put(cabinPost(multiId(74),"music",submitted.optString("body"),false).put("replyToId",multiId(7)));
+                return GiverApi.json("post",parent,"replies",direct);
+            }
             if(parityFixture&&path.equals("/api/jukebox")){
                 if(method.equals("POST")){
                     assertEquals("fixture-token",token);assertTrue(musicJoined);assertEquals("https://open.spotify.com/track/0123456789012345678901",payload.getString("link"));
@@ -126,7 +138,7 @@ public class NativeFlowTest {
                 jukeboxReads++;
                 return GiverApi.json("cabin",cabin("music","Music",musicJoined),"serverTime","2026-12-26T12:00:00Z","tracks",new JSONArray()
                     .put(track(6,"Spotify","https://open.spotify.com/track/0123456789012345678901","2026-12-26T11:58:00Z","2026-12-26T12:03:00Z",false))
-                    .put(track(7,"Apple Music","https://music.apple.com/ca/song/synthetic/123456789","2026-12-26T12:03:00Z","2026-12-26T12:08:00Z",false))
+                    .put(track(7,"Apple Music","https://music.apple.com/ca/song/synthetic/123456789","2026-12-26T12:03:00Z","2026-12-26T12:08:00Z",hideAppleTrack))
                     .put(track(8,"Bandcamp","https://synthetic.bandcamp.com/track/synthetic","2026-12-26T11:52:00Z","2026-12-26T11:57:00Z",false))
                     .put(track(9,"Spotify","https://open.spotify.com.evil.invalid/track/0123456789012345678901","2026-12-26T12:08:00Z","2026-12-26T12:13:00Z",false))
                     .put(track(10,"YouTube","https://www.youtube.com/watch?v=abcdefghijk","2026-12-26T12:08:00Z","2026-12-26T12:13:00Z",true)));
@@ -924,6 +936,37 @@ public class NativeFlowTest {
             scenario.onActivity(a->{assertNull(postView(a,multiId(54)));assertNull(postView(a,multiId(55)));});
             for(int bad:new int[]{63,66,67}){assertFalse(fixture.videoHeads.contains(multiId(bad)));assertFalse(fixture.videoRanges.contains(multiId(bad)));}
         }finally{context.getContentResolver().delete(selected,null,null);}
+    }
+
+    private Object room(MainActivity a){try{Field f=MainActivity.class.getDeclaredField("musicSession");f.setAccessible(true);return f.get(a);}catch(Exception e){throw new AssertionError(e);}}
+    private void invokeRoom(Object r,String method){try{java.lang.reflect.Method m=r.getClass().getDeclaredMethod(method);m.setAccessible(true);m.invoke(r);}catch(Exception e){throw new AssertionError(e);}}
+    @Test public void appleMusicManualPinnedDiscussionAndForegroundPresence()throws Exception{
+        Fixture fixture=new Fixture();fixture.parityFixture=true;java.util.concurrent.atomic.AtomicInteger loads=new java.util.concurrent.atomic.AtomicInteger(),releases=new java.util.concurrent.atomic.AtomicInteger();
+        try(ActivityScenario<MainActivity> scenario=ActivityScenario.launch(MainActivity.class)){
+            scenario.onActivity(a->{try{Field f=MainActivity.class.getDeclaredField("api");f.setAccessible(true);f.set(a,new GiverApi(fixture));
+                Field factory=MainActivity.class.getDeclaredField("applePlayerFactory");factory.setAccessible(true);
+                factory.set(a,(MainActivity.ApplePlayerFactory)(url,failure)->{assertEquals("https://music.apple.com/ca/song/synthetic/123456789",url);loads.incrementAndGet();
+                    TextView silent=new TextView(a);silent.setText("Silent Apple player mock");
+                    return new MainActivity.InlinePlayer(){public View view(){return silent;}public void release(){releases.incrementAndGet();if(silent.getParent() instanceof ViewGroup)((ViewGroup)silent.getParent()).removeView(silent);}};
+                });
+            }catch(Exception e){throw new AssertionError(e);}});
+            edit(scenario,"Handle or email","testviewer");edit(scenario,"Password","synthetic password");click(scenario,"Sign in");awaitText(scenario,"Synthetic Canadian post");
+            assertEquals(0,fixture.roomHeartbeats);click(scenario,"Jukebox");awaitText(scenario,"Synthetic track 7");awaitText(scenario,"2 active in the Jukebox (approximate)");assertEquals(0,loads.get());
+            scenario.onActivity(a->{assertNotNull(findClickable(a.getWindow().getDecorView(),"Listen on Spotify ↗"));assertNotNull(findClickable(a.getWindow().getDecorView(),"Load Apple Music player"));assertNull(findClickable(a.getWindow().getDecorView(),"Load Spotify player"));});
+            click(scenario,"Load Apple Music player");awaitText(scenario,"Silent Apple player mock");awaitText(scenario,"Synthetic direct song reply");assertEquals(1,loads.get());
+            final int[] pinY={0};scenario.onActivity(a->{Object r=room(a);View pin=(View)galleryField(r,"pinned");int[] loc=new int[2];pin.getLocationOnScreen(loc);pinY[0]=loc[1];assertSame(pin.getParent(),scrollOf(a).getParent());
+                assertNull(find(a.getWindow().getDecorView(),"Cross cabin must not show",false));assertNull(find(a.getWindow().getDecorView(),"Wrong parent must not show",false));assertNull(find(a.getWindow().getDecorView(),"Hidden reply must not show",false));
+                scrollOf(a).scrollTo(0,400);
+            });
+            scenario.onActivity(a->{Object r=room(a);View pin=(View)galleryField(r,"pinned");int[] loc=new int[2];pin.getLocationOnScreen(loc);assertEquals(pinY[0],loc[1]);assertTrue(pin.isShown());assertTrue(scrollOf(a).getScrollY()>0);});
+            edit(scenario,"Reply about this song","Synthetic new track reply");clickInDraft(scenario,"Reply about this song","Full Send");awaitText(scenario,"Synthetic new track reply");
+            assertEquals(multiId(7),fixture.submitted.optString("replyToId"));assertFalse(fixture.submitted.has("cabinId"));assertEquals(1,loads.get());assertEquals(0,releases.get());
+            scenario.moveToState(androidx.lifecycle.Lifecycle.State.CREATED);scenario.moveToState(androidx.lifecycle.Lifecycle.State.RESUMED);
+            for(int j=0;j<50&&fixture.roomLeaves<1;j++)Thread.sleep(100);assertTrue(fixture.roomLeaves>=1);assertEquals(1,releases.get());assertEquals(1,loads.get());
+            click(scenario,"Load Apple Music player");awaitText(scenario,"Silent Apple player mock");assertEquals(2,loads.get());
+            fixture.hideAppleTrack=true;scenario.onActivity(a->invokeRoom(room(a),"verifySelectedTrack"));awaitText(scenario,"This track discussion is no longer available.");assertEquals(2,releases.get());
+            click(scenario,"Home");awaitText(scenario,"Synthetic Canadian post");scenario.onActivity(a->assertNull(room(a)));assertTrue(fixture.trackThreadReads>=2);
+        }
     }
     @Test public void existingAccountPostsAndOpensAuthorizedReactionActor()throws Exception{
         Fixture fixture=new Fixture();
