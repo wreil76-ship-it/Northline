@@ -83,11 +83,17 @@ final class ProfileEditorUITests: XCTestCase {
         XCTAssertFalse(app.buttons["use-clean-share"].exists)
         if !convert.isHittable { app.swipeUp() }
         convert.tap()
-        let confirm = app.buttons["Convert privately"]
-        XCTAssertTrue(confirm.waitForExistence(timeout:10))
+        // iOS 26 exposes the action-sheet button as nested, duplicate
+        // accessibility nodes. Scope to the displayed sheet and exact ID.
+        let sheet = app.sheets["Convert this sharing link privately?"].firstMatch
+        XCTAssertTrue(sheet.waitForExistence(timeout:10))
+        let confirmMatches = sheet.buttons.matching(identifier:"confirm-private-share-conversion")
+        XCTAssertTrue(confirmMatches.firstMatch.waitForExistence(timeout:10))
+        let confirm = confirmMatches.allElementsBoundByIndex.first(where: { $0.isHittable }) ?? confirmMatches.firstMatch
+        XCTAssertTrue(confirm.isHittable)
         XCTAssertFalse(app.buttons["use-clean-share"].exists)
         confirm.tap()
-        let use = app.buttons["use-clean-share"]
+        let use = app.buttons.matching(identifier:"use-clean-share").firstMatch
         XCTAssertTrue(use.waitForExistence(timeout:15))
         XCTAssertTrue(app.staticTexts["verified-share-url"].exists)
         XCTAssertFalse(publish.isEnabled)
