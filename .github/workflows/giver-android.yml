@@ -62,6 +62,19 @@ jobs:
         working-directory: android
         run: gradle --no-daemon connectedDebugAndroidTest
 
+      - name: Print native flow diagnostics on failure
+        if: failure()
+        run: |
+          python3 - <<'PY'
+          import pathlib, xml.etree.ElementTree as ET
+          for path in pathlib.Path("android/app/build/outputs/androidTest-results").rglob("TEST-*.xml"):
+              root=ET.parse(path).getroot()
+              for case in root.iter("testcase"):
+                  for failure in case.findall("failure")+case.findall("error"):
+                      print(case.attrib.get("name"),failure.attrib.get("message"))
+                      print(failure.text or "")
+          PY
+
       - name: Export tested unsigned bundle and synthetic screenshots
         run: |
           set -euo pipefail

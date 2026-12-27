@@ -86,6 +86,7 @@ public class NativeFlowTest {
         @Override public void clear(){}
     }
     private View find(View root,String text,boolean hint){
+        if(root.getVisibility()!=View.VISIBLE)return null;
         if(root instanceof TextView){
             TextView v=(TextView)root;CharSequence value=hint?v.getHint():v.getText();
             if(value!=null&&text.contentEquals(value))return v;
@@ -102,12 +103,20 @@ public class NativeFlowTest {
         scenario.onActivity(a->{View v=find(a.getWindow().getDecorView(),hint,true);assertTrue(v instanceof EditText);((EditText)v).setText(text);});
     }
     private View findClickable(View root,String text){
+        if(root.getVisibility()!=View.VISIBLE)return null;
         if(root.isClickable()&&((root.getContentDescription()!=null&&text.contentEquals(root.getContentDescription()))||(root instanceof TextView&&text.contentEquals(((TextView)root).getText()))))return root;
         if(root instanceof ViewGroup){ViewGroup g=(ViewGroup)root;for(int i=0;i<g.getChildCount();i++){View v=findClickable(g.getChildAt(i),text);if(v!=null)return v;}}
         return null;
     }
     private void click(ActivityScenario<MainActivity> scenario,String title){
-        scenario.onActivity(a->{View v=findClickable(a.getWindow().getDecorView(),title);assertNotNull(title,v);assertTrue(v.performClick());});
+        scenario.onActivity(a->{
+            View v=findClickable(a.getWindow().getDecorView(),title);assertNotNull("Visible clickable control missing: "+title,v);
+            if(v instanceof android.widget.CompoundButton){
+                android.widget.CompoundButton toggle=(android.widget.CompoundButton)v;boolean before=toggle.isChecked();
+                // CompoundButton.performClick toggles state but can return false without an OnClickListener.
+                toggle.performClick();assertNotEquals("Checkbox did not toggle: "+title,before,toggle.isChecked());
+            }else assertTrue("Control did not handle click: "+title,v.performClick());
+        });
     }
     private boolean hasPortrait(View root){
         if(root instanceof android.widget.ImageView&&((android.widget.ImageView)root).getDrawable()!=null&&root.getParent() instanceof android.widget.FrameLayout)return true;
@@ -172,17 +181,17 @@ public class NativeFlowTest {
             assertEquals("https://www.facebook.com/share/v/1BJZ8j6csX/",fixture.requestedShort);
             fixture.resolveUrl="https://www.facebook.com/story.php?story_fbid=123&id=456&tracking=discard";
             scrollTo(scenario,"Retry player");click(scenario,"Retry player");awaitText(scenario,"Synthetic official player");
-            assertEquals(2,fixture.resolveRequests);assertEquals(1,created.get());assertFalse(auto.get());
+            assertEquals(2,fixture.resolveRequests);assertEquals(1,created.get());assertFalse("Manual load must not be automatic",auto.get());
             assertEquals("https://www.facebook.com/story.php?story_fbid=123&id=456",chosen.get().url);
             scenario.onActivity(a->{
                 View v=find(a.getWindow().getDecorView(),"Synthetic official player",false);assertNotNull(v);
-                int height=v.getLayoutParams().height;assertTrue(height>0&&height<=Math.round(a.getResources().getDisplayMetrics().density*420));
+                int height=v.getLayoutParams().height;assertTrue("Bounded player height: "+height,height>0&&height<=Math.round(a.getResources().getDisplayMetrics().density*420));
                 assertNotNull(findClickable(a.getWindow().getDecorView(),"Open original ↗"));
             });
-            scrollTo(scenario,"Close player");click(scenario,"Close player");awaitText(scenario,"Load Facebook video");assertTrue(released.get()>=1);
+            scrollTo(scenario,"Close player");click(scenario,"Close player");awaitText(scenario,"Load Facebook video");assertTrue("Close releases the player",released.get()>=1);
             click(scenario,"Privacy");awaitText(scenario,"Always show Facebook and Instagram videos");click(scenario,"Always show Facebook and Instagram videos");
             click(scenario,"Home");awaitText(scenario,fixture.postBody);
-            scrollTo(scenario,"Open original ↗");awaitText(scenario,"Synthetic official player");assertTrue(auto.get());
+            scrollTo(scenario,"Open original ↗");awaitText(scenario,"Synthetic official player");assertTrue("Provider preference should load visibly",auto.get());
             click(scenario,"Privacy");awaitText(scenario,"Always show Facebook and Instagram videos");
             // Existing Meta consent must not connect to TikTok.
             fixture.postBody="TikTok https://vm.tiktok.com/AbCd1234/?tracking=discard";
@@ -193,7 +202,7 @@ public class NativeFlowTest {
             scrollTo(scenario,"Load TikTok video");click(scenario,"Load TikTok video");awaitText(scenario,"Synthetic official player");
             assertEquals("/api/tiktok/resolve-share",fixture.resolvePath);assertEquals("https://vm.tiktok.com/AbCd1234/",fixture.requestedShort);
             assertEquals("https://www.tiktok.com/@synthetic/video/1234567890123456789",chosen.get().url);assertFalse(auto.get());
-            assertTrue(chosen.get().frame(true).contains("autoplay=0"));
+            assertTrue("TikTok must never autoplay",chosen.get().frame(true).contains("autoplay=0"));
             click(scenario,"Privacy");awaitText(scenario,"Always show TikTok videos");click(scenario,"Always show TikTok videos");
             click(scenario,"Home");awaitText(scenario,fixture.postBody);scrollTo(scenario,"Open original ↗");awaitText(scenario,"Synthetic official player");
             assertTrue(auto.get());assertTrue(chosen.get().frame(true).contains("autoplay=0"));
@@ -205,7 +214,7 @@ public class NativeFlowTest {
             assertEquals(before,created.get());assertEquals(resolutions,fixture.resolveRequests);
             scrollTo(scenario,"Load Instagram post");click(scenario,"Load Instagram post");awaitText(scenario,"Synthetic official player");
             assertFalse(auto.get());assertEquals("https://www.instagram.com/reel/Abc123/embed/",chosen.get().frame);assertEquals(resolutions,fixture.resolveRequests);
-            click(scenario,"Privacy");assertTrue(released.get()>=3);
+            click(scenario,"Privacy");assertTrue("Navigation releases previous players",released.get()>=3);
             scenario.onActivity(a->a.getSharedPreferences("giver-external-video",0).edit().clear().commit());
         }
     }
