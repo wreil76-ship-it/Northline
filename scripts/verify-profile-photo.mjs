@@ -73,6 +73,9 @@ try{
     assert.equal(await page.evaluate(()=>scrollY),scroll);
   }
   for(const handle of ["author","approved","viewer"])await open(handle);
+  await page.goto(base+"/u/author");
+  await page.getByRole("heading",{name:"AUTHOR",exact:true}).first().waitFor();
+  assert.equal(await page.getByRole("link",{name:"Edit profile",exact:true}).count(),0,"another member must not get an edit control");
   for(const handle of ["private","empty","broken","blocked","suspended"]){
     const response=await context.request.get(base+"/api/users/"+handle);
     await page.goto(base+"/u/"+handle);
@@ -96,6 +99,67 @@ try{
   await denied.getByRole("status").filter({hasText:"This photo couldn’t be loaded."}).waitFor();
   assert.equal(await denied.locator("img").count(),0);
   await denied.getByRole("button",{name:"Close photo"}).tap();
+  // Own profile gives direct access to the focused editor. The fixture keeps non-default
+  // privacy controls to ensure edits never undo them.
+  const privacySettings={visibility:"approved",hideFollowLists:true,searchIndexable:false,
+    mentionPolicy:"following",replyPolicy:"mentioned",dmPolicy:"off"};
+  const headers={origin:base,"x-csrf-token":decodeURIComponent(csrf)};
+  assert.equal((await context.request.patch(base+"/api/me",{headers,data:privacySettings})).status(),200);
+  const before=(await (await context.request.get(base+"/api/me")).json()).user;
+  await page.goto(base+"/u/viewer");
+  const edit=page.getByRole("link",{name:"Edit profile",exact:true});
+  await edit.waitFor();
+  const editSize=await edit.boundingBox();assert.ok(editSize.width>=44&&editSize.height>=44);
+  await edit.tap();
+  const editor=page.getByRole("form",{name:"Edit your profile"});
+  await editor.waitFor();
+  assert.equal(new URL(page.url()).pathname,"/profile/edit");
+  assert.equal(await editor.getByLabel("Display name").inputValue(),"VIEWER");
+  assert.equal(await editor.getByLabel("Bio").inputValue(),before.bio);
+  assert.equal(await editor.getByLabel(/Location, optional/).inputValue(),"Ontario, Canada");
+  assert.equal(await page.getByRole("heading",{name:"Privacy & Security Center"}).count(),0);
+  await editor.getByLabel("Display name").fill("Viewer Updated");
+  await editor.getByLabel("Bio").fill("My synthetic fixture bio");
+  await editor.getByLabel(/Location, optional/).fill("Belleville, ON");
+  await editor.locator('input[type="file"]').setInputFiles({
+    name:"new-picture.png",mimeType:"image/png",
+    buffer:await sharp({create:{width:768,height:600,channels:3,background:{r:10,g:150,b:100}}}).png().toBuffer()
+  });
+  await editor.getByText("Preview of the photo you selected.",{exact:false}).waitFor();
+  await editor.getByRole("button",{name:"Save profile"}).tap();
+  await page.waitForURL("**/u/viewer");
+  await page.getByRole("heading",{name:"Viewer Updated",exact:true}).first().waitFor();
+  await page.getByText("My synthetic fixture bio",{exact:true}).waitFor();
+  const after=(await (await context.request.get(base+"/api/me")).json()).user;
+  assert.equal(after.displayName,"Viewer Updated");assert.equal(after.bio,"My synthetic fixture bio");
+  assert.equal(after.province,"Belleville, ON");assert.ok(after.avatarId&&after.avatarId!==before.avatarId);
+  for(const [field,value] of Object.entries(privacySettings))assert.equal(after[field],value,"profile edit must preserve "+field);
+  // Cancel an uncommitted removal and bio edit; then exercise deliberate removal.
+  await edit.tap();await editor.waitFor();
+  await editor.getByRole("button",{name:"Remove photo",exact:true}).tap();
+  await editor.getByText("Your photo will be removed when you save.").waitFor();
+  await editor.getByLabel("Bio").fill("Discard this draft");
+  await editor.getByRole("link",{name:"Cancel",exact:true}).tap();
+  await page.waitForURL("**/u/viewer");
+  let current=(await (await context.request.get(base+"/api/me")).json()).user;
+  assert.equal(current.avatarId,after.avatarId);assert.equal(current.bio,after.bio);
+  await edit.tap();await editor.waitFor();
+  await editor.getByRole("button",{name:"Remove photo",exact:true}).tap();
+  await editor.getByRole("button",{name:"Save profile",exact:true}).tap();
+  await page.waitForURL("**/u/viewer");
+  current=(await (await context.request.get(base+"/api/me")).json()).user;
+  assert.equal(current.avatarId,null);
+  for(const [field,value] of Object.entries(privacySettings))assert.equal(current[field],value);
+  // The existing settings photo uploader remains accessible, and a guest cannot use the edit route.
+  await page.goto(base+"/settings");await page.getByRole("heading",{name:"Profile picture",exact:true}).waitFor();
+  assert.equal(await page.getByText("Choose a profile picture",{exact:true}).count(),1);
+  const guest=await browser.newContext({viewport:{width:390,height:844}});
+  await guest.route("**/*",r=>new URL(r.request().url()).origin===base?r.continue():r.abort());
+  const guestPage=await guest.newPage();await guestPage.goto(base+"/profile/edit");
+  await guestPage.getByRole("heading",{name:"Sign in",exact:true}).waitFor();
+  assert.equal(await guestPage.getByRole("form",{name:"Edit your profile"}).count(),0);
+  await guest.close();
+  console.log("PASS: Own-profile edit button, mobile form, selected photo and profile details, privacy preservation, cancelled draft, removal, legacy photo settings and guest gate.");
   await context.close();
   console.log("PASS: Mobile profile tap enlarges original processed image; close restores profile/scroll/focus; approved and self permitted; placeholders, broken, private, blocked and suspended accounts cannot enlarge; stale authorization denied.");
 }catch(error){console.error(log.slice(-6000));throw error;}
