@@ -21,7 +21,7 @@ export function parseSocialVideo(raw:string): SocialVideo|null {
       const story=source.searchParams.getAll("story_fbid"),owner=source.searchParams.getAll("id");
       if(story.length!==1||owner.length!==1||!VIDEO_ID.test(story[0])||!VIDEO_ID.test(owner[0]))return null;
       const url="https://www.facebook.com/story.php?"+new URLSearchParams({story_fbid:story[0],id:owner[0]});
-      return {provider:"Facebook",url,frame:"https://www.facebook.com/plugins/post.php?"+new URLSearchParams({href:url,width:"500",height:"500"}),vertical:true,post:true};
+      return {provider:"Facebook",url,frame:"https://www.facebook.com/plugins/post.php?"+new URLSearchParams({href:url,width:"552",height:"500"}),vertical:true,post:true};
     }
     const reel=path.match(/^\/reel\/([0-9]{1,24})\/?$/);
     const video=path.match(/^\/(?:[A-Za-z0-9._-]{1,100}\/)?videos\/([0-9]{1,24})\/?$/);
