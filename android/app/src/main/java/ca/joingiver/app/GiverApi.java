@@ -49,7 +49,7 @@ final class GiverApi {
             connection.setRequestMethod(method);
             connection.setRequestProperty("Accept", "application/json");
             connection.setRequestProperty("Cache-Control", "no-store");
-            connection.setRequestProperty("User-Agent", "Giver-Android/0.5");
+            connection.setRequestProperty("User-Agent", "Giver-Android/0.6");
             for (Map.Entry<String,List<String>> e : cookies.get(uri, Collections.emptyMap()).entrySet())
                 for (String value : e.getValue()) connection.addRequestProperty(e.getKey(), value);
             try {
@@ -167,6 +167,27 @@ final class GiverApi {
         JSONObject result=write("/api/share/convert",json("url",video.url,"consent",true));
         return result.isNull("url")?null:ComposeShareLinks.validConvertedUrl(result.optString("url"),video.provider);
     }
+    static final class RepairPreview {
+        final String url,ticket;
+        RepairPreview(String url,String ticket){this.url=url;this.ticket=ticket;}
+    }
+    RepairPreview previewLinkRepair(String postId,boolean consent)throws Exception {
+        if(!consent)throw new Failure(400,"Explicit consent to check this hidden link is required.");
+        JSONObject result=write("/api/posts/"+Contract.id(postId)+"/repair-link",json("action","preview","consent",true));
+        String url=result.optString("url",""),ticket=result.optString("ticket","");
+        // No raw stored link or arbitrary provider HTML. Only exact direct Facebook/TikTok canonical URLs.
+        if((ComposeShareLinks.validConvertedUrl(url,"Facebook")==null&&ComposeShareLinks.validConvertedUrl(url,"TikTok")==null)||
+            !ticket.matches("[A-Za-z0-9_-]{43}"))throw new IOException("Invalid link repair preview.");
+        return new RepairPreview(url,ticket);
+    }
+    JSONObject confirmLinkRepair(String postId,String ticket)throws Exception {
+        if(ticket==null||!ticket.matches("[A-Za-z0-9_-]{43}"))throw new Failure(400,"A valid repair confirmation is required.");
+        JSONObject result=write("/api/posts/"+Contract.id(postId)+"/repair-link",json("action","confirm","ticket",ticket));
+        JSONObject post=result.optJSONObject("post");
+        if(!Contract.visiblePost(post)||!postId.equals(post.optString("id")))throw new IOException("Repair outcome could not be confirmed.");
+        return post;
+    }
+
     private String safePublicBody(String body)throws Failure {
         if(body.length()>2000)throw new Failure(400,"Posts can be up to 2,000 characters.");
         ComposeShareLinks.Inspection checked=ComposeShareLinks.inspect(body);
