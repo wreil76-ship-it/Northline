@@ -1,7 +1,7 @@
 name: Giv’er App Store screenshots
 on:
   pull_request:
-    paths: [ios/**, .github/workflows/giver-store-screenshots.yml]
+    paths: [ios/**, .github/workflows/giver-store-screenshots.yml, .github/workflows/giver-ios.yml]
   workflow_dispatch:
 permissions:
   contents: read
