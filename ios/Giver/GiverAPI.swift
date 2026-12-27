@@ -982,9 +982,9 @@ private final class NoRedirects: NSObject, URLSessionTaskDelegate, Sendable {
             let body: String
             let replyControl, mediaId, replyToId, quoteOfId, giphyId: String?
             let photoIds: [String]?
-            let confirmPii: Bool
+            let confirmPii: Bool?
         }
-        let payload = Input(body: body, replyControl: replyControl, mediaId: mediaId, replyToId: replyToId, quoteOfId: quoteOfId, giphyId: giphyId, photoIds: photoIds, confirmPii:confirmPii)
+        let payload = Input(body: body, replyControl: replyControl, mediaId: mediaId, replyToId: replyToId, quoteOfId: quoteOfId, giphyId: giphyId, photoIds: photoIds, confirmPii:confirmPii ? true : nil)
         if let cabinId {
             // No fallback to the regular composer if the server is older.
             if csrf == nil { _ = try await viewer() }
