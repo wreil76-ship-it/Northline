@@ -130,7 +130,7 @@ function ProfileView({ handle }: { handle: string }) {
             <div className="profile-actions">
               <ProfilePhoto key={`${profile.handle}:${profile.avatarUrl}:${profile.canView}`} name={profile.displayName} handle={profile.handle} color={profile.avatarColor} src={profile.avatarUrl} canView={profile.canView} />
               {profile.isSelf ? (
-                <Link className="ghost profile-edit" href="/settings">Edit profile</Link>
+                <Link className="primary profile-edit" href="/profile/edit">Edit profile</Link>
               ) : (
                 <div className="row profile-controls">
                   <button className={profile.followStatus ? "ghost" : "primary"} disabled={busy || profile.blocked} onClick={() => relate(profile.followStatus ? "unfollow" : "follow")}>
