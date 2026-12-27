@@ -20,7 +20,7 @@ export async function POST(request: Request) {
       return error("Video upload limit reached. Try again later.", 429);
     }
     // Clean up old clips that were uploaded but never published.
-    await sql(`delete from media m where m.mime = 'video/mp4' and m.created_at < now() - interval '2 days'
+    await sql(`delete from media m where m.mime = 'video/mp4' and not m.safety_quarantined and m.created_at < now() - interval '2 days'
        and not exists (select 1 from posts p where p.media_id = m.id)`);
     const processed = await encodeVideo(request);
     if (await mediaStorageWouldExceed(processed.output.length)) {

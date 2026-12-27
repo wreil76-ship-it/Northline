@@ -143,6 +143,7 @@ export default function ModerationPage() {
         <div key={report.id} className="panel stack">
           <div className="spread"><b>Child safety · restricted case</b><span className="badge warn">Priority review</span><span className="badge">{report.status}</span></div>
           <p className="small">Case {report.id} · {report.child_safety_case.targetType} report · {readableDate(report.created_at)}</p>
+          <Link className="ghost" href={"/admin/child-safety-holds?report="+encodeURIComponent(report.id)}>Restricted safeguarding process</Link>
           <p>No suspected material, previews or attachments are displayed here. Follow the restricted safeguarding procedure. Never download, copy or forward suspected illegal material. Contact emergency services if a child is in immediate danger.</p>
           {report.status === "open" ? <button className="ghost" disabled={busy} onClick={() => act(report.id, "review")}>Mark reviewing</button> : null}
         </div>

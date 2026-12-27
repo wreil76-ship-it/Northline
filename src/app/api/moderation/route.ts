@@ -32,8 +32,8 @@ export async function GET(request: Request) {
             case when r.category=$6 then null else target.handle end as target_handle,
             case when r.category=$6 then null else r.message_evidence end as message_evidence,
             case when r.category=$6 then null else p.id end as post_id,
-            case when r.category=$6 then null else p.media_id end as media_id,
-            case when r.category=$6 then '[]'::jsonb else (select coalesce(jsonb_agg(pp.media_id order by pp.position), '[]'::jsonb) from post_photos pp where pp.post_id=p.id) end as extra_photo_ids,
+            case when r.category=$6 then null else m.id end as media_id,
+            case when r.category=$6 then '[]'::jsonb else (select coalesce(jsonb_agg(pp.media_id order by pp.position), '[]'::jsonb) from post_photos pp join media pm on pm.id=pp.media_id where pp.post_id=p.id and not pm.safety_quarantined) end as extra_photo_ids,
             case when r.category=$6 then null else m.mime end as media_mime,
             case when r.category=$6 then null else p.body end as post_body,
             case when r.category=$6 then null else p.edited_at end as edited_at,
@@ -43,16 +43,18 @@ export async function GET(request: Request) {
             case when r.category=$6 then null else p.pii_flags end as pii_flags,
             case when r.category=$6 then jsonb_build_object('targetType',r.target_type) else null end as child_safety_case
      from reports r
-     join users reporter on reporter.id = r.reporter_id
+     left join users reporter on reporter.id = r.reporter_id
      left join users target on target.id = r.target_user_id
      left join posts p on p.id = r.target_post_id
-     left join media m on m.id = p.media_id
+     left join media m on m.id = p.media_id and not m.safety_quarantined
      where ($1 = 'all'
           or ($1 = 'active' and r.status in ('open', 'reviewing'))
           or ($1 = 'closed' and r.status not in ('open', 'reviewing'))
           or ($1 in ('open', 'reviewing') and r.status = $1))
        and ($2 = 'all' or r.category = $2)
        and ($7::boolean or r.category <> $6)
+       and (r.category=$6 or (not exists(select 1 from posts held where held.id=r.target_post_id and held.safety_quarantined)
+           and not exists(select 1 from direct_messages held where held.id=r.message_id and held.safety_quarantined)))
      order by
        case when r.status in ('open', 'reviewing') then 0 else 1 end,
        case when r.status in ('open', 'reviewing') and r.category = $6 then 0 else 1 end,
@@ -69,7 +71,9 @@ export async function GET(request: Request) {
        count(*) filter (where status = 'reviewing')::int as reviewing,
        count(*) filter (where status not in ('open', 'reviewing'))::int as closed,
        count(*) filter (where status in ('open', 'reviewing') and category = any($1::text[]))::int as urgent
-     from reports where ($2::boolean or category <> $3)`,
+     from reports r where ($2::boolean or category <> $3)
+       and (category=$3 or (not exists(select 1 from posts held where held.id=r.target_post_id and held.safety_quarantined)
+         and not exists(select 1 from direct_messages held where held.id=r.message_id and held.safety_quarantined)))`,
     [[...PRIORITY_REPORT_CATEGORIES], childCaseOwner, CHILD_SAFETY_REPORT_CATEGORY],
   );
   return json({ reports: rows.slice(0, pageSize), counts, hasMore: rows.length > pageSize, page });

@@ -1,5 +1,6 @@
 import { isResponse, requireUser } from "@/lib/guard";
-import { sql, sqlOne } from "@/lib/db";
+import { sql, sqlOne, withTransaction } from "@/lib/db";
+import { lockChildSafetyHoldGate } from "@/lib/child-safety-holds";
 import { error, json, readJson } from "@/lib/http";
 import { hitRateLimit } from "@/lib/rate-limit";
 import { blockedEitherWay, canViewAuthor, canViewPost } from "@/lib/social";
@@ -30,9 +31,9 @@ export async function GET(request: Request) {
     `select r.id, r.target_type, r.category, r.details, r.status, r.outcome, r.moderator_note, r.created_at, r.resolved_at,
             case when r.category = $2 then null else p.body end as post_body, case when ${publicAgeSql("u")} then u.handle else null end as target_handle, r.target_post_id
      from reports r
-     left join posts p on p.id = r.target_post_id
+     left join posts p on p.id = r.target_post_id and not p.safety_quarantined
      left join users u on u.id = r.target_user_id
-     where r.reporter_id = $1
+     where r.reporter_id = $1 and (r.category=$2 or (not exists(select 1 from posts held where held.id=r.target_post_id and held.safety_quarantined) and not exists(select 1 from direct_messages held where held.id=r.message_id and held.safety_quarantined)))
      order by r.created_at desc
      limit 50`,
     [session.user.id, CHILD_SAFETY_REPORT_CATEGORY],
@@ -78,13 +79,16 @@ export async function POST(request: Request) {
 
   if (targetType === "message") {
     if (!validDmId(body.messageId)) return error("Message unavailable.", 404);
-    const report = await sqlOne(
+    const report = await withTransaction(async query=>{
+      await lockChildSafetyHoldGate(query);
+      const [row]=await query(
       `insert into reports (reporter_id, target_type, target_user_id, category, details, message_id, message_evidence)
        select $1, 'message', d.sender_id, $3, $4, d.id, case when $3 = $5 then null else d.body end from direct_messages d
-       where d.id = $2 and d.recipient_id = $1
-       on conflict (reporter_id, message_id) where message_id is not null do nothing returning id`,
+       where d.id = $2 and d.recipient_id = $1 and not d.safety_quarantined
+       on conflict do nothing returning id`,
       [session.user.id, body.messageId, category, details, CHILD_SAFETY_REPORT_CATEGORY],
-    );
+    );return row;
+    });
     if (!report) return error("Message unavailable or already reported.", 404);
   } else if (targetType === "post") {
     const postId = typeof body.postId === "string" ? body.postId : "";

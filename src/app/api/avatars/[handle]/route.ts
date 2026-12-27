@@ -1,6 +1,6 @@
 import { isAdminUser } from "@/lib/admin";
 import { getSession } from "@/lib/auth";
-import { sqlOne } from "@/lib/db";
+import { sqlOne, withTransaction } from "@/lib/db";
 import { blockedEitherWay } from "@/lib/social";
 import { normalizeHandle } from "@/lib/text";
 import { readUpload } from "@/lib/uploads";
@@ -28,9 +28,10 @@ export async function GET(request: Request, context: { params: Promise<{ handle:
     return new Response("Not found", { status: 404 });
   }
 
-  const media = await sqlOne<{ mime: string; bytes: Buffer | Uint8Array; review_status: MediaReviewStatus }>(
-    "select mime, bytes, review_status from media where id = $1",
-    [user.avatar_id],
+  return withTransaction(async query=>{
+  const [media] = await query<{ mime: string; bytes: Buffer | Uint8Array; review_status: MediaReviewStatus }>(
+    "select mime, bytes, review_status from media where id=$1 and owner_id=$2 and not safety_quarantined for share",
+    [user.avatar_id,user.id],
   );
   if (!media || (user.id !== session.user.id && mediaHeld(media.review_status))) return new Response("Not found", { status: 404 });
 
@@ -42,5 +43,6 @@ export async function GET(request: Request, context: { params: Promise<{ handle:
       "cache-control": "private, no-store",
       "x-content-type-options": "nosniff",
     },
+  });
   });
 }

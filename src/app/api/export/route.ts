@@ -15,10 +15,10 @@ export async function GET(request: Request) {
      from users where id = $1`,
     [userId],
   );
-  const posts = await sql("select id, body, reply_to_id, quote_of_id, reply_control, giphy_id, created_at, edited_at from posts where author_id = $1", [
+  const posts = await sql("select id, body, reply_to_id, quote_of_id, reply_control, giphy_id, created_at, edited_at from posts where author_id = $1 and not safety_quarantined", [
     userId,
   ]);
-  const postEdits = await sql("select e.post_id,e.body,e.replaced_at from post_edit_history e join posts p on p.id=e.post_id where p.author_id=$1 order by e.replaced_at,e.id",[userId]);
+  const postEdits = await sql("select e.post_id,e.body,e.replaced_at from post_edit_history e join posts p on p.id=e.post_id where p.author_id=$1 and not p.safety_quarantined order by e.replaced_at,e.id",[userId]);
   const likes = await sql("select post_id, reaction, created_at from likes where user_id = $1", [userId]);
   const boosts = await sql("select post_id, created_at from boosts where user_id = $1", [userId]);
   const bookmarks = await sql("select post_id, created_at from bookmarks where user_id = $1", [userId]);
@@ -40,7 +40,7 @@ export async function GET(request: Request) {
   );
   const keywords = await sql("select phrase, created_at from muted_keywords where user_id = $1", [userId]);
   const reports = await sql(
-    "select target_type, category, details, status, outcome, moderator_note, created_at from reports where reporter_id = $1",
+    "select target_type, category, case when category='child_safety' then '' else details end as details, status, outcome, case when category='child_safety' then null else moderator_note end as moderator_note, created_at from reports r where reporter_id = $1 and (category='child_safety' or (not exists(select 1 from posts held where held.id=r.target_post_id and held.safety_quarantined) and not exists(select 1 from direct_messages held where held.id=r.message_id and held.safety_quarantined)))",
     [userId],
   );
 
@@ -54,7 +54,7 @@ export async function GET(request: Request) {
       case when d.recipient_id=$1 or ${restricted ? "false" : publicAgeSql("recipient")} then recipient.handle else null end as recipient
       from direct_messages d join users sender on sender.id = d.sender_id
       join users recipient on recipient.id = d.recipient_id
-      where d.sender_id = $1 or d.recipient_id = $1 order by d.created_at, d.id`,
+      where (d.sender_id = $1 or d.recipient_id = $1) and not d.safety_quarantined order by d.created_at, d.id`,
     [userId],
   );
   const viewedPosts = await sql("select post_id from post_views where viewer_id = $1", [userId]);
