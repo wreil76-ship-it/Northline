@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { FounderBadge } from "@/components/FounderBadge";
 import { useParams } from "next/navigation";
-import { useEffect, useState } from "react";
+import { useEffect, useState, useRef } from "react";
 import { ProfilePhoto } from "@/components/ProfilePhoto";
 import { PostCard, addReplyCount, updatePostList, type Post } from "@/components/PostCard";
 import { useMe } from "@/components/AppFrame";
@@ -45,12 +45,14 @@ export default function ProfilePage() {
   const { me } = useMe();
   const handle = useParams<{ handle: string }>()?.handle;
   if (!me || !handle) return null;
-  return <ProfileView key={`${me.handle}:${handle}`} handle={handle} />;
+  return <ProfileView key={`${me.id}:${handle}`} handle={handle} />;
 }
 
 function ProfileView({ handle }: { handle: string }) {
   const [profile, setProfile] = useState<Profile | null>(null);
-  const [results, setResults] = useState<{ tab: Section; posts: Post[] } | null>(null);
+  const [results, setResults] = useState<{ tab: Section; posts: Post[]; nextCursor:string|null } | null>(null);
+  const [loadingMore,setLoadingMore]=useState(false),[moreError,setMoreError]=useState("");
+  const moreRequest=useRef<AbortController|null>(null),generation=useRef(0);
   const [tab, setTab] = useState<Section>("posts");
   const [reload, setReload] = useState(0);
   const [loadError, setLoadError] = useState("");
@@ -61,22 +63,46 @@ function ProfileView({ handle }: { handle: string }) {
   const path = `/api/users/${encodeURIComponent(handle)}`;
 
   useEffect(() => {
-    const controller = new AbortController();
-    api<{ profile: Profile; posts: Post[] }>(`${path}?tab=${tab}`, { signal: controller.signal })
-      .then((data) => {
-        if (controller.signal.aborted) return;
+    const controller = new AbortController(),g=++generation.current;
+    moreRequest.current?.abort();moreRequest.current=null;setLoadingMore(false);setMoreError("");
+    api<{profile:Profile;posts:Post[];nextCursor?:string|null}>(`${path}?tab=${tab}`,{signal:controller.signal,cache:"no-store"})
+      .then(data=>{
+        if(controller.signal.aborted||g!==generation.current)return;
         setProfile(data.profile);
-        setResults({ tab, posts: data.posts });
+        setResults({tab,posts:data.posts,nextCursor:data.nextCursor??null});
         setLoadError("");
       })
-      .catch((err: Error) => {
-        if (controller.signal.aborted) return;
-        setProfile(null);
-        setResults(null);
-        setLoadError(err.message);
+      .catch((err:Error)=>{
+        if(controller.signal.aborted||g!==generation.current)return;
+        setProfile(null);setResults(null);setLoadError(err.message);
       });
-    return () => controller.abort();
+    return()=>{controller.abort();moreRequest.current?.abort();moreRequest.current=null;};
   }, [path, tab, reload]);
+
+  async function loadMore(){
+    const cursor=results?.tab===tab?results.nextCursor:null;
+    if(!cursor||moreRequest.current||busy)return;
+    const controller=new AbortController(),g=generation.current;
+    moreRequest.current=controller;setLoadingMore(true);setMoreError("");
+    try{
+      const data=await api<{profile:Profile;posts:Post[];nextCursor?:string|null}>(`${path}?tab=${tab}&cursor=${encodeURIComponent(cursor)}`,{signal:controller.signal,cache:"no-store"});
+      if(controller.signal.aborted||g!==generation.current)return;
+      if(!data.profile.canView){setProfile(data.profile);setResults({tab,posts:[],nextCursor:null});return;}
+      setProfile(prev=>({...data.profile,pinnedPostId:prev?.pinnedPostId??null}));
+      setResults(prev=>{
+        if(prev?.tab!==tab)return prev;
+        const seen=new Set(prev.posts.map(item=>item.id));
+        return {tab,posts:[...prev.posts,...data.posts.filter(item=>{if(seen.has(item.id))return false;seen.add(item.id);return true;})],nextCursor:data.nextCursor??null};
+      });
+    }catch(e){
+      if(controller.signal.aborted||g!==generation.current)return;
+      const message=(e as Error).message;
+      if(message==="Account not found."){setProfile(null);setResults(null);setLoadError(message);}
+      else setMoreError(message);
+    }finally{
+      if(moreRequest.current===controller){moreRequest.current=null;setLoadingMore(false);}
+    }
+  }
 
   async function runAction(action: () => Promise<unknown>, refresh = false) {
     setBusy(true);
@@ -201,7 +227,7 @@ function ProfileView({ handle }: { handle: string }) {
               </button>
             ))}
           </div>
-          <section id="profile-activity" aria-label={SECTIONS.find((section) => section.id === tab)?.label} aria-busy={!current}>
+          <section id="profile-activity" aria-label={SECTIONS.find((section) => section.id === tab)?.label} aria-busy={!current||loadingMore}>
             {!current ? <div className="empty" role="status">Loading activity…</div> : null}
             {current?.posts.length === 0 ? <div className="empty">{SECTIONS.find((section) => section.id === tab)?.empty}</div> : null}
             {current?.posts.map((post) => (
@@ -228,6 +254,11 @@ function ProfileView({ handle }: { handle: string }) {
               }} />
               </div>
             ))}
+            {current?.nextCursor?<div className="panel stack">
+              {moreError?<p className="error" role="alert">{moreError}</p>:null}
+              <button className="ghost" type="button" disabled={loadingMore||busy} onClick={()=>void loadMore()}>{loadingMore?"Loading more…":moreError?"Try loading more again":"Load more posts"}</button>
+              {moreError?<button className="ghost" type="button" onClick={()=>{if(window.confirm("Refresh this profile tab? This replaces the loaded pages with the newest activity.")){setResults(null);setReload(value=>value+1);}}}>Refresh activity</button>:null}
+            </div>:current?.posts.length?<p className="panel small muted">No older activity in this view right now.</p>:null}
           </section>
         </>
       ) : null}

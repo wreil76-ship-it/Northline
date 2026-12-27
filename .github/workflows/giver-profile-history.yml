@@ -1,0 +1,25 @@
+name: Giv’er profile activity history
+on:
+  pull_request:
+    paths:
+      - 'src/lib/scroll-cursor.ts'
+      - 'src/app/api/users/**'
+      - 'src/app/u/**'
+      - 'scripts/verify-profile-history.mjs'
+      - '.github/workflows/giver-profile-history.yml'
+permissions:
+  contents: read
+jobs:
+  profile-history:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - run: npm ci && npm run typecheck && npm run build
+      - name: Install isolated browser driver
+        run: |
+          mkdir -p "$RUNNER_TEMP/giver-profile-browser"
+          npm install --prefix "$RUNNER_TEMP/giver-profile-browser" --no-save --package-lock=false playwright@1.64.1
+          "$RUNNER_TEMP/giver-profile-browser/node_modules/.bin/playwright" install chromium --with-deps
+      - name: Exercise cursor API and actual web Load more
+        run: PLAYWRIGHT_DRIVER_PATH="$RUNNER_TEMP/giver-profile-browser" node --experimental-strip-types scripts/verify-profile-history.mjs
