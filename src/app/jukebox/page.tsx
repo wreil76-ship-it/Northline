@@ -1,7 +1,8 @@
 "use client";
 import Link from "next/link";
-import { useEffect,useState,useRef,useCallback } from "react";
-import { AppleMusicInlinePlayer } from "@/components/AppleMusicInlinePlayer";
+import { useEffect,useLayoutEffect,useState,useRef,useCallback } from "react";
+import { AppleMusicLoadButton,AppleMusicPinnedPlayer } from "@/components/AppleMusicInlinePlayer";
+import { JukeboxDiscussion } from "@/components/JukeboxDiscussion";
 import { appleMusicEmbedURL } from "@/lib/apple-music-embed";
 import { useMe } from "@/components/AppFrame";
 import { api } from "@/lib/client";
@@ -10,13 +11,59 @@ import type { Cabin } from "@/lib/cabins";
 type Track={title:string;artist:string;link:string;provider:string;startsAt:string;endsAt:string;post:Post};
 type Inbox={cabin:Cabin;tracks:Track[];serverTime:string};
 const appleKey=(t:Track)=>t.post.id+"|"+t.link;
+type WorkspaceBounds={top:number;left:number;width:number;height:number;playerHeight:number};
+function useListeningBounds(active:boolean,tooSmall:()=>void){
+  const [bounds,setBounds]=useState<WorkspaceBounds|null>(null);
+  useLayoutEffect(()=>{
+    if(!active){setBounds(null);return;}
+    const main=document.getElementById("main"),nav=document.querySelector(".mobile-nav"),viewport=window.visualViewport;
+    const measure=()=>{
+      if(!main)return tooSmall();
+      const top=viewport?.offsetTop??0,left=viewport?.offsetLeft??0;
+      const viewportWidth=viewport?.width??window.innerWidth;
+      let bottom=top+(viewport?.height??window.innerHeight);
+      const navRect=nav?.getBoundingClientRect();
+      if(navRect&&navRect.width>0&&navRect.height>0&&navRect.top>top&&navRect.top<bottom&&navRect.bottom>=bottom-4)bottom=navRect.top;
+      const rect=main.getBoundingClientRect();
+      const x=Math.max(left,rect.left),right=Math.min(left+viewportWidth,rect.right);
+      const height=Math.floor(bottom-top),width=Math.floor(right-x);
+      // Keep the official player and an independently scrolling reply area
+      // visible, even when the phone keyboard shrinks the visual viewport.
+      if(height<285||width<245){setBounds(null);tooSmall();return;}
+      const next={top,left:x,width,height,playerHeight:Math.max(150,Math.min(200,height-135))};
+      setBounds(old=>old&&Object.keys(next).every(k=>old[k as keyof WorkspaceBounds]===next[k as keyof WorkspaceBounds])?old:next);
+    };
+    measure();
+    const observer=window.ResizeObserver?new ResizeObserver(measure):null;
+    if(main)observer?.observe(main);if(nav)observer?.observe(nav);
+    window.addEventListener("resize",measure);viewport?.addEventListener("resize",measure);viewport?.addEventListener("scroll",measure);
+    return()=>{observer?.disconnect();window.removeEventListener("resize",measure);viewport?.removeEventListener("resize",measure);viewport?.removeEventListener("scroll",measure);};
+  },[active,tooSmall]);
+  return bounds;
+}
 function Room() {
   const [inbox,setInbox]=useState<Inbox|null>(null),[error,setError]=useState("");
   const [busy,setBusy]=useState(false),[revision,setRevision]=useState(0);
   const [title,setTitle]=useState(""),[artist,setArtist]=useState(""),[link,setLink]=useState(""),[comment,setComment]=useState("");
   const [notice,setNotice]=useState("");
   const [activeApple,setActiveApple]=useState<string|null>(null);
+  const [discussionId,setDiscussionId]=useState<string|null>(null);
+  const scrollBeforeListening=useRef<number|null>(null);
+  const workspaceScroll=useRef<HTMLDivElement>(null);
   const closeApple=useCallback((key:string)=>setActiveApple(current=>current===key?null:current),[]);
+  const tooSmall=useCallback(()=>{setActiveApple(null);setNotice("The screen is too small to keep the player visible. Close the keyboard or rotate and load it again.");},[]);
+  const activeTrack=inbox?.tracks.find(t=>appleKey(t)===activeApple&&!t.post.hidden&&!t.post.removed&&t.post.cabinId==="music");
+  const activeFrame=activeTrack&&activeTrack.provider==="Apple Music"?appleMusicEmbedURL(activeTrack.link):null;
+  const bounds=useListeningBounds(Boolean(activeTrack&&activeFrame),tooSmall);
+  function selectApple(key:string){
+    if(document.hidden)return;
+    if(!activeApple)scrollBeforeListening.current=window.scrollY;
+    setActiveApple(key);
+  }
+  useLayoutEffect(()=>{
+    if(activeApple){workspaceScroll.current?.scrollTo(0,0);return;}
+    if(scrollBeforeListening.current!==null){const y=scrollBeforeListening.current;scrollBeforeListening.current=null;requestAnimationFrame(()=>window.scrollTo(0,y));}
+  },[activeApple]);
   const mounted=useRef(true);
   useEffect(()=>{mounted.current=true;return()=>{mounted.current=false}},[]);
   useEffect(()=>{
@@ -26,7 +73,7 @@ function Room() {
       const controller=new AbortController();pending=controller;
       void api<Inbox>("/api/jukebox",{cache:"no-store",signal:controller.signal})
         .then(r=>{if(!controller.signal.aborted)setInbox(r)})
-        .catch((e:Error)=>{if(!controller.signal.aborted)setError(e.message)})
+        .catch((e:Error)=>{if(!controller.signal.aborted){setError(e.message);setActiveApple(null);setDiscussionId(null);}})
         .finally(()=>{if(pending===controller)pending=undefined});
     };
     refresh();
@@ -48,7 +95,7 @@ function Room() {
     }catch(e){if(mounted.current)setError((e as Error).message)}
     finally{if(mounted.current)setBusy(false)}
   }
-  useEffect(()=>{if(activeApple&&!inbox?.tracks.some(t=>appleKey(t)===activeApple&&!t.post.hidden&&!t.post.removed))setActiveApple(null);},[inbox,activeApple]);
+  useEffect(()=>{if(activeApple&&!activeTrack)setActiveApple(null);if(discussionId&&!inbox?.tracks.some(t=>t.post.id===discussionId&&!t.post.hidden&&!t.post.removed))setDiscussionId(null);},[inbox,activeApple,activeTrack,discussionId]);
   const now=inbox?Date.parse(inbox.serverTime):0;
   const future=inbox?.tracks.filter(t=>Date.parse(t.endsAt)>now)??[];
   const current=future.find(t=>Date.parse(t.startsAt)<=now);
@@ -58,19 +105,24 @@ function Room() {
   function reply(next:Post){
     setInbox(old=>old?{...old,tracks:old.tracks.map(t=>({...t,post:addReplyCount(t.post,next.replyToId??"")}))}:old)
   }
+  function discussion(t:Track){
+    return <JukeboxDiscussion key={t.post.id} trackId={t.post.id} title={t.title} onChange={update} onReply={reply}
+      onUnavailable={()=>{setDiscussionId(null);closeApple(appleKey(t));setNotice("This track discussion is no longer available.");}}/>;
+  }
   function card(t:Track) {
     const appleFrame=t.provider==="Apple Music"&&!t.post.hidden&&!t.post.removed?appleMusicEmbedURL(t.link):null;
     const key=appleKey(t);
     return <div className="panel" key={t.post.id}>
       <h2>{t.title}</h2><p className="small muted">{t.artist} · Added by <Link href={`/u/${t.post.author.handle}`}>@{t.post.author.handle}</Link> · {new Date(t.startsAt).toLocaleTimeString([], {hour:"numeric",minute:"2-digit"})}</p>
       <a className="primary" href={t.link} target="_blank" rel="noopener noreferrer ugc nofollow">Listen on {t.provider} ↗</a>
-      {appleFrame?<AppleMusicInlinePlayer frame={appleFrame} trackKey={key} active={activeApple===key} select={setActiveApple} close={closeApple}/>:null}
-      <PostCard post={t.post} onChange={update} onReplyPosted={reply}/>
+      {appleFrame&&activeApple!==key?<AppleMusicLoadButton trackKey={key} select={selectApple}/>:null}
+      {activeApple===key?<p className="small muted">Selected in the pinned player above.</p>:null}
+      {!activeApple&&discussionId===t.post.id?discussion(t):(!activeApple||activeApple!==key)?<>{!activeApple?<button type="button" className="ghost" onClick={()=>setDiscussionId(t.post.id)}>Discuss song here</button>:null}<PostCard post={t.post} onChange={update} onReplyPosted={reply}/></>:null}
     </div>
   }
-  return <>
+  const roomContent=<>
     <div className="topbar spread"><h1>🎵 The Jukebox</h1><Link href="/cabins/music" className="ghost">Music Cabin</Link></div>
-    <p className="panel">Share a song, discover an artist, take turns and talk music. We feature each link for five minutes. Choose to load an individual Apple Music player here, or open songs on their own music service. Nothing plays automatically or in sync with the queue; Giv’er doesn’t stream or store the audio.</p>
+    <p className="panel">Share a song, discover an artist, take turns and talk music. We feature each link for five minutes. Choose to load an individual Apple Music player here, or open songs on their own music service. Nothing plays automatically or in sync with the queue; Giv’er doesn’t stream or store the audio. Select a song to keep its player visible while you discuss it.</p>
     <div className="row" style={{flexWrap:"wrap"}}><span className="badge">One pending turn per member</span><span className="badge">No consecutive turns</span><span className="badge">3-hour song cooldown</span></div>
     {error?<p className="panel error" role="alert">{error}</p>:null}
     {notice?<p className="panel" role="status">{notice}</p>:null}
@@ -94,5 +146,17 @@ function Room() {
       <button className="ghost" onClick={()=>setRevision(r=>r+1)}>Refresh</button>
     </>:null}
   </>;
+  if(activeTrack&&activeFrame&&bounds){
+    return <div className="jukebox-listening-workspace" aria-label="Jukebox listening workspace"
+      style={{top:bounds.top,left:bounds.left,width:bounds.width,height:bounds.height}}>
+      <AppleMusicPinnedPlayer key={appleKey(activeTrack)} frame={activeFrame} trackKey={appleKey(activeTrack)}
+        title={activeTrack.title} link={activeTrack.link} height={bounds.playerHeight} close={closeApple}/>
+      <div className="jukebox-listening-scroll" ref={workspaceScroll} role="region" aria-label="Jukebox discussion and queue" tabIndex={0}>
+        {discussion(activeTrack)}
+        {roomContent}
+      </div>
+    </div>;
+  }
+  return roomContent;
 }
 export default function JukeboxPage(){const{me}=useMe();return me?<Room key={me.id}/>:null}

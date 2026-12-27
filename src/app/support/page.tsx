@@ -61,7 +61,7 @@ export default function SupportPage() {
       <p>Choose Load Apple Music player on a supported track to listen individually inside the website.
         Signed-out listeners may get a 30-second preview. Full tracks require eligible Apple Music access
         and the player may ask you to open Apple Music to sign in. Use Listen on Apple Music if playback
-        is unavailable here. Nothing plays automatically or in sync with the featured queue.
+        is unavailable here. Nothing plays automatically or in sync with the featured queue. While listening, the player stays pinned and you can post replies in Discuss this song below it. Close the player or leave the Jukebox to stop.
         Read the <Link href="/charter#apple-music">privacy details</Link> and
         <a href="https://artists.apple.com/support/1117-apple-music-marketing-tools" rel="noreferrer"> Apple’s player information</a>.</p>
       <h2>External videos</h2>
