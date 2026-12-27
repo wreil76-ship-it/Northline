@@ -42,9 +42,9 @@ try {
   await db.query("insert into posts(author_id,body,cabin_id,hidden) values($1,'hidden fixture','hockey',true)",[ids.publicactor]);
   await db.query("insert into posts(author_id,body,cabin_id,removed) values($1,'removed fixture','hockey',true)",[ids.publicactor]);
   await db.query("insert into posts(author_id,body,cabin_id) values($1,'hidefixture phrase','hockey')",[ids.publicactor]);
-  const p=randomUUID();
+  const p=ids.legacyTrack=randomUUID();
   await db.query("insert into posts(id,author_id,body,cabin_id) values($1,$2,'Old turn','music')",[p,ids.legacyactor]);
-  await db.query("insert into jukebox_tracks(post_id,member_id,title,artist,link,track_key,name_key,provider,starts_at,ends_at) values($1,$2,'Old tune','Fixture band','https://www.youtube.com/watch?v=aaaaaaaaaaa','youtube:aaaaaaaaaaa','fixture band|old tune','YouTube',now()-interval '6 minutes',now()-interval '1 minute')",[p,ids.legacyactor]);
+  await db.query("insert into jukebox_tracks(post_id,member_id,title,artist,link,track_key,name_key,provider,starts_at,ends_at) values($1,$2,'Old tune https://www.facebook.com/share/r/LegacyJukeboxToken123/','Fixture band https://youtu.be/aaaaaaaaaaa?si=LegacyArtistTrack123','https://www.youtube.com/watch?v=aaaaaaaaaaa&si=LegacyLinkTrack123','youtube:aaaaaaaaaaa','fixture band|old tune','YouTube',now()-interval '6 minutes',now()-interval '1 minute')",[p,ids.legacyactor]);
 } finally { await db.close(); }
 const socket = createServer();
 await new Promise(done=>socket.listen(0,"127.0.0.1",done));
@@ -87,6 +87,13 @@ try {
   for(const who of ["viewer","publicactor","privateactor","blockedactor"]) await join(who);
   await queue("viewer","Bad","Band","https://youtube.com.evil.invalid/watch?v=abcdefghijk",400);
   await queue("viewer","Bad","Band","https://user@www.youtube.com/watch?v=abcdefghijk",400);
+  const legacy=(await inbox("viewer")).tracks.find(t=>t.post.id===ids.legacyTrack);
+  assert.ok(legacy);assert.ok(legacy.title.includes("Link hidden to protect personal information"));assert.equal(legacy.artist,"Fixture band https://youtu.be/aaaaaaaaaaa");assert.equal(legacy.link,"https://www.youtube.com/watch?v=aaaaaaaaaaa");
+  assert.ok(!JSON.stringify(legacy).includes("LegacyJukeboxToken123")&&!JSON.stringify(legacy).includes("LegacyArtistTrack123")&&!JSON.stringify(legacy).includes("LegacyLinkTrack123"));
+  for(const [field,bad] of [["title","https://www.facebook.com/share/r/NewJukeboxToken123/"],["artist","https://www.instagram.com/share/reel/NewJukeboxToken123/"],["comment","https://vm.tiktok.com/NewJukeboxToken123/"],["link","https://youtu.be/abcdefghijk?access_token=NewJukeboxToken123"]]){
+    const result=await req("viewer","/api/jukebox","POST",{title:"Safe title",artist:"Safe artist",link:"https://youtu.be/abcdefghijk",[field]:bad},422);
+    assert.ok(!JSON.stringify(result).includes("NewJukeboxToken123"));
+  }
   const a=(await queue("viewer","First tune","Fixture artist","https://youtu.be/abcdefghijk?si=tracking")).post;
   assert.equal(a.cabinId,"music");
   assert.ok(!a.body.includes("youtu"));
@@ -94,12 +101,13 @@ try {
   await queue("publicactor","FIRST TUNE","Fixture Artist","https://open.spotify.com/track/1234567890123456789012",409);
   await queue("viewer","Second turn","Band","https://youtu.be/zzzzzzzzzzz",409);
   const b=(await queue("publicactor","Second tune","Fixture band","https://open.spotify.com/track/1234567890123456789012")).post;
-  const c=(await queue("legacyactor","Third tune","Another band","https://artist.bandcamp.com/track/third-song")).post;
+  const c=(await req("legacyactor","/api/jukebox","POST",{title:"Third tune",artist:"Another band https://example.invalid/artist?utm_source=NewArtistTrack123",link:"https://artist.bandcamp.com/track/third-song",comment:"https://example.invalid/info?utm_medium=NewCommentTrack123"},201)).post;
+  assert.ok(!c.body.includes("NewArtistTrack123")&&!c.body.includes("NewCommentTrack123"));
   const d=(await queue("privateactor","Private tune","Private artist","https://soundcloud.com/artist/private-track")).post;
   const e=(await queue("blockedactor","Blocked tune","Blocked artist","https://music.apple.com/ca/album/song/12345678?i=87654321")).post;
   let list=(await inbox("viewer")).tracks;
   const va=list.find(t=>t.post.id===a.id),vb=list.find(t=>t.post.id===b.id),vc=list.find(t=>t.post.id===c.id);
-  assert.ok(va&&vb&&vc);
+  assert.ok(va&&vb&&vc);assert.equal(vc.artist,"Another band https://example.invalid/artist");assert.ok(!JSON.stringify(vc).includes("NewArtistTrack123")&&!JSON.stringify(vc).includes("NewCommentTrack123"));
   assert.equal(va.link,"https://www.youtube.com/watch?v=abcdefghijk");
   assert.equal(Date.parse(va.endsAt)-Date.parse(va.startsAt),300000);
   assert.equal(Date.parse(vb.startsAt),Date.parse(va.endsAt));

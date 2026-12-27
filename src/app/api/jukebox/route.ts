@@ -5,7 +5,8 @@ import { createPost,getJukeboxTracks } from "@/lib/social";
 import { parseJukeboxSubmission,jukeboxPostBody } from "@/lib/jukebox";
 import { isNewAccount,socialRateResponse } from "@/lib/social-abuse";
 import { publicationSafetyProblem } from "@/lib/publication-safety";
-import { extractMentions } from "@/lib/text";
+import { cleanText,extractMentions } from "@/lib/text";
+import {protectPublicLinks,PUBLIC_LINK_WARNING} from "@/lib/public-link-privacy";
 import { scheduleRadarPush } from "@/lib/native-push";
 
 export async function GET(request:Request) {
@@ -22,6 +23,7 @@ export async function POST(request:Request) {
   const limited=await socialRateResponse(session.user,"post");
   if(limited)return limited;
   const input=await readJson(request);
+  if(input&&[cleanText(input.title,100),cleanText(input.artist,100),cleanText(input.comment,500),typeof input.link==="string"?input.link:""].some(part=>protectPublicLinks(part).blocked))return error(PUBLIC_LINK_WARNING,422);
   const track=input&&parseJukeboxSubmission(input);
   if(!track)return error("Enter a song, artist and a supported HTTPS track link.",400);
   const body=jukeboxPostBody(track);
