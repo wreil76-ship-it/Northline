@@ -216,10 +216,11 @@ try {
   assert.equal(gallery.post.photoIds.length,4);
   assert.equal(new Set(gallery.post.photoIds).size,4);
   const galleryCard=card("Four photos fixture");
-  await galleryCard.getByRole("button",{name:"Enlarge photo",exact:true}).nth(3).waitFor();
-  await galleryCard.getByRole("button",{name:"Enlarge photo",exact:true}).nth(3).click();
-  await page.getByRole("dialog",{name:"Post photo"}).waitFor();
-  await page.getByRole("button",{name:"Close photo",exact:true}).click();
+  await galleryCard.getByRole("button",{name:"Enlarge photo 4 of 4",exact:true}).waitFor();
+  await galleryCard.getByRole("button",{name:"Enlarge photo 4 of 4",exact:true}).click();
+  const galleryDialog=page.getByRole("dialog",{name:"Post photo gallery",exact:true});await galleryDialog.waitFor();
+  await galleryDialog.getByText("Photo 4 of 4",{exact:true}).waitFor();
+  await galleryDialog.getByRole("button",{name:"Close photo gallery",exact:true}).click();
   await context.close();
   console.log("Inline reply mobile UI passed: no navigation or scroll jump, cancel, success/counts, GIF/photo/video, PII and reply-policy errors, direct/nested thread placement.");
 } catch(error){console.error(log.slice(-6000));throw error;}
