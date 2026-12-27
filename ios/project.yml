@@ -33,8 +33,22 @@ targets:
           APS_ENVIRONMENT: development
         Release:
           APS_ENVIRONMENT: production
+  GiverUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - path: UITests
+    dependencies:
+      - target: Giver
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: ca.joingiver.app.uitests
 schemes:
   Giver:
     build:
       targets:
         Giver: all
+    test:
+      targets:
+        - name: GiverUITests

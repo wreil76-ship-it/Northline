@@ -28,7 +28,7 @@ jobs:
       - name: Build unsigned simulator app
         run: |
           set -eu
-          brew install xcodegen
+          HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
           xcodegen generate --spec ios/project.yml --project ios
           xcodebuild -project ios/Giver.xcodeproj -scheme Giver -sdk iphonesimulator \
             -destination 'generic/platform=iOS Simulator' -configuration Debug \
@@ -37,7 +37,12 @@ jobs:
         run: |
           set -eu
           device="$(python3 -c 'import json,subprocess,os; d=json.loads(subprocess.check_output(["xcrun","simctl","list","devicetypes","--json"],timeout=90))["devicetypes"]; r=json.loads(subprocess.check_output(["xcrun","simctl","list","runtimes","--json"],timeout=90))["runtimes"]; dev=next(x["identifier"] for x in d if x["name"]==os.environ["DEVICE_NAME"]); rt=next(x["identifier"] for x in r if x.get("isAvailable") and x["name"]=="iOS 26.5"); print(subprocess.check_output(["xcrun","simctl","create","Giver-Store",dev,rt],timeout=90).decode().strip())')"
-          trap 'xcrun simctl shutdown "$device" >/dev/null 2>&1 || true; xcrun simctl delete "$device" >/dev/null 2>&1 || true' EXIT
+          # Keep the verified medium simulator alive for the UI test after screenshots.
+          if [ "$DEVICE_NAME" = "iPhone 17 Pro" ]; then
+            echo "PROFILE_TEST_DEVICE=$device" >> "$GITHUB_ENV"
+          else
+            trap 'xcrun simctl shutdown "$device" >/dev/null 2>&1 || true; xcrun simctl delete "$device" >/dev/null 2>&1 || true' EXIT
+          fi
           python3 -c 'import subprocess,sys; subprocess.run(["xcrun","simctl","boot",sys.argv[1]],check=True,timeout=90)' "$device"
           python3 -c 'import subprocess,sys; subprocess.run(["xcrun","simctl","bootstatus",sys.argv[1],"-b"],check=True,timeout=720)' "$device"
           xcrun simctl status_bar "$device" override --time "9:41" --dataNetwork wifi --wifiMode active --wifiBars 3 --cellularMode active --cellularBars 4 --batteryState discharging --batteryLevel 100
@@ -79,3 +84,26 @@ jobs:
           path: ${{ runner.temp }}/GiverStore/
           retention-days: 7
           if-no-files-found: error
+      - name: Test editing from own iPhone profile
+        if: matrix.slug == 'medium'
+        timeout-minutes: 12
+        run: |
+          set -eu
+          : "${PROFILE_TEST_DEVICE:?The screenshot simulator was not created.}"
+          xcodebuild -project ios/Giver.xcodeproj -scheme Giver \
+            -destination "platform=iOS Simulator,id=$PROFILE_TEST_DEVICE" \
+            -derivedDataPath "$RUNNER_TEMP/GiverStoreBuild" -configuration Debug \
+            -parallel-testing-enabled NO -only-testing:GiverUITests/ProfileEditorUITests CODE_SIGNING_ALLOWED=NO test
+      - name: Clean up profile test simulator
+        if: always() && matrix.slug == 'medium'
+        run: |
+          if [ -n "${PROFILE_TEST_DEVICE:-}" ]; then
+            python3 - "$PROFILE_TEST_DEVICE" <<'PY'
+          import subprocess,sys
+          for command in ("shutdown","delete"):
+              try:
+                  subprocess.run(["xcrun","simctl",command,sys.argv[1]],timeout=30,check=False)
+              except subprocess.TimeoutExpired:
+                  pass
+          PY
+          fi
