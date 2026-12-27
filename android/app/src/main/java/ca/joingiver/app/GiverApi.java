@@ -29,6 +29,9 @@ final class GiverApi {
         JSONObject request(String method, String path, JSONObject body, String csrf) throws Exception;
         default byte[] avatar(String path) throws Exception { return null; }
         default byte[] postPhoto(String path)throws Exception{return null;}
+        default JSONObject uploadPostVideo(byte[] clip,String csrf)throws Exception{throw new IOException("Video upload unavailable.");}
+        default long videoSize(String path)throws Exception{throw new IOException("Video unavailable.");}
+        default byte[] videoRange(String path,long start,int count,long total)throws Exception{throw new IOException("Video unavailable.");}
         default JSONObject uploadPostPhoto(byte[] photo,String csrf)throws Exception{throw new IOException("Post photo upload unavailable.");}
         default JSONObject uploadAvatar(byte[] photo,String csrf)throws Exception { throw new IOException("Profile photo upload unavailable."); }
         void clear();
@@ -50,6 +53,10 @@ final class GiverApi {
             body.write(("\r\n--"+boundary+"--\r\n").getBytes(StandardCharsets.UTF_8));
             return requestBytes("POST",path,body.toByteArray(),"multipart/form-data; boundary="+boundary,csrf);
         }
+        @Override public JSONObject uploadPostVideo(byte[] clip,String csrf)throws Exception{
+            if(clip==null||clip.length==0||clip.length>20*1024*1024)throw new Failure(413,"Videos must be 20 MB or smaller.");
+            return requestBytes("POST","/api/videos",clip,"application/octet-stream",csrf);
+        }
         private JSONObject requestBytes(String method,String path,byte[] bytes,String contentType,String csrf)throws Exception {
             URI uri = URI.create(ORIGIN + path);
             if (!"https".equals(uri.getScheme()) || !"joingiver.ca".equals(uri.getHost()) ||
@@ -59,11 +66,11 @@ final class GiverApi {
             connection.setInstanceFollowRedirects(false);
             connection.setUseCaches(false);
             connection.setConnectTimeout(12000);
-            connection.setReadTimeout(20000);
+            connection.setReadTimeout(path.equals("/api/videos")?75000:20000);
             connection.setRequestMethod(method);
             connection.setRequestProperty("Accept", "application/json");
             connection.setRequestProperty("Cache-Control", "no-store");
-            connection.setRequestProperty("User-Agent", "Giver-Android/0.9");
+            connection.setRequestProperty("User-Agent", "Giver-Android/0.10");
             for (Map.Entry<String,List<String>> e : cookies.get(uri, Collections.emptyMap()).entrySet())
                 for (String value : e.getValue()) connection.addRequestProperty(e.getKey(), value);
             try {
@@ -125,6 +132,36 @@ final class GiverApi {
                 }
             }finally{connection.disconnect();}
         }
+        private HttpsURLConnection videoConnection(String path,String method)throws Exception{
+            URI uri=URI.create(ORIGIN+path);
+            if(!"https".equals(uri.getScheme())||!"joingiver.ca".equals(uri.getHost())||uri.getPort()!=-1||uri.getRawUserInfo()!=null||
+                uri.getRawQuery()!=null||uri.getFragment()!=null||!uri.getRawPath().startsWith("/api/media/")||!Contract.validId(uri.getRawPath().substring("/api/media/".length())))
+                throw new IOException("Invalid video reference.");
+            HttpsURLConnection c=(HttpsURLConnection)uri.toURL().openConnection();c.setInstanceFollowRedirects(false);c.setUseCaches(false);
+            c.setConnectTimeout(6500);c.setReadTimeout(8000);c.setRequestMethod(method);c.setRequestProperty("Accept","video/mp4");c.setRequestProperty("Cache-Control","no-store");
+            for(Map.Entry<String,List<String>> e:cookies.get(uri,Collections.emptyMap()).entrySet())for(String value:e.getValue())c.addRequestProperty(e.getKey(),value);
+            return c;
+        }
+        private boolean videoMime(HttpsURLConnection c){String mime=c.getContentType();return mime!=null&&"video/mp4".equalsIgnoreCase(mime.split(";")[0].trim());}
+        @Override public long videoSize(String path)throws Exception{
+            HttpsURLConnection c=videoConnection(path,"HEAD");try{
+                if(c.getResponseCode()!=200||!videoMime(c))throw new IOException("Video unavailable.");
+                long length=c.getContentLengthLong();if(length<1||length>8*1024*1024L)throw new IOException("Video unavailable.");return length;
+            }finally{c.disconnect();}
+        }
+        @Override public byte[] videoRange(String path,long start,int count,long total)throws Exception{
+            if(total<1||total>8*1024*1024L||start<0||start>=total||count<1||count>256*1024||count>total-start)throw new IOException("Invalid video range.");
+            long end=start+count-1;HttpsURLConnection c=videoConnection(path,"GET");
+            try{
+                c.setRequestProperty("Range","bytes="+start+"-"+end);
+                if(c.getResponseCode()!=206||!videoMime(c)||!String.format(Locale.ROOT,"bytes %d-%d/%d",start,end,total).equals(c.getHeaderField("Content-Range"))||c.getContentLengthLong()!=count)
+                    throw new IOException("Video range unavailable.");
+                byte[] out=new byte[count];try(InputStream in=c.getInputStream()){
+                    int pos=0;while(pos<count){int n=in.read(out,pos,count-pos);if(n<0)throw new IOException("Incomplete video range.");pos+=n;}
+                    if(in.read()!=-1)throw new IOException("Invalid video range length.");
+                }return out;
+            }finally{c.disconnect();}
+        }
         @Override public void clear() { cookies.getCookieStore().removeAll(); }
     }
     private final Transport transport;
@@ -162,6 +199,25 @@ final class GiverApi {
         java.util.HashSet<String> seen=new java.util.HashSet<>();
         for(String id:ids){if(!Contract.validId(id)||!seen.add(id))throw new Failure(400,"Invalid photo reference.");photos.put(id);}
         return photos;
+    }
+    JSONObject uploadPostVideo(byte[] clip)throws Exception{
+        if(clip==null||clip.length==0||clip.length>20*1024*1024)throw new Failure(413,"Videos must be 20 MB or smaller.");
+        if(csrf==null)me();if(csrf==null||csrf.isEmpty())throw new Failure(401,"Sign in to continue.");
+        try{JSONObject result=transport.uploadPostVideo(clip,csrf);
+            if(!Contract.validId(result.optString("id"))||!"video".equals(result.optString("mediaKind")))throw new IOException("Invalid video upload response.");
+            return result;
+        }catch(Failure failure){if(failure.status==401)clear();throw failure;}
+    }
+    long videoSize(String id)throws Exception{
+        if(!Contract.validId(id))throw new IllegalArgumentException("Invalid video reference.");
+        long total=transport.videoSize("/api/media/"+Contract.id(id));
+        if(total<1||total>8*1024*1024L)throw new IOException("Invalid video size.");return total;
+    }
+    byte[] videoRange(String id,long start,int count,long total)throws Exception{
+        if(!Contract.validId(id)||total<1||total>8*1024*1024L||start<0||start>=total||count<1||count>256*1024||count>total-start)
+            throw new IllegalArgumentException("Invalid video range.");
+        byte[] result=transport.videoRange("/api/media/"+Contract.id(id),start,count,total);
+        if(result==null||result.length!=count)throw new IOException("Incomplete video range.");return result;
     }
     JSONObject write(String path, JSONObject body) throws Exception { return request("POST", path, body, true); }
     JSONObject me() throws Exception {
@@ -261,9 +317,11 @@ final class GiverApi {
         return publish(body,reply,quote,false);
     }
     JSONObject publish(String body,String reply,String quote,boolean confirmPii)throws Exception{return publish(body,reply,quote,confirmPii,null);}
-    JSONObject publish(String body,String reply,String quote,boolean confirmPii,java.util.List<String> ids)throws Exception{
+    JSONObject publish(String body,String reply,String quote,boolean confirmPii,java.util.List<String> ids)throws Exception{return publish(body,reply,quote,confirmPii,ids,null);}
+    JSONObject publish(String body,String reply,String quote,boolean confirmPii,java.util.List<String> ids,String videoId)throws Exception{
         JSONObject payload=json("body",safePublicBody(body),"confirmPii",confirmPii);
         org.json.JSONArray photos=validPhotoIds(ids);if(photos.length()>0)payload.put("photoIds",photos);
+        if(videoId!=null){if(photos.length()>0||!Contract.validId(videoId))throw new Failure(400,"Choose one video or up to four photos.");payload.put("mediaId",videoId);}
         if (reply != null) payload.put("replyToId",Contract.id(reply));
         if (quote != null) payload.put("quoteOfId",Contract.id(quote));
         return write("/api/posts",payload);
@@ -279,9 +337,11 @@ final class GiverApi {
     }
     JSONObject publishCabin(String cabin,String body)throws Exception{return publishCabin(cabin,body,false);}
     JSONObject publishCabin(String cabin,String body,boolean confirmPii)throws Exception{return publishCabin(cabin,body,confirmPii,null);}
-    JSONObject publishCabin(String cabin,String body,boolean confirmPii,java.util.List<String> ids)throws Exception{
+    JSONObject publishCabin(String cabin,String body,boolean confirmPii,java.util.List<String> ids)throws Exception{return publishCabin(cabin,body,confirmPii,ids,null);}
+    JSONObject publishCabin(String cabin,String body,boolean confirmPii,java.util.List<String> ids,String videoId)throws Exception{
         JSONObject payload=json("body",safePublicBody(body),"confirmPii",confirmPii);
         org.json.JSONArray photos=validPhotoIds(ids);if(photos.length()>0)payload.put("photoIds",photos);
+        if(videoId!=null){if(photos.length()>0||!Contract.validId(videoId))throw new Failure(400,"Choose one video or up to four photos.");payload.put("mediaId",videoId);}
         return write(cabinPath(cabin)+"/posts",payload);
     }
     JSONObject news(String region)throws Exception{

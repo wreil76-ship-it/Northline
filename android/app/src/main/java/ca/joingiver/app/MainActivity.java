@@ -164,12 +164,13 @@ public final class MainActivity extends ComponentActivity {
     private EditProfileSession profileEditor, photoPickerTarget;
     private ActivityResultLauncher<String> photoPicker;
     private ActivityResultLauncher<androidx.activity.result.PickVisualMediaRequest> postPhotoPicker;
-    private PhotoDraft postPhotoPickerTarget;
+    private PhotoDraft postPhotoPickerTarget,videoPickerTarget;
+    private ActivityResultLauncher<androidx.activity.result.PickVisualMediaRequest> postVideoPicker;
     private final java.util.ArrayList<PhotoDraft> photoDrafts=new java.util.ArrayList<>();
     private final java.util.HashMap<String,PhotoDraftSnapshot> preservedPhotoDrafts=new java.util.HashMap<>();
     private static final class PhotoDraftSnapshot {
-        final String owner,route,text;final java.util.ArrayList<PendingPhoto> photos;
-        PhotoDraftSnapshot(String owner,String route,String text,java.util.ArrayList<PendingPhoto> photos){this.owner=owner;this.route=route;this.text=text;this.photos=photos;}
+        final String owner,route,text;final java.util.ArrayList<PendingPhoto> photos;final PostVideo.Prepared video;
+        PhotoDraftSnapshot(String owner,String route,String text,java.util.ArrayList<PendingPhoto> photos,PostVideo.Prepared video){this.owner=owner;this.route=route;this.text=text;this.photos=photos;this.video=video;}
     }
     private final java.util.ArrayList<PhotoCell> photoCells=new java.util.ArrayList<>();
     private final java.util.concurrent.ExecutorService photoExecutor=java.util.concurrent.Executors.newFixedThreadPool(2);
@@ -183,24 +184,27 @@ public final class MainActivity extends ComponentActivity {
     private final class PhotoDraft {
         final LinearLayout screen,holder;final String owner,key;final EditText draft;
         final java.util.ArrayList<PendingPhoto> items=new java.util.ArrayList<>();
-        final Button choose;final Runnable changed;
+        final Button choose,chooseVideo;final Runnable changed;PostVideo.Prepared video;
         PhotoDraft(LinearLayout box,EditText draft,String key,Runnable changed){
             screen=root;owner=owner();this.key=key;this.draft=draft;this.changed=changed;holder=column();add(box,holder);
             choose=button("Choose photos (up to 4)",()->choosePostPhotos(this),false);add(box,choose);
-            add(box,label("Selected photos stay in this draft until Full Send. Giv’er strips image metadata before sharing.",13,MUTED));
+            chooseVideo=button("Choose a video",()->choosePostVideo(this),false);add(box,chooseVideo);
+            add(box,label("Selected photos or one video stay in this draft until Full Send. Video limit: 60 seconds, 20 MB, 1080p. Giv’er processes media and strips metadata before sharing.",13,MUTED));
             photoDrafts.add(this);
             PhotoDraftSnapshot saved=preservedPhotoDrafts.remove(key);
-            if(saved!=null&&owner.equals(saved.owner)&&routeKey.equals(saved.route)){items.addAll(saved.photos);draft.setText(saved.text);update();}
+            if(saved!=null&&owner.equals(saved.owner)&&routeKey.equals(saved.route)){items.addAll(saved.photos);video=saved.video;draft.setText(saved.text);update();}
             holder.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener(){
                 public void onViewAttachedToWindow(View v){}
-                public void onViewDetachedFromWindow(View v){items.clear();photoDrafts.remove(PhotoDraft.this);if(postPhotoPickerTarget==PhotoDraft.this)postPhotoPickerTarget=null;}
+                public void onViewDetachedFromWindow(View v){items.clear();video=null;photoDrafts.remove(PhotoDraft.this);if(postPhotoPickerTarget==PhotoDraft.this)postPhotoPickerTarget=null;if(videoPickerTarget==PhotoDraft.this)videoPickerTarget=null;}
             });
         }
         boolean current(){return !destroyed&&root==screen&&holder.isAttachedToWindow()&&viewer!=null&&Contract.normalAccess(viewer)&&owner.equals(owner());}
         boolean hasPhotos(){return !items.isEmpty();}
+        boolean hasMedia(){return hasPhotos()||video!=null;}
         java.util.ArrayList<PendingPhoto> snapshot(){return new java.util.ArrayList<>(items);}
         void update(){
-            holder.removeAllViews();choose.setEnabled(items.size()<4);
+            holder.removeAllViews();choose.setEnabled(video==null&&items.size()<4);chooseVideo.setEnabled(video==null&&items.isEmpty());
+            if(video!=null){LinearLayout row=horizontal();if(video.thumbnail!=null){ImageView preview=new ImageView(MainActivity.this);preview.setContentDescription("Selected video preview");preview.setScaleType(ImageView.ScaleType.FIT_CENTER);preview.setImageBitmap(video.thumbnail);row.addView(preview,new LinearLayout.LayoutParams(dp(100),dp(80)));}LinearLayout info=column();add(info,label("Video selected · "+((video.duration+999)/1000)+" s · "+video.width+"×"+video.height,13,MUTED));add(info,button("Remove video",()->{if(current()){video=null;changed.run();update();}},false));row.addView(info,new LinearLayout.LayoutParams(0,-2,1));add(holder,row);return;}
             if(items.isEmpty())return;
             add(holder,label(items.size()+" of 4 photos selected",13,MUTED));
             for(int i=0;i<items.size();i++){
@@ -211,9 +215,104 @@ public final class MainActivity extends ComponentActivity {
                 row.addView(button("Remove photo "+(i+1),()->{if(current()){items.remove(item);changed.run();update();}},false),new LinearLayout.LayoutParams(0,-2,1));add(holder,row);
             }
         }
-        void clear(){items.clear();holder.removeAllViews();}
+        void clear(){items.clear();video=null;holder.removeAllViews();}
     }
 
+
+    private NativeClip activeClip;
+    private final java.util.concurrent.ExecutorService clipExecutor=Executors.newFixedThreadPool(2);
+    private final class NativeClip {
+        final String id,owner,route;final LinearLayout screen,holder;
+        final GiverApi client;final FrameLayout playerBox;final Button play,pause,close;final TextView message;
+        android.view.TextureView texture;android.view.Surface surface;android.media.MediaPlayer player;
+        VideoRangeSource source;boolean started,ready,playing;int generation;
+        NativeClip(LinearLayout box,String id){
+            this.id=id;owner=owner();screen=root;route=routeKey;client=api;
+            holder=column();playerBox=new FrameLayout(MainActivity.this);playerBox.setBackgroundColor(Color.BLACK);
+            add(holder,playerBox);playerBox.getLayoutParams().height=dp(220);
+            message=label("Video • Tap to play",16,TEXT);message.setGravity(Gravity.CENTER);playerBox.addView(message,new FrameLayout.LayoutParams(-1,-1));
+            LinearLayout controls=horizontal();play=flatButton("Play video",ACCENT,this::start);pause=flatButton("Pause video",ACCENT,this::toggle);close=flatButton("Close video",ACCENT,()->stop("Video • Tap to play"));
+            controls.addView(play,new LinearLayout.LayoutParams(0,dp(48),1));controls.addView(pause,new LinearLayout.LayoutParams(0,dp(48),1));controls.addView(close,new LinearLayout.LayoutParams(0,dp(48),1));add(holder,controls);
+            pause.setVisibility(View.GONE);close.setVisibility(View.GONE);add(box,holder);
+            holder.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener(){
+                public void onViewAttachedToWindow(View v){}
+                public void onViewDetachedFromWindow(View v){stop("Video • Tap to play");}
+            });
+        }
+        boolean current(){return !destroyed&&foreground&&activeGallery==null&&root==screen&&route.equals(routeKey)&&client==api&&viewer!=null&&Contract.normalAccess(viewer)&&owner.equals(owner())&&holder.isAttachedToWindow();}
+        boolean visible(){Rect visible=new Rect();return current()&&playerBox.getGlobalVisibleRect(visible)&&visible.width()>0&&visible.height()>=Math.max(dp(40),playerBox.getHeight()/4);}
+        void start(){
+            if(!visible()||busy||activeClip==this)return;
+            if(activeClip!=null)activeClip.stop("Video • Tap to play");
+            activeClip=this;for(VideoCard card:new java.util.ArrayList<>(videoCards))card.stop(false);videoHandler.removeCallbacks(videoScan);
+            int ticket=++generation;started=true;play.setEnabled(false);pause.setVisibility(View.GONE);close.setVisibility(View.VISIBLE);message.setText("Loading video…");message.setVisibility(View.VISIBLE);
+            texture=new android.view.TextureView(MainActivity.this);texture.setOpaque(true);playerBox.addView(texture,0,new FrameLayout.LayoutParams(-1,-1));
+            texture.setSurfaceTextureListener(new android.view.TextureView.SurfaceTextureListener(){
+                public void onSurfaceTextureAvailable(android.graphics.SurfaceTexture st,int width,int height){if(ticket!=generation||activeClip!=NativeClip.this)return;surface=new android.view.Surface(st);maybePrepare(ticket);}
+                public void onSurfaceTextureSizeChanged(android.graphics.SurfaceTexture st,int w,int h){fit();}
+                public boolean onSurfaceTextureDestroyed(android.graphics.SurfaceTexture st){if(ticket==generation)stop("Video • Tap to play");return true;}
+                public void onSurfaceTextureUpdated(android.graphics.SurfaceTexture st){}
+            });
+            clipExecutor.execute(()->{
+                VideoRangeSource range=null;try{range=new VideoRangeSource(client,id,client.videoSize(id));}catch(Exception ignored){}
+                final VideoRangeSource reply=range;
+                runOnUiThread(()->{
+                    if(ticket!=generation||activeClip!=this||!visible()){if(reply!=null)reply.close();if(activeClip==this&&ticket==generation)stop("Video • Tap to play");return;}
+                    if(reply==null){stop("Video unavailable. Tap Play to retry.");return;}
+                    source=reply;maybePrepare(ticket);
+                });
+            });
+        }
+        void fit(){
+            if(texture==null||player==null)return;
+            try{float w=texture.getWidth(),h=texture.getHeight(),vw=player.getVideoWidth(),vh=player.getVideoHeight();if(w<=0||h<=0||vw<=0||vh<=0)return;
+                float target=Math.min(w/vw,h/vh);android.graphics.Matrix matrix=new android.graphics.Matrix();matrix.setScale(target*vw/w,target*vh/h,w/2,h/2);texture.setTransform(matrix);
+            }catch(RuntimeException ignored){}
+        }
+        void maybePrepare(int ticket){
+            if(ticket!=generation||activeClip!=this||!visible()||surface==null||source==null||player!=null)return;
+            try{
+                player=new android.media.MediaPlayer();android.media.MediaPlayer expected=player;
+                player.setSurface(surface);player.setAudioAttributes(new android.media.AudioAttributes.Builder().setUsage(android.media.AudioAttributes.USAGE_MEDIA).setContentType(android.media.AudioAttributes.CONTENT_TYPE_MOVIE).build());
+                player.setDataSource(source);
+                player.setOnVideoSizeChangedListener((p,w,h)->{if(expected==player)fit();});
+                player.setOnPreparedListener(p->{
+                    if(ticket!=generation||expected!=player||activeClip!=this||!visible()){if(expected==player)stop("Video • Tap to play");return;}
+                    ready=true;fit();
+                    try{p.start();playing=true;message.setVisibility(View.GONE);pause.setVisibility(View.VISIBLE);pause.setText("Pause video");playerBox.setContentDescription("Playing video");}
+                    catch(RuntimeException e){stop("Video unavailable. Tap Play to retry.");}
+                });
+                player.setOnCompletionListener(p->{if(expected==player)stop("Video finished. Tap Play to replay.");});
+                player.setOnErrorListener((p,what,extra)->{if(expected==player)stop("Video unavailable. Tap Play to retry.");return true;});
+                player.prepareAsync();
+            }catch(Exception e){stop("Video unavailable. Tap Play to retry.");}
+        }
+        void toggle(){
+            if(!ready||player==null||activeClip!=this||!visible())return;
+            try{if(playing){player.pause();playing=false;pause.setText("Resume video");playerBox.setContentDescription("Video paused");}
+                else{player.start();playing=true;pause.setText("Pause video");playerBox.setContentDescription("Playing video");}
+            }catch(RuntimeException e){stop("Video unavailable. Tap Play to retry.");}
+        }
+        void stop(String state){
+            if(activeClip!=this&&!started)return;
+            if(activeClip==this)activeClip=null;generation++;started=false;ready=false;
+            VideoRangeSource oldSource=source;source=null;if(oldSource!=null)oldSource.close();
+            android.media.MediaPlayer old=player;player=null;
+            if(old!=null){
+                if(playing)try{old.pause();}catch(RuntimeException ignored){}
+                try{old.setSurface(null);}catch(RuntimeException ignored){}
+                clipExecutor.execute(()->{try{old.release();}catch(RuntimeException ignored){}});
+            }
+            playing=false;if(surface!=null){surface.release();surface=null;}
+            if(texture!=null){android.view.TextureView oldTexture=texture;texture=null;oldTexture.setSurfaceTextureListener(null);playerBox.removeView(oldTexture);}
+            message.setText(state);message.setVisibility(View.VISIBLE);playerBox.setContentDescription(state);
+            play.setEnabled(true);pause.setVisibility(View.GONE);close.setVisibility(View.GONE);
+        }
+    }
+    private void closeNativeClip(){if(activeClip!=null)activeClip.stop("Video • Tap to play");}
+    private void renderNativeClip(LinearLayout box,JSONObject data,boolean quoted){
+        String id=PostVideo.visibleVideoId(data,owner(),viewer==null?"":viewer.optString("handle"),quoted);if(id!=null)new NativeClip(box,id);
+    }
     private PhotoGallery activeGallery;
     private final class PhotoGallery {
         final java.util.List<String> ids;final String owner,route;final LinearLayout screen;final GiverApi client;
@@ -286,7 +385,7 @@ public final class MainActivity extends ComponentActivity {
     private void dismissGallery(){if(activeGallery!=null)activeGallery.close();}
     private void openGallery(PhotoCell cell,java.util.List<String> ids,int index){
         if(busy||activeGallery!=null||!cell.visible()||index<0||index>=ids.size())return;
-        photoHandler.removeCallbacks(photoScan);for(PhotoCell other:new java.util.ArrayList<>(photoCells))other.release();
+        closeNativeClip();photoHandler.removeCallbacks(photoScan);for(PhotoCell other:new java.util.ArrayList<>(photoCells))other.release();
         videoHandler.removeCallbacks(videoScan);for(VideoCard card:new java.util.ArrayList<>(videoCards))card.stop(false);
         PhotoGallery gallery=new PhotoGallery(ids,index);activeGallery=gallery;gallery.show();
     }
@@ -331,14 +430,14 @@ public final class MainActivity extends ComponentActivity {
         }
     }
     private void choosePostPhotos(PhotoDraft draft){
-        if(busy||!draft.current()||draft.items.size()>=4)return;
+        if(busy||!draft.current()||draft.video!=null||draft.items.size()>=4)return;
         postPhotoPickerTarget=draft;
         try{postPhotoPicker.launch(new androidx.activity.result.PickVisualMediaRequest.Builder().setMediaType(ActivityResultContracts.PickVisualMedia.ImageOnly.INSTANCE).build());}
         catch(ActivityNotFoundException e){postPhotoPickerTarget=null;status.setText("Photo picker unavailable.");}
     }
     private void onPostPhotosPicked(java.util.List<Uri> uris){
         PhotoDraft draft=postPhotoPickerTarget;postPhotoPickerTarget=null;
-        if(draft==null||!draft.current()||busy||uris==null||uris.isEmpty())return;
+        if(draft==null||!draft.current()||busy||draft.video!=null||uris==null||uris.isEmpty())return;
         if(uris.size()>4-draft.items.size()){status.setText("Choose up to "+(4-draft.items.size())+" more photos.");return;}
         java.util.HashSet<Uri> unique=new java.util.HashSet<>(uris);
         if(unique.size()!=uris.size()){status.setText("Choose different photos.");return;}
@@ -355,6 +454,25 @@ public final class MainActivity extends ComponentActivity {
             return new JSONObject();
         },ignored->{if(draft.current()){draft.items.addAll(selected);draft.changed.run();draft.update();status.setText("Photo previews ready. Full Send shares them.");}});
     }
+
+    private void choosePostVideo(PhotoDraft draft){
+        if(busy||!draft.current()||draft.hasMedia())return;videoPickerTarget=draft;
+        try{postVideoPicker.launch(new androidx.activity.result.PickVisualMediaRequest.Builder().setMediaType(ActivityResultContracts.PickVisualMedia.VideoOnly.INSTANCE).build());}
+        catch(ActivityNotFoundException e){videoPickerTarget=null;status.setText("Video picker unavailable.");}
+    }
+    private void onPostVideoPicked(Uri uri){
+        PhotoDraft draft=videoPickerTarget;videoPickerTarget=null;if(draft==null||!draft.current()||busy||draft.hasMedia()||uri==null)return;
+        if(!"content".equals(uri.getScheme())){status.setText("Choose a video using the device picker.");return;}
+        final PostVideo.Prepared[] selected={null};
+        load(()->{try(java.io.InputStream input=getContentResolver().openInputStream(uri)){selected[0]=PostVideo.prepare(input);}
+            catch(java.io.IOException|RuntimeException e){throw new GiverApi.Failure(400,"Choose a readable video up to 60 seconds, 20 MB and 1080p.");}return new JSONObject();
+         },ignored->{if(draft.current()&&!draft.hasMedia()){draft.video=selected[0];draft.changed.run();draft.update();status.setText("Video preview ready. Full Send shares it.");}});
+    }
+    private String uploadDraftVideo(PostVideo.Prepared video,String draftOwner)throws Exception{
+        if(video==null)return null;JSONObject member=api.me();
+        if(!Contract.normalAccess(member)||!draftOwner.equals(member.optString("id")))throw new GiverApi.Failure(401,"Sign in again before sharing a video.");
+        if(video.uploadedId==null)video.uploadedId=api.uploadPostVideo(video.bytes).getString("id");return video.uploadedId;
+    }
     private java.util.List<String> uploadDraftPhotos(java.util.List<PendingPhoto> items,String expectedOwner)throws Exception{
         java.util.ArrayList<String> ids=new java.util.ArrayList<>();
         if(items.size()>4)throw new GiverApi.Failure(400,"Choose up to four photos.");
@@ -365,17 +483,17 @@ public final class MainActivity extends ComponentActivity {
         }
         return ids;
     }
-    private boolean selectedPhotos(EditText draft){for(PhotoDraft p:photoDrafts)if(p.draft==draft&&p.hasPhotos())return true;return false;}
+    private boolean selectedPhotos(EditText draft){for(PhotoDraft p:photoDrafts)if(p.draft==draft&&p.hasMedia())return true;return false;}
     private void preservePhotosForScreen(String next){
         if(!preservingScreen||!routeKey.equals(next)){preservedPhotoDrafts.clear();return;}
         String member=owner();
         preservedPhotoDrafts.entrySet().removeIf(e->!member.equals(e.getValue().owner)||!next.equals(e.getValue().route));
-        for(PhotoDraft draft:photoDrafts)if(draft.hasPhotos()&&member.equals(draft.owner)&&draft.screen==root)
-            preservedPhotoDrafts.put(draft.key,new PhotoDraftSnapshot(member,next,draft.draft.getText().toString(),draft.snapshot()));
+        for(PhotoDraft draft:photoDrafts)if(draft.hasMedia()&&member.equals(draft.owner)&&draft.screen==root)
+            preservedPhotoDrafts.put(draft.key,new PhotoDraftSnapshot(member,next,draft.draft.getText().toString(),draft.snapshot(),draft.video));
     }
     private void clearPhotoUi(){
         dismissGallery();
-        photoHandler.removeCallbacks(photoScan);postPhotoPickerTarget=null;
+        photoHandler.removeCallbacks(photoScan);postPhotoPickerTarget=null;videoPickerTarget=null;
         for(PhotoCell c:new java.util.ArrayList<>(photoCells))c.release();photoCells.clear();
         for(PhotoDraft d:new java.util.ArrayList<>(photoDrafts))d.clear();photoDrafts.clear();
     }
@@ -452,6 +570,7 @@ public final class MainActivity extends ComponentActivity {
     private int activeVideos(){int count=0;for(VideoCard card:videoCards)if(card.active)count++;return count;}
     private void scanVideoCards(){
         if(!foreground||destroyed||pendingAnchor!=null||preservingScreen||activeGallery!=null)return;
+        if(activeClip!=null){if(!activeClip.visible())closeNativeClip();else return;}
         for(VideoCard card:new java.util.ArrayList<>(videoCards)){
             if(card.active&&(!card.current()||!card.visible()))card.stop(false);
             else if(card.active&&card.automatic&&!videoPreference(card.owner,card.video.isTikTok()))card.stop(false);
@@ -462,7 +581,7 @@ public final class MainActivity extends ComponentActivity {
         }
     }
     private void clearVideoCards(){
-        videoHandler.removeCallbacks(videoScan);
+        closeNativeClip();videoHandler.removeCallbacks(videoScan);
         for(VideoCard card:new java.util.ArrayList<>(videoCards))card.stop(false);
         videoCards.clear();
     }
@@ -541,6 +660,7 @@ public final class MainActivity extends ComponentActivity {
         void start(boolean auto){
             if(!current()||active||(auto&&(!videoPreference(owner,video.isTikTok())||!visible()||closed)))return;
             if(!auto){
+                closeNativeClip();
                 // A deliberate tap takes priority over automatic players and bounds WebView use.
                 for(VideoCard other:new java.util.ArrayList<>(videoCards))if(other!=this&&other.active)other.stop(true);
             }else if(activeVideos()>=2)return;
@@ -765,6 +885,7 @@ public final class MainActivity extends ComponentActivity {
         super.onCreate(saved);
         photoPicker=registerForActivityResult(new ActivityResultContracts.GetContent(),this::onProfilePhotoPicked);
         postPhotoPicker=registerForActivityResult(new ActivityResultContracts.PickMultipleVisualMedia(4),this::onPostPhotosPicked);
+        postVideoPicker=registerForActivityResult(new ActivityResultContracts.PickVisualMedia(),this::onPostVideoPicked);
         getOnBackPressedDispatcher().addCallback(this,new OnBackPressedCallback(true){
             @Override public void handleOnBackPressed(){
                 if(busy)return;
@@ -777,9 +898,9 @@ public final class MainActivity extends ComponentActivity {
         loginScreen();
     }
     @Override protected void onResume(){super.onResume();foreground=true;scheduleVideoScan();}
-    @Override protected void onPause(){foreground=false;pausePhotoUi();videoHandler.removeCallbacks(videoScan);for(VideoCard card:new java.util.ArrayList<>(videoCards))card.stop(false);super.onPause();}
+    @Override protected void onPause(){foreground=false;closeNativeClip();pausePhotoUi();videoHandler.removeCallbacks(videoScan);for(VideoCard card:new java.util.ArrayList<>(videoCards))card.stop(false);super.onPause();}
     @Override protected void onDestroy() {
-        stopSectionTimer();cancelAnchor();clearVideoCards();clearPhotoUi();preservedPhotoDrafts.clear();destroyed=true;photoExecutor.shutdownNow();profileEditor=null;photoPickerTarget=null; executor.shutdownNow(); avatarExecutor.shutdownNow(); super.onDestroy();
+        stopSectionTimer();cancelAnchor();clearVideoCards();clearPhotoUi();preservedPhotoDrafts.clear();destroyed=true;clipExecutor.shutdown();photoExecutor.shutdownNow();profileEditor=null;photoPickerTarget=null; executor.shutdownNow(); avatarExecutor.shutdownNow(); super.onDestroy();
     }
     private int dp(float n) { return Math.round(n*getResources().getDisplayMetrics().density); }
     private LinearLayout column() { LinearLayout l=new LinearLayout(this); l.setOrientation(LinearLayout.VERTICAL); return l; }
@@ -1010,21 +1131,21 @@ public final class MainActivity extends ComponentActivity {
         });
         Button publish=button("Full Send",()->{
             String body=draft.getText().toString().trim();
-            if(body.isEmpty()&&!photos.hasPhotos()){status.setText("Write something or choose a photo first.");return;}
+            if(body.isEmpty()&&!photos.hasMedia()){status.setText("Write something or choose a photo or video first.");return;}
             if(body.length()>2000){status.setText("Posts can be up to 2,000 characters.");return;}
             ComposeShareLinks.Inspection safe=ComposeShareLinks.inspect(body);
             if(safe.blocked){status.setText(ComposeShareLinks.WARNING);return;}
             boolean confirmed=pii.isChecked()&&safe.text.equals(warningBody[0]);
             if(warningBody[0]!=null&&!confirmed){status.setText("Review the personal information warning before sending.");return;}
-            java.util.ArrayList<PendingPhoto> selected=photos.snapshot();
-            if(!selected.isEmpty())draft.setEnabled(false);
+            java.util.ArrayList<PendingPhoto> selected=photos.snapshot();PostVideo.Prepared clip=photos.video;boolean hasAttachment=!selected.isEmpty()||clip!=null;
+            if(hasAttachment)draft.setEnabled(false);
             mutate(()->{
                 try{
-                    java.util.List<String> ids=uploadDraftPhotos(selected,draftOwner);
-                    return cabinId==null?api.publish(safe.text,reply,quote,confirmed,ids):api.publishCabin(cabinId,safe.text,confirmed,ids);
+                    java.util.List<String> ids=uploadDraftPhotos(selected,draftOwner);String videoId=uploadDraftVideo(clip,draftOwner);
+                    return cabinId==null?api.publish(safe.text,reply,quote,confirmed,ids,videoId):api.publishCabin(cabinId,safe.text,confirmed,ids,videoId);
                 }
                 catch(GiverApi.Failure failure){
-                    if(!selected.isEmpty())runOnUiThread(()->{if(photos.current())draft.setEnabled(true);});
+                    if(hasAttachment)runOnUiThread(()->{if(photos.current())draft.setEnabled(true);});
                     if(!failure.piiFlags.isEmpty())runOnUiThread(()->{
                         if(root!=draftRoot||!draftOwner.equals(owner())||!draft.isAttachedToWindow()||
                             !draft.getText().toString().trim().equals(body))return;
@@ -1032,9 +1153,9 @@ public final class MainActivity extends ComponentActivity {
                     });
                     throw failure;
                 }catch(Exception failure){
-                    if(!selected.isEmpty()){
+                    if(hasAttachment){
                         runOnUiThread(()->{if(photos.current())draft.setEnabled(true);});
-                        throw new GiverApi.Failure(500,"Could not confirm photo sharing. Check your feed before retrying.");
+                        throw new GiverApi.Failure(500,"Could not confirm media sharing. Check your feed before retrying.");
                     }
                     throw failure;
                 }
@@ -1108,11 +1229,11 @@ public final class MainActivity extends ComponentActivity {
         if(ownPost&&protectedBody.contains(ComposeShareLinks.PLACEHOLDER)&&
             (!viewer.has("visibility")||"public".equals(viewer.optString("visibility"))))
             new RepairLinkCard(box,id,viewer.optString("id"),after);
-        renderPostPhotos(box,p,false);
-        if("video".equals(p.optString("mediaKind"))||!p.isNull("giphyId"))add(box,label("Attachment playback is not yet supported in this Android beta.",13,MUTED));
+        renderPostPhotos(box,p,false);renderNativeClip(box,p,false);
+        if(!p.isNull("giphyId"))add(box,label("Attachment playback is not yet supported in this Android beta.",13,MUTED));
         JSONObject q=p.optJSONObject("quote");
         if(q!=null){LinearLayout quoted=card(box);quoted.setBackground(bordered(BG,10,LINE));if(Contract.visibleQuote(q)){
-            add(quoted,label("Quoted post • "+q.optString("authorName"),14,MUTED));add(quoted,label(ComposeShareLinks.inspect(q.optString("body")).text,15,TEXT));renderPostPhotos(quoted,q,true);
+            add(quoted,label("Quoted post • "+q.optString("authorName"),14,MUTED));add(quoted,label(ComposeShareLinks.inspect(q.optString("body")).text,15,TEXT));renderPostPhotos(quoted,q,true);renderNativeClip(quoted,q,true);
             if(!q.isNull("editedAt"))add(quoted,label("Edited",13,MUTED));
             LinearLayout quoteActions=horizontal();quoteActions.setGravity(Gravity.END);quoteActions.addView(flatButton("Open original",MUTED,()->thread(q.optString("id"))),new LinearLayout.LayoutParams(-2,-2));add(quoted,quoteActions);
         }else add(quoted,label("Original post unavailable.",14,MUTED));}
