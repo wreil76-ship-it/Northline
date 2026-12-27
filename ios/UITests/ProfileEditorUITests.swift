@@ -30,4 +30,42 @@ final class ProfileEditorUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Renamed Member"].waitForExistence(timeout:20))
         XCTAssertTrue(edit.exists)
     }
+    @MainActor func testShortFacebookCardLoadsClosesAndKeepsFallback() {
+        let app = XCUIApplication()
+        app.launchArguments = ["--giver-preview", "--giver-preview-social-video"]
+        app.launch()
+        let load = app.buttons["social-video-load"]
+        XCTAssertTrue(load.waitForExistence(timeout:20))
+        XCTAssertTrue(app.staticTexts["Facebook video"].exists)
+        XCTAssertFalse(app.buttons["Close player"].exists)
+        load.tap()
+        let reload = app.buttons["Reload player"]
+        XCTAssertTrue(reload.waitForExistence(timeout:15))
+        XCTAssertTrue(app.webViews.staticTexts["Synthetic provider embed (no remote video)"].waitForExistence(timeout:10))
+        if !reload.isHittable { app.swipeUp() }
+        XCTAssertTrue(app.buttons["Close player"].exists)
+        XCTAssertTrue(app.staticTexts["Open original"].exists || app.buttons["Open original"].exists || app.links["Open original"].exists)
+        reload.tap()
+        let close = app.buttons["Close player"]
+        if !close.isHittable { app.swipeUp() }
+        close.tap()
+        XCTAssertTrue(load.waitForExistence(timeout:15))
+    }
+    @MainActor func testTikTokRemainsOffWithMetaConsentAndCanLoadManually() {
+        let app = XCUIApplication()
+        app.launchArguments = ["--giver-preview", "--giver-preview-social-video", "--giver-preview-tiktok", "--giver-preview-meta-consent"]
+        app.launch()
+        let load = app.buttons["social-video-load"]
+        XCTAssertTrue(load.waitForExistence(timeout:20))
+        XCTAssertTrue(app.staticTexts["TikTok video"].exists)
+        XCTAssertTrue(app.buttons["Always show TikTok videos"].exists)
+        XCTAssertFalse(app.buttons["Close player"].exists)
+        load.tap()
+        XCTAssertTrue(app.webViews.staticTexts["Synthetic provider embed (no remote video)"].waitForExistence(timeout:15))
+        XCTAssertTrue(app.buttons["Reload player"].exists)
+        let close = app.buttons["Close player"]
+        if !close.isHittable { app.swipeUp() }
+        close.tap()
+        XCTAssertTrue(load.waitForExistence(timeout:15))
+    }
 }

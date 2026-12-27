@@ -674,6 +674,19 @@ private final class NoRedirects: NSObject, URLSessionTaskDelegate, Sendable {
         guard result.page == page else { throw URLError(.cannotDecodeContentData) }
         return result
     }
+    func resolveSocialShare(_ video: SocialVideo, memberID: String) async throws -> SocialVideo? {
+        guard video.short, video.provider == .facebook || video.provider == .tiktok else { return nil }
+        try Task.checkCancellation()
+        if csrf == nil { _ = try await viewer() }
+        guard viewerID == memberID, viewerAgeAccess != .declare, viewerAgeAccess != .ineligible else {
+            throw APIError(status: 403, message: "Sign in to continue.")
+        }
+        let generation = sessionGeneration
+        let path = video.provider == .facebook ? "/api/facebook/resolve-share" : "/api/tiktok/resolve-share"
+        let response: SocialShareResolution = try await write(path, ["url": video.url.absoluteString])
+        guard generation == sessionGeneration, !Task.isCancelled else { throw CancellationError() }
+        return SocialVideo.resolved(response.url, provider: video.provider)
+    }
     func youtubeEmbedsEnabled() async throws -> Bool {
         let generation = sessionGeneration
         let result: YouTubeEmbedConfig = try await read("/api/youtube/config")
