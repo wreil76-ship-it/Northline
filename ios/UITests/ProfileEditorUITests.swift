@@ -161,6 +161,40 @@ final class ProfileEditorUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Follow request approved."].waitForExistence(timeout:15))
         XCTAssertFalse(approve.exists)
     }
+    @MainActor func testFourPhotoGalleryStartsAtTappedIndexAndKeepsFeedPosition() {
+        let app = XCUIApplication()
+        app.launchArguments = ["--giver-preview","--giver-preview-photo-gallery"]
+        app.launch()
+        let second=app.buttons["gallery-thumbnail-2"].firstMatch
+        XCTAssertTrue(second.waitForExistence(timeout:20))
+        if !second.isHittable { app.swipeUp() }
+        XCTAssertTrue(second.isHittable)
+        let originalY=second.frame.minY
+        second.tap()
+        let count=app.staticTexts["gallery-page-count"].firstMatch
+        XCTAssertTrue(count.waitForExistence(timeout:15))
+        XCTAssertEqual(count.label,"Photo 2 of 4")
+        let next=app.buttons["gallery-next"].firstMatch
+        let previous=app.buttons["gallery-previous"].firstMatch
+        XCTAssertTrue(next.isEnabled && previous.isEnabled)
+        let area=app.descendants(matching:.any).matching(identifier:"gallery-image-area").firstMatch
+        XCTAssertTrue(area.waitForExistence(timeout:10))
+        area.swipeLeft()
+        XCTAssertEqual(count.label,"Photo 3 of 4")
+        next.tap()
+        XCTAssertEqual(count.label,"Photo 4 of 4")
+        XCTAssertFalse(next.isEnabled)
+        area.swipeRight()
+        XCTAssertEqual(count.label,"Photo 3 of 4")
+        previous.tap(); XCTAssertEqual(count.label,"Photo 2 of 4")
+        previous.tap(); XCTAssertEqual(count.label,"Photo 1 of 4")
+        XCTAssertFalse(previous.isEnabled)
+        app.buttons["gallery-close"].tap()
+        XCTAssertTrue(count.waitForNonExistence(timeout:10))
+        XCTAssertTrue(second.waitForExistence(timeout:10))
+        XCTAssertTrue(second.isHittable)
+        XCTAssertEqual(second.frame.minY,originalY,accuracy:8)
+    }
     @MainActor func testMutedKeywordsListAddAndRemove() {
         let app = XCUIApplication()
         app.launchArguments = ["--giver-preview","--giver-preview-muted-keywords"]

@@ -208,6 +208,15 @@ enum MediaReviewState: Equatable {
         case .unavailable: return "Attachment unavailable."
         }
     }
+    func permittedPhotos(_ ids:[String]?,isOwner:Bool) -> [String]? {
+        guard let ids,(1...4).contains(ids.count),Set(ids.map{$0.lowercased()}).count == ids.count,
+              ids.allSatisfy({UUID(uuidString:$0) != nil}) else { return nil }
+        switch self {
+        case .ordinary:return ids
+        case .pending,.rejected:return isOwner ? ids : nil
+        case .unavailable:return nil
+        }
+    }
     func permittedID(_ id: String?, isOwner: Bool) -> String? {
         guard let id, UUID(uuidString: id) != nil else { return nil }
         switch self {
@@ -250,6 +259,10 @@ struct Post: Decodable, Identifiable {
          quote?.unavailable.map { String($0) }, quote?.hidden.map { String($0) }, quote?.removed.map { String($0) },
          photoIds?.joined(separator: ","), quote?.photoIds?.joined(separator: ",")]
     }
+    func permittedPhotoIDs(viewerID:String) -> [String]? {
+        guard removed != true,hidden != true else { return nil }
+        return mediaReviewState.permittedPhotos(photoIds,isOwner:author.id == viewerID)
+    }
     func permittedMediaID(viewerID: String) -> String? {
         guard removed != true, hidden != true else { return nil }
         return mediaReviewState.permittedID(mediaId, isOwner: author.id == viewerID)
@@ -269,6 +282,10 @@ struct QuotedPost: Decodable {
     let mediaId, mediaKind, mediaReviewStatus: String?
     let photoIds: [String]?
     var mediaReviewState: MediaReviewState { MediaReviewState(mediaReviewStatus) }
+    func permittedPhotoIDs(viewerHandle:String) -> [String]? {
+        guard originalNavigationID != nil else { return nil }
+        return mediaReviewState.permittedPhotos(photoIds,isOwner:authorHandle == viewerHandle)
+    }
     func permittedPrivatePreviewID(viewerHandle: String) -> String? {
         guard originalNavigationID != nil, mediaReviewState.isHeld else { return nil }
         // The server returns a held ID only to its uploader. This extra exact
@@ -283,6 +300,25 @@ struct QuotedPost: Decodable {
     }
 }
 struct ContextNote: Decodable { let body, sourceUrl: String? }
+/// Ordered, server-authorized photo IDs for one visible post or quote.
+/// Never invent adjacent IDs, wrap past bounds or combine different posts.
+struct PhotoGallerySelection: Equatable, Sendable {
+    let ids: [String]
+    private(set) var index: Int
+    init?(ids: [String], index: Int) {
+        guard (2...4).contains(ids.count), ids.indices.contains(index),
+              Set(ids.map { $0.lowercased() }).count == ids.count,
+              ids.allSatisfy({UUID(uuidString:$0) != nil}) else { return nil }
+        self.ids = ids; self.index = index
+    }
+    var currentID: String { ids[index] }
+    var canGoPrevious: Bool { index > 0 }
+    var canGoNext: Bool { index + 1 < ids.count }
+    @discardableResult mutating func move(by direction: Int) -> Bool {
+        guard direction == -1 || direction == 1, ids.indices.contains(index + direction) else { return false }
+        index += direction; return true
+    }
+}
 struct PostResponse: Decodable { let post: Post }
 struct PublicLinkRepairPreview: Decodable {
     let url, ticket: String
