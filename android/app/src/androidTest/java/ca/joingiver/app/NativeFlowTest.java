@@ -22,7 +22,7 @@ public class NativeFlowTest {
     private static final String VIEWER="00000000-0000-4000-8000-000000000001", ACTOR="00000000-0000-4000-8000-000000000005", POST="00000000-0000-4000-8000-000000000007", ORIGINAL="00000000-0000-4000-8000-000000000008";
     private static String multiId(int index){return String.format(java.util.Locale.ROOT,"00000000-0000-4000-8000-%012d",100+index);}
     private static final class Fixture implements GiverApi.Transport {
-        volatile JSONObject submitted,cabinSubmitted,queuedSong,privacySubmitted,reported; volatile boolean photoFixture,failSecondPhotoOnce; volatile int photoUploadCalls,photoSuccesses; final java.util.Set<String> photoReads=java.util.concurrent.ConcurrentHashMap.newKeySet(); final java.util.concurrent.ConcurrentHashMap<String,byte[]> photoUploads=new java.util.concurrent.ConcurrentHashMap<>(); volatile int publishAttempts; volatile boolean piiMode,muted,blocked,hideLists,indexable=true; volatile String vis="public",mentionPolicy="everyone",replyPolicy="everyone",dmPolicy="following"; volatile boolean request1=true,request2=true,keywordMuted; final java.util.concurrent.ConcurrentHashMap<String,String> kinds=new java.util.concurrent.ConcurrentHashMap<>(); volatile boolean booksJoined,musicJoined,parityFixture; volatile int cabinReads,newsReads,jukeboxReads;
+        volatile JSONObject submitted,cabinSubmitted,queuedSong,privacySubmitted,reported; volatile boolean photoFixture,failSecondPhotoOnce;final java.util.concurrent.ConcurrentHashMap<String,Integer> photoReadCounts=new java.util.concurrent.ConcurrentHashMap<>(); volatile int photoUploadCalls,photoSuccesses; final java.util.Set<String> photoReads=java.util.concurrent.ConcurrentHashMap.newKeySet(); final java.util.concurrent.ConcurrentHashMap<String,byte[]> photoUploads=new java.util.concurrent.ConcurrentHashMap<>(); volatile int publishAttempts; volatile boolean piiMode,muted,blocked,hideLists,indexable=true; volatile String vis="public",mentionPolicy="everyone",replyPolicy="everyone",dmPolicy="following"; volatile boolean request1=true,request2=true,keywordMuted; final java.util.concurrent.ConcurrentHashMap<String,String> kinds=new java.util.concurrent.ConcurrentHashMap<>(); volatile boolean booksJoined,musicJoined,parityFixture; volatile int cabinReads,newsReads,jukeboxReads;
         volatile boolean profileOpened, radar, pinned, followed, portraitRequested;
         volatile String postBody="Synthetic Canadian post",resolveUrl;
         volatile int resolveRequests,legacyRequests,repairPreviews,repairConfirms,feedRequests;
@@ -230,7 +230,7 @@ public class NativeFlowTest {
             String id=multiId(60+(++photoSuccesses));photoUploads.put(id,image);return GiverApi.json("id",id,"metadataStripped",true);
         }
         @Override public byte[] postPhoto(String path)throws Exception{
-            assertTrue(photoFixture);assertTrue(path.startsWith("/api/media/"));String id=path.substring("/api/media/".length());assertTrue(Contract.validId(id));photoReads.add(id);
+            assertTrue(photoFixture);assertTrue(path.startsWith("/api/media/"));String id=path.substring("/api/media/".length());assertTrue(Contract.validId(id));photoReads.add(id);photoReadCounts.merge(id,1,Integer::sum);
             if(photoUploads.containsKey(id))return photoUploads.get(id);
             for(int bad:new int[]{34,35,39,40,41})assertNotEquals("Held, hidden or malformed reference must never reach transport",multiId(bad),id);
             if(id.equals(multiId(38)))return null; // server refused access
@@ -812,6 +812,50 @@ public class NativeFlowTest {
             scrollPostIntoView(scenario,multiId(20));clickPostControl(scenario,multiId(20),"Delete");clickDialogText("Confirm");awaitText(scenario,"Synthetic Canadian post");assertNull(fixture.submitted);
             scenario.onActivity(a->assertNull(postView(a,multiId(20))));
         }finally{for(android.net.Uri uri:selected)context.getContentResolver().delete(uri,null,null);}
+    }
+
+    private Object gallery(MainActivity activity){try{Field f=MainActivity.class.getDeclaredField("activeGallery");f.setAccessible(true);return f.get(activity);}catch(Exception e){throw new AssertionError(e);}}
+    private Object galleryField(Object gallery,String name){try{Field f=gallery.getClass().getDeclaredField(name);f.setAccessible(true);return f.get(gallery);}catch(Exception e){throw new AssertionError(e);}}
+    private void awaitGalleryPhoto(ActivityScenario<MainActivity> scenario,String position)throws Exception{
+        for(int i=0;i<60;i++){
+            AtomicBoolean ready=new AtomicBoolean();scenario.onActivity(a->{Object current=gallery(a);if(current!=null){
+                TextView count=(TextView)galleryField(current,"count");android.widget.ImageView image=(android.widget.ImageView)galleryField(current,"fullPhoto");
+                ready.set(position.contentEquals(count.getText())&&image.getDrawable()!=null);
+            }});if(ready.get())return;Thread.sleep(100);
+        }fail("Full screen photo did not render: "+position);
+    }
+    private void swipeGallery(ActivityScenario<MainActivity> scenario,boolean left){
+        scenario.onActivity(a->{Object current=gallery(a);assertNotNull(current);
+            View area=(View)((View)galleryField(current,"fullPhoto")).getParent();float aX=area.getWidth()*(left?0.8f:0.2f),bX=area.getWidth()*(left?0.2f:0.8f),y=area.getHeight()*0.5f;
+            long t=android.os.SystemClock.uptimeMillis();android.view.MotionEvent down=android.view.MotionEvent.obtain(t,t,android.view.MotionEvent.ACTION_DOWN,aX,y,0);
+            android.view.MotionEvent up=android.view.MotionEvent.obtain(t,t+150,android.view.MotionEvent.ACTION_UP,bX,y,0);
+            assertTrue(area.dispatchTouchEvent(down));assertTrue(area.dispatchTouchEvent(up));down.recycle();up.recycle();
+        });
+    }
+    @Test public void swipeGalleryStartsAtTappedPhotoAndPreservesFeed()throws Exception{
+        Fixture fixture=new Fixture();fixture.photoFixture=true;
+        try(ActivityScenario<MainActivity> scenario=ActivityScenario.launch(MainActivity.class)){
+            scenario.onActivity(a->{try{Field f=MainActivity.class.getDeclaredField("api");f.setAccessible(true);f.set(a,new GiverApi(fixture));}catch(Exception e){throw new AssertionError(e);}});
+            edit(scenario,"Handle or email","testviewer");edit(scenario,"Password","synthetic password");click(scenario,"Sign in");
+            awaitText(scenario,"Synthetic Canadian post");scrollPostIntoView(scenario,POST);awaitPhotoDrawable(scenario,POST,"Post photo 1 of 2");awaitPhotoDrawable(scenario,POST,"Post photo 2 of 2");
+            final int[] scrollY={0};scenario.onActivity(a->{scrollY[0]=scrollOf(a).getScrollY();assertTrue(scrollY[0]>0);});
+            int firstBefore=fixture.photoReadCounts.getOrDefault(multiId(30),0);
+            clickPostControl(scenario,POST,"Post photo 2 of 2");awaitGalleryPhoto(scenario,"Photo 2 of 2");
+            scenario.onActivity(a->{Object current=gallery(a);assertTrue(((View)galleryField(current,"previous")).isEnabled());assertFalse(((View)galleryField(current,"next")).isEnabled());});
+            assertEquals("No prefetch of first photo on opening second",firstBefore,fixture.photoReadCounts.getOrDefault(multiId(30),0).intValue());
+            swipeGallery(scenario,false);awaitGalleryPhoto(scenario,"Photo 1 of 2");
+            assertTrue(fixture.photoReadCounts.getOrDefault(multiId(30),0)>firstBefore);
+            swipeGallery(scenario,true);awaitGalleryPhoto(scenario,"Photo 2 of 2");
+            clickDialogText("Previous photo");awaitGalleryPhoto(scenario,"Photo 1 of 2");
+            clickDialogText("Next photo");awaitGalleryPhoto(scenario,"Photo 2 of 2");
+            clickDialogText("Close gallery");scenario.onActivity(a->{assertNull(gallery(a));assertEquals(scrollY[0],scrollOf(a).getScrollY());});
+            scenario.onActivity(a->scrollOf(a).scrollBy(0,Math.round(320*a.getResources().getDisplayMetrics().density)));
+            awaitPhotoDrawable(scenario,POST,"Quoted photo 2 of 2");clickPostControl(scenario,POST,"Quoted photo 2 of 2");
+            awaitGalleryPhoto(scenario,"Photo 2 of 2");swipeGallery(scenario,false);awaitGalleryPhoto(scenario,"Photo 1 of 2");
+            scenario.moveToState(androidx.lifecycle.Lifecycle.State.CREATED);
+            scenario.moveToState(androidx.lifecycle.Lifecycle.State.RESUMED);scenario.onActivity(a->assertNull(gallery(a)));
+            for(int bad:new int[]{34,35,39,40,41,42})assertFalse(fixture.photoReads.contains(multiId(bad)));
+        }
     }
     @Test public void existingAccountPostsAndOpensAuthorizedReactionActor()throws Exception{
         Fixture fixture=new Fixture();
