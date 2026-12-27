@@ -114,7 +114,7 @@ function applySecurityHeaders(response: NextResponse, nonce: string) {
     "form-action 'self'",
     // Meta’s official post/video player redirects to its mobile video plugin on Safari.
     // Allow the specific plugin, not the entire mobile site or any Meta scripts.
-    "frame-src 'self' https://www.facebook.com/plugins/video.php https://www.facebook.com/plugins/post.php https://m.facebook.com/plugins/video.php https://www.instagram.com/p/ https://www.instagram.com/reel/ https://www.tiktok.com/player/v1/",
+    "frame-src 'self' https://www.facebook.com/plugins/video.php https://www.facebook.com/plugins/post.php https://m.facebook.com/plugins/video.php https://www.instagram.com/p/ https://www.instagram.com/reel/ https://www.tiktok.com/player/v1/ https://embed.music.apple.com/",
     "frame-ancestors 'none'",
   ].join("; ");
 

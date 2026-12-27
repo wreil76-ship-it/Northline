@@ -8,6 +8,13 @@ import { join, resolve } from "node:path";
 import { spawn } from "node:child_process";
 import { createServer } from "node:net";
 import { createRequire } from "node:module";
+import { appleMusicEmbedURL } from "../src/lib/apple-music-embed.ts";
+const appleSong="https://music.apple.com/ca/song/synthetic-song/1234567890";
+const appleAlbumTrack="https://music.apple.com/ca/album/synthetic-album/1234567891?i=1234567892";
+const appleSongFrame="https://embed.music.apple.com/ca/song/synthetic-song/1234567890";
+const appleAlbumFrame="https://embed.music.apple.com/ca/album/synthetic-album/1234567891?i=1234567892";
+assert.equal(appleMusicEmbedURL(appleSong),appleSongFrame);assert.equal(appleMusicEmbedURL(appleAlbumTrack),appleAlbumFrame);
+for(const invalid of ["https://music.apple.com.evil.invalid/ca/song/synthetic-song/1234567890","https://user@music.apple.com/ca/song/synthetic-song/1234567890","https://music.apple.com/ca/song/synthetic-song/1234567890?token=private","https://music.apple.com/ca/album/synthetic-album/1234567891","https://music.apple.com/ca/album/synthetic-album/1234567891?i=1234567892&i=1234567893","https://music.apple.com/ca/playlist/synthetic/1234567890","https://music.apple.com/ca/song/%2fescape/1234567890","https://music.apple.com/ca/song/%252fescape/1234567890","https://open.spotify.com/track/1234567890123456789012","https://music.apple.com/ca/song/synthetic-song/1234567890#private"])assert.equal(appleMusicEmbedURL(invalid),null,invalid);
 
 const dir = await mkdtemp(join(tmpdir(), "giver-follower-alerts-"));
 const db = new PGlite(join(dir, "db"));
@@ -105,6 +112,9 @@ try {
   assert.ok(!c.body.includes("NewArtistTrack123")&&!c.body.includes("NewCommentTrack123"));
   const d=(await queue("privateactor","Private tune","Private artist","https://soundcloud.com/artist/private-track")).post;
   const e=(await queue("blockedactor","Blocked tune","Blocked artist","https://music.apple.com/ca/album/song/12345678?i=87654321")).post;
+  await join("otheractor");await join("deniedactor");
+  const appleOne=(await queue("otheractor","Synthetic Apple song","Synthetic artist",appleSong)).post;
+  const appleTwo=(await queue("deniedactor","Synthetic Apple album track","Synthetic artist",appleAlbumTrack)).post;
   let list=(await inbox("viewer")).tracks;
   const va=list.find(t=>t.post.id===a.id),vb=list.find(t=>t.post.id===b.id),vc=list.find(t=>t.post.id===c.id);
   assert.ok(va&&vb&&vc);assert.equal(vc.artist,"Another band https://example.invalid/artist");assert.ok(!JSON.stringify(vc).includes("NewArtistTrack123")&&!JSON.stringify(vc).includes("NewCommentTrack123"));
@@ -124,7 +134,14 @@ try {
     const context=await browser.newContext({viewport:{width:390,height:844},isMobile:true,hasTouch:true});
     await context.addCookies([{name:"nl_session",value:tokens.newactor,url:base},{name:"nl_csrf",value:csrf,url:base}]);
     const external=[];
-    await context.route("**/*",r=>{if(new URL(r.request().url()).origin===base)return r.continue();external.push(r.request().url());return r.abort()});
+    const providerHeaders=[];
+    await context.route("**/*",async r=>{
+      const u=new URL(r.request().url());if(u.origin===base)return r.continue();
+      external.push(u.href);providerHeaders.push(await r.request().allHeaders());
+      // Only synthetic HTML, never contact Apple's service or retrieve music.
+      if(u.href===appleSongFrame||u.href===appleAlbumFrame)return r.fulfill({contentType:"text/html",body:"<!doctype html><html><body>Synthetic Apple Music player (no audio or media)</body></html>"});
+      return r.abort();
+    });
     const page=await context.newPage();await page.goto(base+"/cabins");
     await page.getByRole("link",{name:/The Jukebox/}).click();
     await page.getByRole("button",{name:"Join Music Cabin to add a song"}).click();
@@ -135,6 +152,32 @@ try {
     await page.getByText("Song queued!",{exact:true}).waitFor();
     await page.getByRole("heading",{name:"Mobile tune",exact:true}).waitFor();
     assert.equal(external.length,0,"No third party playback/requests when browsing");
+    assert.equal(await page.locator('iframe[title="Apple Music embedded player"]').count(),0);
+    const songCard=page.getByRole("heading",{name:"Synthetic Apple song",exact:true}).locator("..");
+    const albumCard=page.getByRole("heading",{name:"Synthetic Apple album track",exact:true}).locator("..");
+    await songCard.getByRole("button",{name:"Load Apple Music player"}).click();
+    await page.frameLocator('iframe[title="Apple Music embedded player"]').getByText("Synthetic Apple Music player (no audio or media)").waitFor();
+    let iframe=page.locator('iframe[title="Apple Music embedded player"]');
+    assert.equal(await iframe.count(),1);assert.equal(await iframe.getAttribute("src"),appleSongFrame);
+    assert.equal(await iframe.getAttribute("allow"),"encrypted-media; autoplay 'none'");
+    assert.equal(await iframe.getAttribute("referrerpolicy"),"no-referrer");
+    assert.ok(!(await iframe.getAttribute("sandbox")).includes("allow-top-navigation")&&!(await iframe.getAttribute("sandbox")).includes("allow-popups"));
+    assert.equal(external.length,1);assert.equal(providerHeaders[0].referer,undefined);assert.ok(!providerHeaders[0].cookie?.includes("nl_session"));
+    assert.ok(await songCard.getByRole("link",{name:/Listen on Apple Music/}).isVisible());
+    await songCard.getByRole("button",{name:"Close Apple Music player"}).click();
+    await iframe.waitFor({state:"detached"});assert.equal(external.length,1);
+    await albumCard.getByRole("button",{name:"Load Apple Music player"}).click();
+    await page.frameLocator('iframe[title="Apple Music embedded player"]').getByText("Synthetic Apple Music player (no audio or media)").waitFor();
+    assert.equal(await iframe.count(),1);assert.equal(await iframe.getAttribute("src"),appleAlbumFrame);
+    assert.equal(external.length,2);
+    await page.evaluate(()=>window.scrollTo(0,0));
+    await iframe.waitFor({state:"detached"});assert.equal(external.length,2,"offscreen player closes without auto-reload");
+    await albumCard.getByRole("button",{name:"Load Apple Music player"}).click();
+    await page.frameLocator('iframe[title="Apple Music embedded player"]').getByText("Synthetic Apple Music player (no audio or media)").waitFor();
+    await page.evaluate(()=>{Object.defineProperty(document,"hidden",{configurable:true,get:()=>true});document.dispatchEvent(new Event("visibilitychange"));});
+    await iframe.waitFor({state:"detached"});assert.equal(external.length,3,"background player closes without auto-reload");
+    await page.evaluate(()=>{Object.defineProperty(document,"hidden",{configurable:true,get:()=>false});document.dispatchEvent(new Event("visibilitychange"));});
+    assert.equal(await iframe.count(),0);assert.equal(external.length,3);
     await context.close();
     assert.ok((await inbox("newactor")).tracks.some(t=>t.title==="Mobile tune"));
   }
