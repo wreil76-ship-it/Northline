@@ -35,6 +35,7 @@ import CoreTransferable
                 youtubeEmbedsAvailable = false
                 activeYouTubeCard = nil
                 activeSocialVideoCard = nil
+                activeAppleMusicCard = nil
                 socialVideoConsent = member.flatMap { current in
                     current.agePolicy?.restricted == true ? nil : UserDefaults.standard.object(forKey: "giver-external-video-v1:" + current.id) as? Bool
                 } ?? false
@@ -65,6 +66,7 @@ import CoreTransferable
     @Published var activeYouTubeCard: UUID?
     @Published private(set) var youtubeAutoplayConsent = false
     @Published var activeSocialVideoCard: UUID?
+    @Published var activeAppleMusicCard: UUID?
     @Published private(set) var socialVideoConsent = false
     @Published private(set) var tikTokVideoConsent = false
 
@@ -1191,11 +1193,12 @@ struct PostTile: View {
     @State private var post: Post
     var didBlock: (Member) -> Void
     var didReply: () -> Void
-    init(model: AppModel, member: Member, post: Post, autoplayOnHome: Bool = false,
+    init(model: AppModel, member: Member, post: Post, autoplayOnHome: Bool = false, replyInitiallyOpen:Bool = false,
          didBlock: @escaping (Member) -> Void = { _ in }, didReply: @escaping () -> Void = {}) {
         self.model = model; self.member = member; sourcePost = post
         self.autoplayOnHome = autoplayOnHome
         _post = State(initialValue: post)
+        _replying = State(initialValue:replyInitiallyOpen)
         self.didBlock = didBlock; self.didReply = didReply
     }
     @State private var replying = false
@@ -2028,14 +2031,83 @@ struct JukeboxScreen: View {
     @State private var link = ""
     @State private var comment = ""
     @State private var status: String?
+    @State private var activeAppleKey:String?
+    @State private var discussionID:String?
+    @State private var restoreTrackID:String?
+    @State private var revealReplyID:String?
+    @State private var playerToken=UUID()
+    @State private var viewportSize:CGSize = .zero
+    @State private var presenceTab=UUID().uuidString.lowercased()
+    @State private var presenceSequence=0
+    @State private var activeCount:Int?
+    @State private var roomVisible=false
     private var tracks: [JukeboxTrack] {
-        (data?.tracks ?? []).filter { !model.deletedPostIDs.contains($0.post.id) && !hiddenAuthors.contains($0.post.author.id) }
+        (data?.tracks ?? []).filter { !model.deletedPostIDs.contains($0.post.id) && !hiddenAuthors.contains($0.post.author.id) && !model.blockedProfileIDs.contains($0.post.author.id) }
     }
     private var serverTime: Date { parsePostDate(data?.serverTime) ?? Date() }
+    private var activeTrack:JukeboxTrack? { tracks.first{$0.appleKey == activeAppleKey && $0.appleEmbed != nil} }
+    private var canPinPlayer:Bool { viewportSize.width >= 245 && viewportSize.height >= 285 }
     var body: some View {
+        GeometryReader { viewport in
+            VStack(spacing:0) {
+                if let track=activeTrack,let embed=track.appleEmbed,canPinPlayer,model.activeAppleMusicCard == playerToken {
+                    AppleMusicPinnedView(embed:embed,title:track.title,height:max(150,min(200,viewport.size.height-135)),close:closeApple)
+                        .id(track.appleKey)
+                    Divider()
+                }
+                ScrollViewReader { proxy in
+                    roomScroll
+                        .onChange(of:activeAppleKey) { old,new in
+                            Task { @MainActor in
+                                await Task.yield()
+                                if new != nil { proxy.scrollTo("jukebox-active-discussion",anchor:.top) }
+                                else if old != nil, let restoreTrackID { proxy.scrollTo("jukebox-track-" + restoreTrackID,anchor:.top); self.restoreTrackID=nil }
+                            }
+                        }
+                        .onChange(of:revealReplyID) { _,id in
+                            guard let id else{return}
+                            Task { @MainActor in
+                                await Task.yield()
+                                proxy.scrollTo("jukebox-reply-" + id,anchor:.top)
+                                if revealReplyID == id {revealReplyID=nil}
+                            }
+                        }
+                }
+            }
+            .onAppear { viewportSize=viewport.size }
+            .onChange(of:viewport.size) { _,size in
+                viewportSize=size
+                if activeAppleKey != nil && !canPinPlayer { closeApple();status="The screen is too small to keep the player visible. Close the keyboard or rotate and load it again." }
+            }
+        }.background(GiverColors.bg).navigationTitle("🎵 The Jukebox").navigationBarTitleDisplayMode(.inline)
+            .toolbar(.visible,for:.navigationBar)
+            .onAppear { roomVisible=true }
+            .task(id:phase) {
+                guard phase == .active,model.member?.id == member.id else{return}
+                roomVisible=true;sendPresence(.heartbeat);await load()
+                while !Task.isCancelled {
+                    do {try await Task.sleep(for:.seconds(30))}catch{return}
+                    guard !Task.isCancelled,phase == .active,roomVisible else{return}
+                    sendPresence(.heartbeat);await load()
+                }
+            }
+            .onChange(of:phase) { _,value in if value != .active { closeApple();sendPresence(.leave) } }
+            .onChange(of:model.activeAppleMusicCard) { _,value in if value != playerToken && activeAppleKey != nil { closeApple() } }
+            .onChange(of:model.member?.id) { _,_ in closeApple();activeCount=nil;presenceTab=UUID().uuidString.lowercased();presenceSequence=0 }
+            .onChange(of:model.member?.agePolicy?.access) { _,_ in closeApple();activeCount=nil;presenceTab=UUID().uuidString.lowercased();presenceSequence=0 }
+            .onChange(of:model.deletedPostIDs) { _,_ in revalidateSelection() }
+            .onChange(of:model.muteRevision) { _,_ in data=nil;closeApple();discussionID=nil;Task{await load()} }
+            .onDisappear { roomVisible=false;closeApple();sendPresence(.leave) }
+    }
+    private var roomScroll:some View {
         ScrollView {
             LazyVStack(alignment:.leading,spacing:12) {
-                Text("Share a song, discover an artist, take turns and talk music. Open a song on its own music service. Giv’er doesn't stream or store audio.").font(.footnote).foregroundStyle(GiverColors.muted)
+                if let track=activeTrack,model.activeAppleMusicCard == playerToken {
+                    presenceBadge
+                    discussion(track).id("jukebox-active-discussion")
+                }
+                Text("Share a song, discover an artist, take turns and talk music. Choose to load an individual Apple Music player, or open songs on their own music service. Nothing plays automatically or in sync with the queue. Giv’er doesn’t stream or store audio.").font(.footnote).foregroundStyle(GiverColors.muted)
+                if activeAppleKey == nil {presenceBadge}
                 Text("Five-minute feature slots · One turn per member · No repeats for three hours").font(.caption).foregroundStyle(GiverColors.muted)
                 if let issue { Text(issue).foregroundStyle(GiverColors.warning) }
                 if let status { Text(status).foregroundStyle(GiverColors.accent) }
@@ -2050,27 +2122,67 @@ struct JukeboxScreen: View {
                     if upcoming.isEmpty { Text("No songs waiting.").foregroundStyle(GiverColors.muted) }
                     ForEach(upcoming) { card($0) }
                     if data.cabin.joined { composer }
-                    else {
-                        Button("Join Music Cabin to add a song") { Task { await join() } }.disabled(busy)
-                    }
+                    else {Button("Join Music Cabin to add a song") {Task{await join()}}.disabled(busy)}
                     Text("Recently featured").font(.headline)
                     ForEach(past) { card($0) }
                 } else if issue == nil { ProgressView("Loading the Jukebox…") }
                 Button("Refresh") { Task { await load() } }.disabled(busy)
             }.padding(16)
-        }.background(GiverColors.bg).navigationTitle("🎵 The Jukebox").navigationBarTitleDisplayMode(.inline)
-            .toolbar(.visible,for:.navigationBar)
-            .task(id:phase) {
-                guard phase == .active else { return }
-                await load()
-                while !Task.isCancelled {
-                    do { try await Task.sleep(for:.seconds(30)) } catch { return }
-                    guard !Task.isCancelled else { return }
-                    await load()
-                }
+        }.scrollDismissesKeyboard(.interactively).refreshable {await load()}
+    }
+    private var presenceBadge:some View {
+        VStack(alignment:.leading,spacing:2) {
+            Text(activeCount.map{"Approximately \($0) active in Jukebox"} ?? "Jukebox activity unavailable")
+                .font(.caption.bold()).accessibilityIdentifier("jukebox-presence-count")
+            Text("Approximate foreground room activity, not listening. No names or history.")
+                .font(.caption2).foregroundStyle(GiverColors.muted)
+        }
+    }
+    private func sendPresence(_ action:JukeboxPresenceAction) {
+        guard model.member?.id == member.id,model.member?.agePolicy?.restricted != true,
+              (action == .leave ? presenceSequence > 0 : roomVisible && phase == .active),
+              presenceSequence < 9_007_199_254_740_991 else{return}
+        presenceSequence += 1
+        let sent=presenceSequence,input=JukeboxPresenceInput(tabId:presenceTab,sequence:presenceSequence,action:action)
+        if action == .leave {activeCount=nil}
+        Task {
+            do {
+                let count=try await model.api.jukeboxPresence(memberID:member.id,input:input)
+                guard action == .heartbeat,roomVisible,phase == .active,presenceSequence == sent,model.member?.id == member.id else{return}
+                activeCount=count
+            } catch {
+                if action == .heartbeat,roomVisible,phase == .active,presenceSequence == sent,model.member?.id == member.id {activeCount=nil}
             }
-            .refreshable { await load() }
-            .onChange(of:model.muteRevision) { _,_ in data=nil; Task { await load() } }
+        }
+    }
+    private func selectApple(_ track:JukeboxTrack) {
+        guard roomVisible,phase == .active,model.member?.id == member.id,model.member?.agePolicy?.restricted != true,
+              track.appleEmbed != nil,tracks.contains(where:{$0.appleKey == track.appleKey && $0.appleEmbed != nil}) else{return}
+        guard canPinPlayer else{status="The screen is too small to keep the player visible. Close the keyboard or rotate and load it again.";return}
+        if activeAppleKey == nil {restoreTrackID=track.id}
+        model.activeAppleMusicCard=playerToken
+        model.activeSocialVideoCard=nil;model.activeYouTubeCard=nil
+        activeAppleKey=track.appleKey
+    }
+    private func closeApple() {
+        activeAppleKey=nil
+        if model.activeAppleMusicCard == playerToken {model.activeAppleMusicCard=nil}
+    }
+    private func revalidateSelection() {
+        if activeAppleKey != nil && activeTrack == nil {closeApple()}
+        if let discussionID,!tracks.contains(where:{$0.id == discussionID && $0.validDiscussionTrack}) {self.discussionID=nil}
+    }
+    private func discussion(_ track:JukeboxTrack)->some View {
+        JukeboxTrackDiscussion(model:model,member:member,track:track,onOwnReply:{id in
+            guard roomVisible,phase == .active else{return}
+            revealReplyID=id
+        },onBlocked:{author in
+            hiddenAuthors.insert(author.id);revalidateSelection();Task{await load()}
+        },onUnavailable:{
+            if discussionID == track.id {discussionID=nil}
+            if activeAppleKey == track.appleKey {closeApple()}
+            status="This track discussion is no longer available."
+        }).id(track.id)
     }
     private var composer: some View {
         VStack(alignment:.leading,spacing:10) {
@@ -2098,22 +2210,36 @@ struct JukeboxScreen: View {
                 Link("Listen on " + track.provider + " ↗",destination:url).font(.subheadline.bold())
                     .accessibilityHint("Opens the music service")
             }
-            PostTile(model:model,member:member,post:track.post,didBlock:{author in
-                hiddenAuthors.insert(author.id); Task { await load() }
-            })
+            if track.appleEmbed != nil,activeAppleKey != track.appleKey {
+                Text("Load Apple’s player only if you choose. Apple may receive your IP address, device details, selected track and playback activity, and use its own cookies/account. Signed-out listeners may hear a short preview; eligible subscribers may listen in full if Apple allows it. Giv’er does not send your account credentials.").font(.caption).foregroundStyle(GiverColors.muted)
+                Button("Load Apple Music player") {selectApple(track)}.buttonStyle(.borderedProminent)
+                    .accessibilityIdentifier("load-apple-music-player")
+            }
+            if activeAppleKey == track.appleKey {Text("Selected in the pinned player above.").font(.caption).foregroundStyle(GiverColors.muted)}
+            else if activeAppleKey == nil,discussionID == track.id {discussion(track)}
+            else {
+                if activeAppleKey == nil,track.validDiscussionTrack {
+                    Button("Discuss song here") {discussionID=track.id}.buttonStyle(.bordered)
+                        .accessibilityIdentifier("discuss-jukebox-song")
+                }
+                PostTile(model:model,member:member,post:track.post,didBlock:{author in
+                    hiddenAuthors.insert(author.id);revalidateSelection();Task{await load()}
+                })
+            }
         }.padding(12).background(GiverColors.panel,in:RoundedRectangle(cornerRadius:12))
+            .id("jukebox-track-" + track.id)
     }
     private func load() async {
         let request=UUID();requestID=request
         do {
             let r=try await model.api.jukebox()
-            guard !Task.isCancelled,requestID==request,model.member?.id==member.id else{return}
-            data=r;issue=nil
+            guard !Task.isCancelled,requestID==request,model.member?.id==member.id,phase == .active else{return}
+            data=r;issue=nil;revalidateSelection()
         } catch {
             guard !Task.isCancelled,requestID==request,model.member?.id==member.id else{return}
-            data=nil
-            if (error as? APIError)?.status==401 { model.present(error) }
-            else { issue="The Jukebox is unavailable right now. Try Refresh." }
+            data=nil;closeApple();discussionID=nil
+            if (error as? APIError)?.status==401 {model.present(error)}
+            else {issue="The Jukebox is unavailable right now. Try Refresh."}
         }
     }
     private func join() async {
@@ -2134,6 +2260,69 @@ struct JukeboxScreen: View {
                 if (error as? APIError)?.status==401 { model.present(error) }
                 else{issue=error.localizedDescription}
             }
+        }
+    }
+}
+
+private struct JukeboxTrackDiscussion:View {
+    @ObservedObject var model:AppModel
+    let member:Member
+    let track:JukeboxTrack
+    let onOwnReply:(String)->Void
+    let onBlocked:(Member)->Void
+    let onUnavailable:()->Void
+    @Environment(\.scenePhase) private var phase
+    @State private var thread:ThreadResponse?
+    @State private var issue:String?
+    @State private var requestID=UUID()
+    @State private var replyIDsBeforeOwnPost:Set<String>?
+    var body:some View {
+        VStack(alignment:.leading,spacing:8) {
+            Text("Discuss this song").font(.headline).accessibilityIdentifier("jukebox-discussion-title")
+            Text(track.title + " · Replies stay with this track in the Music Cabin.").font(.caption).foregroundStyle(GiverColors.muted)
+            if let thread {
+                PostTile(model:model,member:member,post:thread.post,replyInitiallyOpen:true,didBlock:{author in onBlocked(author);onUnavailable()},didReply:{
+                    replyIDsBeforeOwnPost=Set(thread.replies.map(\.id))
+                    Task{await refresh()}
+                })
+                Text("Replies").font(.subheadline.bold())
+                if thread.replies.isEmpty {Text("No replies yet. Start the conversation.").font(.caption).foregroundStyle(GiverColors.muted)}
+                ForEach(thread.replies.filter{!model.deletedPostIDs.contains($0.id)}) {reply in
+                    PostTile(model:model,member:member,post:reply,didBlock:{author in onBlocked(author);Task{await refresh()}},didReply:{Task{await refresh()}})
+                        .id("jukebox-reply-" + reply.id)
+                }
+            }else if let issue{Text(issue).font(.caption).foregroundStyle(GiverColors.warning)}
+            else{ProgressView("Loading discussion…")}
+        }.padding(12).background(GiverColors.panel,in:RoundedRectangle(cornerRadius:12))
+            .task(id:phase) {
+                guard phase == .active else{return}
+                await refresh()
+                while !Task.isCancelled {
+                    do{try await Task.sleep(for:.seconds(30))}catch{return}
+                    guard !Task.isCancelled else{return}
+                    await refresh()
+                }
+            }
+            .onChange(of:model.deletedPostIDs) { _,ids in if ids.contains(track.id){onUnavailable()} }
+            .onDisappear{requestID=UUID();thread=nil;replyIDsBeforeOwnPost=nil}
+    }
+    private func refresh() async {
+        let request=UUID();requestID=request
+        guard model.member?.id == member.id,phase == .active,track.validDiscussionTrack else{return}
+        do {
+            let result=try await model.api.thread(track.id)
+            guard !Task.isCancelled,requestID == request,model.member?.id == member.id,phase == .active else{return}
+            guard JukeboxDiscussionPolicy.matchesTrack(result.post,id:track.id) else{thread=nil;onUnavailable();return}
+            let direct=JukeboxDiscussionPolicy.directReplies(result.replies,id:track.id)
+            thread=ThreadResponse(post:result.post,parent:nil,replies:direct)
+            issue=nil
+            if let prior=replyIDsBeforeOwnPost,let ownReply=direct.last(where:{$0.author.id == member.id && !prior.contains($0.id)}) {
+                replyIDsBeforeOwnPost=nil
+                onOwnReply(ownReply.id)
+            }
+        }catch {
+            guard !Task.isCancelled,requestID == request,model.member?.id == member.id else{return}
+            thread=nil;issue="This discussion is unavailable.";onUnavailable()
         }
     }
 }
@@ -4074,6 +4263,7 @@ final class GiverPreviewProtocol: URLProtocol, @unchecked Sendable {
     private static var previewPrivacy:[String:Any] = ["visibility":"public","mentionPolicy":"everyone","replyPolicy":"everyone","dmPolicy":"following","hideFollowLists":false,"searchIndexable":true]
     private static var pendingHandles:Set<String> = ["mayar","marcqc"]
     private static var previewKeywords:[[String:String]] = []
+    private static var previewMusicReply=false
     private static func privacy() -> [String:Any] { profileLock.lock(); defer { profileLock.unlock() }; return previewPrivacy }
     private static func details() -> ProfileDetailsInput {
         profileLock.lock(); defer { profileLock.unlock() }; return previewDetails
@@ -4117,6 +4307,7 @@ final class GiverPreviewProtocol: URLProtocol, @unchecked Sendable {
         let privacyPreview = ProcessInfo.processInfo.arguments.contains("--giver-preview-privacy") || ProcessInfo.processInfo.arguments.contains("--giver-preview-profile-safety")
         let piiPreview = ProcessInfo.processInfo.arguments.contains("--giver-preview-pii-confirmation")
         let keywordsPreview = ProcessInfo.processInfo.arguments.contains("--giver-preview-muted-keywords")
+        let jukeboxPreview = ProcessInfo.processInfo.arguments.contains("--giver-preview-jukebox-apple")
         let adminPreview = ProcessInfo.processInfo.arguments.contains("--giver-preview-admin")
         let ineligiblePreview = ProcessInfo.processInfo.arguments.contains("--giver-preview-ineligible")
         let declarePreview = ProcessInfo.processInfo.arguments.contains("--giver-preview-age-declare")
@@ -4131,6 +4322,15 @@ final class GiverPreviewProtocol: URLProtocol, @unchecked Sendable {
         }
         let maya: [String: Any] = ["id":"demo-maya","handle":"mayar","displayName":"Maya R.","founderBadge":true,"avatarColor":"#417d68","province":"Ontario"]
         let marc: [String: Any] = ["id":"demo-marc","handle":"marcqc","displayName":"Marc T.","founderBadge":false,"avatarColor":"#426e9f","province":"Québec", "followStatus": "accepted"]
+        let musicCabin:[String:Any]=["id":"music","name":"Music","description":"Synthetic Music Cabin","icon":"🎵","joined":true]
+        let musicTrackID="00000000-0000-4000-8000-000000000201"
+        let musicPost:[String:Any]=["id":musicTrackID,"body":"Fixture track conversation","author":maya,"likeCount":0,"replyCount":1,"createdAt":now,"cabinId":"music","cabinName":"Music"]
+        let musicReply:[String:Any]=["id":"00000000-0000-4000-8000-000000000202","body":"Direct reply fixture","author":marc,"likeCount":0,"replyCount":0,"createdAt":now,"replyToId":musicTrackID,"cabinId":"music","cabinName":"Music"]
+        let unrelatedReply:[String:Any]=["id":"00000000-0000-4000-8000-000000000203","body":"Unrelated reply fixture","author":marc,"likeCount":0,"replyCount":0,"createdAt":now,"replyToId":musicTrackID,"cabinId":"books","cabinName":"Books"]
+        let newMusicReply:[String:Any]=["id":"00000000-0000-4000-8000-000000000204","body":"A synthetic Jukebox reply","author":owner,"likeCount":0,"replyCount":0,"createdAt":now,"replyToId":musicTrackID,"cabinId":"music","cabinName":"Music"]
+        let musicNow=ISO8601DateFormatter().string(from:Date())
+        let musicEnd=ISO8601DateFormatter().string(from:Date().addingTimeInterval(180))
+        let musicTrack:[String:Any]=["title":"Synthetic track","artist":"Fixture artist","link":"https://music.apple.com/ca/song/synthetic-fixture/12345","provider":"Apple Music","startsAt":now,"endsAt":musicEnd,"post":musicPost]
         var first: [String: Any] = [
             "id":"00000000-0000-4000-8000-000000000001","body":authorRepairPreview ? PublicShareProtection.placeholder : (opaqueViewerPreview ? "Shared clip: https://www.facebook.com/share/r/PrivateViewerToken123/" : (socialVideoPreview ? (tikTokPreview ? "Shared clip: https://www.tiktok.com/@synthetic/video/1234567890123456789" : "Shared clip: https://www.facebook.com/reel/123456789/") : (youtubePreview ? "A shared video for the Campfire: https://youtu.be/dQw4w9WgXcQ" : "Good morning, Giv’er! 🇨🇦 What’s everybody up to today?"))),
             "author":authorRepairPreview ? owner : maya,"likeCount":12,"replyCount":3,"viewCount":42,"boostCount":2,"createdAt":now,"province":"Ontario"
@@ -4187,6 +4387,27 @@ final class GiverPreviewProtocol: URLProtocol, @unchecked Sendable {
                 if removed { data = ["ok":true] } else { status = 404; data = ["error":"No pending request."] }
             } else if input["action"] == "block" { data = ["blocked":true] }
             else { status = 400; data = ["error":"Unknown synthetic action."] }
+        case "/api/cabins" where jukeboxPreview:
+            data=["cabins":[musicCabin]]
+        case "/api/jukebox" where jukeboxPreview:
+            data=["cabin":musicCabin,"tracks":[musicTrack],"serverTime":musicNow]
+        case "/api/jukebox/presence" where jukeboxPreview:
+            let input=(try? JSONSerialization.jsonObject(with:requestBytes()) as? [String:Any]) ?? [:]
+            if Set(input.keys) == Set(["tabId","sequence","action"]),let tab=input["tabId"] as? String,
+               UUID(uuidString:tab) != nil,let sequence=input["sequence"] as? Int,sequence>0,
+               ["heartbeat","leave"].contains(input["action"] as? String ?? "") {data=["activeCount":3]}
+            else{status=400;data=["error":"Invalid synthetic presence."]}
+        case "/api/posts/00000000-0000-4000-8000-000000000201" where jukeboxPreview:
+            Self.profileLock.lock();let replied=Self.previewMusicReply;Self.profileLock.unlock()
+            var post=musicPost
+            if replied {post["replyCount"]=2}
+            data=["post":post,"parent":NSNull(),"replies":replied ? [musicReply,unrelatedReply,newMusicReply] : [musicReply,unrelatedReply]]
+        case "/api/posts" where jukeboxPreview && request.httpMethod == "POST":
+            let input=(try? JSONSerialization.jsonObject(with:requestBytes()) as? [String:Any]) ?? [:]
+            if input["replyToId"] as? String == musicTrackID,input["body"] as? String == "A synthetic Jukebox reply",input["cabinId"] == nil {
+                Self.profileLock.lock();Self.previewMusicReply=true;Self.profileLock.unlock()
+                data=["ok":true]
+            }else{status=400;data=["error":"Unexpected synthetic discussion write."]}
         case "/api/keywords" where keywordsPreview:
             if request.httpMethod == "POST",
                let input = try? JSONSerialization.jsonObject(with:requestBytes()) as? [String:String],

@@ -174,6 +174,66 @@ struct Cabin: Decodable, Identifiable {
 struct CabinDirectoryResponse: Decodable { let cabins: [Cabin] }
 struct CabinFeedResponse: Decodable { let cabin: Cabin; let posts: [Post] }
 struct CabinMembershipResponse: Decodable { let cabin: Cabin }
+/// Only reconstruct the official Apple single-track iframe from the same
+/// canonical public song or album-track link accepted by the website.
+struct AppleMusicEmbed: Equatable, Sendable {
+    let source: URL
+    let frame: URL
+    init?(_ raw: String) {
+        guard raw.utf16.count <= 500, let parts=URLComponents(string:raw),
+              parts.scheme?.lowercased() == "https", parts.host?.lowercased() == "music.apple.com",
+              parts.user == nil,parts.password == nil,parts.port == nil,parts.fragment == nil,
+              !(parts.percentEncodedHost?.contains("%") ?? true), let source=parts.url else{return nil}
+        let path=parts.percentEncodedPath
+        let pattern = #"^/([a-z]{2})/(song|album)/((?:[A-Za-z0-9._-]|%[0-9A-Fa-f]{2}){1,150})/([0-9]{4,20})$"#
+        guard let expression=try? NSRegularExpression(pattern:pattern),
+              let match=expression.firstMatch(in:path,range:NSRange(path.startIndex...,in:path)),
+              match.range.length == (path as NSString).length,
+              let typeRange=Range(match.range(at:2),in:path),let slugRange=Range(match.range(at:3),in:path),
+              let slug=String(path[slugRange]).removingPercentEncoding,!slug.isEmpty,slug != ".",slug != "..",
+              !slug.unicodeScalars.contains(where:{"/\\?#%".unicodeScalars.contains($0) || $0.value < 32 || $0.value == 127}) else{return nil}
+        let type=String(path[typeRange]),entries=parts.queryItems ?? []
+        var embed=URLComponents()
+        embed.scheme="https"; embed.host="embed.music.apple.com"; embed.percentEncodedPath=path
+        if type == "song" { guard entries.isEmpty else{return nil} }
+        else {
+            guard entries.count == 1,entries[0].name == "i",let track=entries[0].value,
+                  track.range(of:"^[0-9]{4,20}$",options:.regularExpression) != nil else{return nil}
+            embed.queryItems=[.init(name:"i",value:track)]
+        }
+        guard let frame=embed.url else{return nil}
+        self.source=source; self.frame=frame
+    }
+    static let shellURL=URL(string:"https://joingiver.ca/native-jukebox-player")!
+    var playerHTML:String {
+        let src=frame.absoluteString.replacingOccurrences(of:"&",with:"&amp;")
+        return """
+        <!doctype html><html><head><meta charset="utf-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <meta name="referrer" content="no-referrer">
+        <meta http-equiv="Content-Security-Policy" content="default-src 'none'; frame-src https://embed.music.apple.com; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+        <style>html,body,iframe{width:100%;height:100%;margin:0;border:0;display:block;background:transparent}</style>
+        </head><body><iframe title="Apple Music embedded player" src="\(src)" referrerpolicy="no-referrer"
+        sandbox="allow-scripts allow-same-origin allow-forms" allow="encrypted-media; autoplay 'none'"></iframe></body></html>
+        """
+    }
+    func allowsChildNavigation(_ url:URL)->Bool {
+        if url.absoluteString == "about:blank" {return true}
+        guard let parts=URLComponents(url:url,resolvingAgainstBaseURL:false),parts.scheme == "https",parts.host == "embed.music.apple.com",parts.user == nil,parts.password == nil,parts.port == nil,parts.fragment == nil else{return false}
+        return url.absoluteString == frame.absoluteString
+    }
+}
+enum JukeboxPresenceAction:String,Encodable,Sendable,Equatable {case heartbeat,leave}
+struct JukeboxPresenceInput:Encodable,Sendable {
+    let tabId:String
+    let sequence:Int
+    let action:JukeboxPresenceAction
+    var valid:Bool {
+        tabId.range(of:"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-4[0-9a-fA-F]{3}-[89aAbB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$",options:.regularExpression) != nil &&
+        sequence > 0 && sequence <= 9_007_199_254_740_991
+    }
+}
+struct JukeboxPresenceReceipt:Decodable,Sendable {let activeCount:Int}
 struct JukeboxTrack: Decodable, Identifiable {
     let title, artist, link, provider, startsAt, endsAt: String
     let post: Post
@@ -187,6 +247,22 @@ struct JukeboxTrack: Decodable, Identifiable {
         return url
     }
     var externalURL: URL? { Self.authorizedLink(link) }
+    var validDiscussionTrack:Bool {
+        UUID(uuidString:post.id) != nil && post.cabinId == "music" && post.replyToId == nil && post.hidden != true && post.removed != true
+    }
+    var appleEmbed:AppleMusicEmbed? {
+        guard provider == "Apple Music",validDiscussionTrack else{return nil}
+        return AppleMusicEmbed(link)
+    }
+    var appleKey:String { post.id + "|" + link }
+}
+enum JukeboxDiscussionPolicy {
+    static func matchesTrack(_ post:Post,id:String)->Bool {
+        post.id == id && post.cabinId == "music" && post.replyToId == nil && post.hidden != true && post.removed != true
+    }
+    static func directReplies(_ replies:[Post],id:String)->[Post] {
+        replies.filter{$0.replyToId == id && $0.cabinId == "music" && $0.removed != true}
+    }
 }
 struct JukeboxResponse: Decodable { let cabin: Cabin; let tracks: [JukeboxTrack]; let serverTime: String }
 enum MediaReviewState: Equatable {
@@ -961,6 +1037,19 @@ private final class NoRedirects: NSObject, URLSessionTaskDelegate, Sendable {
         guard generation == sessionGeneration, !Task.isCancelled else { throw CancellationError() }
         guard result.cabin.id == "music" else { throw URLError(.cannotDecodeContentData) }
         return result
+    }
+    func jukeboxPresence(memberID:String,input:JukeboxPresenceInput) async throws -> Int {
+        guard input.valid else{throw APIError(status:400,message:"Invalid Jukebox presence request.")}
+        try Task.checkCancellation()
+        if csrf == nil {_ = try await viewer()}
+        guard viewerID == memberID,viewerAgeAccess != .declare,viewerAgeAccess != .ineligible else {
+            throw APIError(status:403,message:"Sign in to continue.")
+        }
+        let generation=sessionGeneration
+        let result:JukeboxPresenceReceipt=try await write("/api/jukebox/presence",input)
+        guard generation == sessionGeneration,viewerID == memberID,!Task.isCancelled else{throw CancellationError()}
+        guard (0...4096).contains(result.activeCount) else{throw URLError(.cannotDecodeContentData)}
+        return result.activeCount
     }
     func queueSong(title:String,artist:String,link:String,comment:String) async throws {
         let title = try protectedPublicText(title), artist = try protectedPublicText(artist)

@@ -161,6 +161,55 @@ final class ProfileEditorUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Follow request approved."].waitForExistence(timeout:15))
         XCTAssertFalse(approve.exists)
     }
+    @MainActor func testJukeboxManualApplePlayerStaysVisibleWithDiscussionAndPresence() {
+        let app=XCUIApplication()
+        app.launchArguments=["--giver-preview","--giver-preview-jukebox-apple"]
+        app.launch()
+        let cabins=app.buttons.matching(NSPredicate(format:"label CONTAINS %@","Cabins")).firstMatch
+        XCTAssertTrue(cabins.waitForExistence(timeout:20))
+        cabins.tap()
+        let jukebox=app.buttons.matching(NSPredicate(format:"label CONTAINS %@","The Jukebox")).firstMatch
+        XCTAssertTrue(jukebox.waitForExistence(timeout:15))
+        jukebox.tap()
+        let presence=app.staticTexts["jukebox-presence-count"].firstMatch
+        XCTAssertTrue(presence.waitForExistence(timeout:15))
+        XCTAssertEqual(presence.label,"Approximately 3 active in Jukebox")
+        let load=app.buttons["load-apple-music-player"].firstMatch
+        XCTAssertTrue(load.waitForExistence(timeout:15))
+        XCTAssertFalse(app.webViews.staticTexts["Synthetic Apple Music player (no remote audio)"].exists)
+        if !load.isHittable {app.swipeUp()}
+        load.tap()
+        let player=app.webViews.staticTexts["Synthetic Apple Music player (no remote audio)"].firstMatch
+        XCTAssertTrue(player.waitForExistence(timeout:15))
+        let close=app.buttons.matching(NSPredicate(format:"identifier == %@ OR label == %@","apple-music-close","Close Apple Music player")).firstMatch
+        XCTAssertTrue(close.waitForExistence(timeout:10) && close.isHittable)
+        let originalY=player.frame.minY
+        XCTAssertTrue(app.staticTexts["jukebox-discussion-title"].waitForExistence(timeout:15))
+        // Scroll only the lower discussion, never the pinned player.
+        let roomBottom=app.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.83))
+        let roomTop=app.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.45))
+        roomBottom.press(forDuration:0.08,thenDragTo:roomTop)
+        XCTAssertTrue(player.exists && player.isHittable)
+        XCTAssertEqual(player.frame.minY,originalY,accuracy:6)
+        let direct=app.staticTexts.containing(NSPredicate(format:"label CONTAINS %@","Direct reply fixture")).firstMatch
+        if !direct.exists {roomBottom.press(forDuration:0.08,thenDragTo:roomTop)}
+        XCTAssertTrue(direct.waitForExistence(timeout:8))
+        XCTAssertFalse(app.staticTexts.containing(NSPredicate(format:"label CONTAINS %@","Unrelated reply fixture")).firstMatch.exists)
+        let reply=app.textViews["Reply text"].firstMatch
+        XCTAssertTrue(reply.waitForExistence(timeout:10))
+        // XCTest can scroll this exact editor into the discussion viewport.
+        reply.tap();reply.typeText("A synthetic Jukebox reply")
+        let publish=app.buttons["publish-public-draft"].firstMatch
+        XCTAssertTrue(publish.waitForExistence(timeout:10) && publish.isEnabled)
+        publish.tap()
+        let posted=app.staticTexts.containing(NSPredicate(format:"label CONTAINS %@","A synthetic Jukebox reply")).firstMatch
+        XCTAssertTrue(posted.waitForExistence(timeout:20))
+        XCTAssertTrue(posted.isHittable,"The new direct reply is revealed in the discussion after posting")
+        XCTAssertTrue(player.exists && player.isHittable)
+        XCTAssertTrue(close.exists && close.isHittable)
+        close.tap()
+        XCTAssertTrue(player.waitForNonExistence(timeout:10))
+    }
     @MainActor func testFourPhotoGalleryStartsAtTappedIndexAndKeepsFeedPosition() {
         let app = XCUIApplication()
         app.launchArguments = ["--giver-preview","--giver-preview-photo-gallery"]
@@ -169,6 +218,23 @@ final class ProfileEditorUITests: XCTestCase {
         XCTAssertTrue(second.waitForExistence(timeout:20))
         if !second.isHittable { app.swipeUp() }
         XCTAssertTrue(second.isHittable)
+        // All four image buttons must finish loading before measuring layout.
+        let fourth=app.buttons["gallery-thumbnail-4"].firstMatch
+        if !fourth.isHittable {
+            app.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.78))
+                .press(forDuration:0.08,thenDragTo:app.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.48)))
+        }
+        for index in 1...4 {
+            XCTAssertTrue(app.buttons["gallery-thumbnail-\(index)"].firstMatch.waitForExistence(timeout:10))
+        }
+        XCTAssertTrue(second.isHittable)
+        var stable=false
+        for _ in 0..<12 {
+            let previousY=second.frame.minY
+            RunLoop.current.run(until:Date().addingTimeInterval(0.45))
+            if abs(second.frame.minY-previousY)<0.5 {stable=true;break}
+        }
+        XCTAssertTrue(stable,"Wait for the feed and loaded thumbnails to settle before opening the viewer")
         let originalY=second.frame.minY
         second.tap()
         let count=app.staticTexts["gallery-page-count"].firstMatch
