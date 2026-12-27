@@ -42,6 +42,11 @@ function HomeInner({ me }: { me: Me }) {
   const [loading, setLoading] = useState(true);
   const [feedRevision, setFeedRevision] = useState(0);
   const [posts, setPosts] = useState<Post[]>([]);
+  const [nextCursor,setNextCursor]=useState<string|null>(null);
+  const [loadingMore,setLoadingMore]=useState(false);
+  const [moreError,setMoreError]=useState("");
+  const moreRequest=useRef<AbortController|null>(null);
+  const feedGeneration=useRef(0);
   const [error, setError] = useState("");
   const [followStatus, setFollowStatus] = useState<Record<string, FollowStatus>>({});
   const [following, setFollowing] = useState<Set<string>>(new Set());
@@ -102,28 +107,63 @@ function HomeInner({ me }: { me: Me }) {
     router.replace(query ? `/?${query}` : "/", { scroll: false });
   }
 
-  useEffect(() => {
-    const controller = new AbortController();
+  function pageQuery(cursor?:string) {
     const query = new URLSearchParams({ tab: tab === "campfire" ? "latest" : tab });
     if (canadaOnly) query.set("scope", "canada");
     if (location) query.set("location", location);
+    if(cursor)query.set("cursor",cursor);
+    return "/api/feed?"+query.toString();
+  }
+  function arrange(page:Post[]) {
+    if (tab !== "campfire") return page;
+    const stored=readCampfireSeen(readLocal(seenKey(me.id)));
+    const memory=readCampfireSeen(JSON.stringify([...seenInMemory.current]));
+    return orderCampfire(page,new Set([...memory.keys(),...stored.keys()]));
+  }
+  useEffect(() => {
+    const controller = new AbortController();
+    const generation=++feedGeneration.current;
+    moreRequest.current?.abort();moreRequest.current=null;
+    setNextCursor(null);setLoadingMore(false);setMoreError("");
     setLoading(true);
     setError("");
-    api<{ posts: Post[] }>(`/api/feed?${query.toString()}`, { signal: controller.signal })
-      .then(({ posts }) => {
-        if (controller.signal.aborted) return;
-        if (tab !== "campfire") { setPosts(posts); return; }
-        const stored = readCampfireSeen(readLocal(seenKey(me.id)));
-        const memory = readCampfireSeen(JSON.stringify([...seenInMemory.current]));
-        const seen = new Set([...memory.keys(), ...stored.keys()]);
-        setPosts(orderCampfire(posts, seen));
+    api<{posts:Post[];nextCursor?:string|null}>(pageQuery(),{signal:controller.signal,cache:"no-store"})
+      .then(result=>{
+        if(controller.signal.aborted||generation!==feedGeneration.current)return;
+        setPosts(arrange(result.posts));setNextCursor(result.nextCursor??null);
       })
       .catch((err: Error) => {
-        if (!controller.signal.aborted) { setPosts([]); setError(err.message); }
+        if (!controller.signal.aborted&&generation===feedGeneration.current) { setPosts([]); setError(err.message); }
       })
-      .finally(() => { if (!controller.signal.aborted) setLoading(false); });
-    return () => controller.abort();
+      .finally(() => { if (!controller.signal.aborted&&generation===feedGeneration.current) setLoading(false); });
+    return () => {controller.abort();moreRequest.current?.abort();moreRequest.current=null;};
   }, [me.id, tab, location, canadaOnly, feedRevision]);
+
+  async function loadMore(){
+    if(!nextCursor||moreRequest.current||loading)return;
+    const controller=new AbortController(),generation=feedGeneration.current;
+    moreRequest.current=controller;setLoadingMore(true);setMoreError("");
+    try{
+      const result=await api<{posts:Post[];nextCursor?:string|null}>(pageQuery(nextCursor),{signal:controller.signal,cache:"no-store"});
+      if(controller.signal.aborted||generation!==feedGeneration.current)return;
+      const page=arrange(result.posts);
+      setPosts(current=>{
+        const eventKey=(post:Post)=>post.id+":"+(post.boostedBy??"");
+        const existing=new Set(current.map(eventKey));
+        const existingBoosts=new Set(current.filter(post=>post.boostedBy).map(post=>post.id));
+        return [...current,...page.filter(post=>{
+          const key=eventKey(post);
+          if(existing.has(key)||(!post.boostedBy&&existingBoosts.has(post.id)))return false;
+          existing.add(key);if(post.boostedBy)existingBoosts.add(post.id);return true;
+        })];
+      });
+      setNextCursor(result.nextCursor??null);
+    }catch(err){
+      if(!controller.signal.aborted&&generation===feedGeneration.current)setMoreError((err as Error).message);
+    }finally{
+      if(moreRequest.current===controller){moreRequest.current=null;setLoadingMore(false);}
+    }
+  }
 
   useEffect(() => {
     if (tab !== "campfire" || loading || !feed.current || !("IntersectionObserver" in window)) return;
@@ -183,7 +223,7 @@ function HomeInner({ me }: { me: Me }) {
         </form>
         {tab === "campfire" ? (
           <div className="row">
-            <p className="small muted">Recent posts you haven’t seen here come first. What you’ve seen stays in this browser.</p>
+            <p className="small muted">Within each batch, recent posts you haven’t seen come first. What you’ve seen stays in this browser.</p>
             <button className="ghost" type="button" disabled={loading} onClick={() => setFeedRevision((value) => value + 1)}>Refresh</button>
           </div>
         ) : null}
@@ -227,6 +267,11 @@ function HomeInner({ me }: { me: Me }) {
           />
         ))}
       </div>
+      {!loading&&nextCursor?<div className="panel stack">
+        {moreError?<p className="error" role="alert">{moreError}</p>:null}
+        <button className="ghost" type="button" disabled={loadingMore} onClick={()=>void loadMore()}>{loadingMore?"Loading more…":moreError?"Try loading more again":"Load more posts"}</button>
+        {moreError?<button className="ghost" type="button" onClick={()=>{if(window.confirm("Refresh this feed? This replaces the loaded pages with the newest posts."))setFeedRevision(value=>value+1);}}>Refresh feed</button>:null}
+      </div>:!loading&&!error&&posts.length?<p className="panel small muted">No older posts in this view right now.</p>:null}
     </>
   );
 }
