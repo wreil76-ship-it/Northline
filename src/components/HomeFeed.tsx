@@ -91,6 +91,17 @@ function HomeInner({ me }: { me: Me }) {
     router.replace(query ? `/\?${query}` : "/", { scroll: false });
   }
 
+  function setLocation(value: string) {
+    const next = new URLSearchParams(params?.toString());
+    next.delete("province");
+    next.delete("scope");
+    const selected = value.trim();
+    if (selected) next.set("location", selected);
+    else next.delete("location");
+    const query = next.toString();
+    router.replace(query ? `/?${query}` : "/", { scroll: false });
+  }
+
   useEffect(() => {
     const controller = new AbortController();
     const query = new URLSearchParams({ tab: tab === "campfire" ? "latest" : tab });
@@ -158,6 +169,18 @@ function HomeInner({ me }: { me: Me }) {
           <button type="button" onClick={() => router.push("/cabins")}>🛖 Cabins</button>
           {location ? <span className="badge">{location}</span> : null}
         </div>
+        <form key={location || "anywhere"} className="home-location-filter" onSubmit={(event) => {
+          event.preventDefault();
+          const value = new FormData(event.currentTarget).get("location");
+          setLocation(typeof value === "string" ? value : "");
+        }}>
+          <label htmlFor="home-location">Filter by city, region or country (optional)</label>
+          <div className="row">
+            <input id="home-location" name="location" className="field" defaultValue={location}
+              placeholder="Anywhere" maxLength={40} />
+            <button type="submit" className="ghost">Apply location</button>
+          </div>
+        </form>
         {tab === "campfire" ? (
           <div className="row">
             <p className="small muted">Recent posts you haven’t seen here come first. What you’ve seen stays in this browser.</p>
