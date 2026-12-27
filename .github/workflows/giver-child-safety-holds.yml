@@ -20,4 +20,5 @@ jobs:
         with:
           node-version: '24'
       - run: npm ci && npm run typecheck && npm run build
+      - run: command -v ffmpeg || (sudo apt-get update && sudo apt-get install -y ffmpeg)
       - run: node scripts/verify-child-safety-holds.mjs

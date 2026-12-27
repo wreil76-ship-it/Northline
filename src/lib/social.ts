@@ -682,6 +682,10 @@ export async function createPost(opts: {
   }
 
   const inserted = await withTransaction(async query => {
+    for(const ref of [...new Set([opts.replyToId,opts.quoteOfId].filter((id):id is string=>Boolean(id)))].sort()){
+      const [target]=await query("select id from posts where id=$1 and not safety_quarantined and not hidden and not removed for update",[ref]);
+      if(!target)return {id:null,targetUnavailable:true};
+    }
     if (cabinId && !opts.replyToId) {
       const [membership] = await query("select 1 from cabin_members where cabin_id=$1 and user_id=$2 for key share",[cabinId,opts.author.id]);
       if (!membership) return {id:null};
@@ -724,6 +728,7 @@ export async function createPost(opts: {
     return post;
   });
   if (!inserted) return { error: "Attachment not found.", status: 400 };
+  if ("targetUnavailable" in inserted) return {error:"That post is no longer available.",status:404};
   if (!inserted.id) return { error: "queueError" in inserted && inserted.queueError ? inserted.queueError : "Join this Cabin before posting.", status: "queueError" in inserted && inserted.queueError ? 409 : 403 };
 
   for (const tag of extractHashtags(body)) {

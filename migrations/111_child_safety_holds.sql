@@ -22,22 +22,36 @@ create table child_safety_holds (
   report_id uuid references reports(id) on delete restrict,
   post_id uuid references posts(id) on delete restrict,
   message_id uuid references direct_messages(id) on delete restrict,
-  media_id uuid references media(id) on delete restrict,
-  media_mime text,
-  purge_media_ref uuid,
+  attribution jsonb,
   state text not null default 'active' check(state in ('active','purge_pending','released')),
   authority text not null check(char_length(authority) between 3 and 240),
   rationale text not null check(char_length(rationale) between 3 and 240),
   lawful_until date not null,
+  review_on date not null check(review_on<=lawful_until),
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now(),
   released_at timestamptz,
-  check ((state='active' and report_id is not null and purge_media_ref is null) or
-         (state='purge_pending' and report_id is null and post_id is null and message_id is null and media_id is null and purge_media_ref is not null) or
-         (state='released' and report_id is null and post_id is null and message_id is null and media_id is null and purge_media_ref is null))
+  check ((state='active' and report_id is not null) or (state<>'active' and report_id is null and post_id is null and message_id is null and attribution is null))
 );
 create unique index child_safety_active_post on child_safety_holds(post_id) where post_id is not null;
-create unique index child_safety_active_media on child_safety_holds(media_id) where media_id is not null;
+create table child_safety_hold_media (
+ id uuid primary key default gen_random_uuid(),
+ hold_id uuid not null references child_safety_holds(id) on delete restrict,
+ media_id uuid references media(id) on delete restrict,
+ mime text not null,
+ purge_ref uuid,
+ state text not null default 'active' check(state in ('active','purge_pending','released')),
+ check ((state='active' and media_id is not null and purge_ref is null) or
+ (state='purge_pending' and media_id is null and purge_ref is not null) or
+ (state='released' and media_id is null and purge_ref is null))
+);
+create unique index child_safety_active_media on child_safety_hold_media(media_id) where media_id is not null;
+create table child_safety_no_hold_decisions (
+ report_ref uuid primary key,
+ actor_ref uuid not null,
+ reason text not null check(char_length(reason) between 3 and 240),
+ created_at timestamptz not null default now()
+);
 create unique index child_safety_active_message on child_safety_holds(message_id) where message_id is not null;
 
 create table child_safety_hold_events (
@@ -46,6 +60,8 @@ create table child_safety_hold_events (
   actor_ref uuid not null,
   action text not null check(action in ('create','extend','disposition','purge_retry','purge_complete')),
   lawful_until date not null,
+  review_on date not null,
+  early_release_basis text,
   authority text not null check(char_length(authority) between 3 and 240),
   rationale text not null check(char_length(rationale) between 3 and 240),
   created_at timestamptz not null default now()

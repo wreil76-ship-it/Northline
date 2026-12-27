@@ -37,24 +37,25 @@ async function image(j,color){const png=await sharp({create:{width:32,height:32,
 async function approve(owner,id){await json(owner.j,"/api/moderation/media/"+id,"POST",{action:"approve",confirm:true});}
 async function report(j,payload){await json(j,"/api/reports","POST",payload,201);const list=(await json(j,"/api/reports")).reports;return list.find(x=>x.category===payload.category&&x.target_type===payload.targetType).id;}
 const date=(days)=>new Date(Date.now()+days*86400000).toISOString().slice(0,10);
-const basis={authority:"Synthetic authority reference QA-123",rationale:"Synthetic selected evidence retention",lawfulUntil:date(2),confirmed:true};
+const basis={authority:"Synthetic authority reference QA-123",rationale:"Synthetic selected evidence retention",lawfulUntil:date(2),reviewOn:date(1),confirmed:true};
 const decline=async(j,url)=>assert.equal((await call(j,url)).status,404);
 const media=(id)=>"/api/media/"+id;
-async function hold(owner,reportId,mediaId=null){return (await json(owner.j,hook,"POST",{action:"create",reportId,mediaId,...basis},201)).caseId;}
+async function hold(owner,reportId,mediaIds=[]){return (await json(owner.j,hook,"POST",{action:"create",reportId,mediaIds,...basis},201)).caseId;}
 async function deniedMedia(accounts,id,reportId){
   for(const j of accounts)for(const path of [media(id),media(id)+"?review=1",media(id)+"?report="+reportId]){
     assert.equal((await call(j,path)).status,404);assert.equal((await call(j,path,"HEAD")).status,404);
     assert.equal((await call(j,path,"GET",undefined,{range:"bytes=0-1"})).status,404);
   }
 }
-let owner,subject,reporter,mod,peer,photo,otherPhoto,video,post,videoPost,reply,msg,postCase,msgCase,videoCase,ordinaryReport,originalDisk,originalVideo;
+let owner,subject,reporter,mod,peer,photo,otherPhoto,video,post,videoPost,reply,msg,postCase,msgCase,videoCase,ordinaryReport,originalDisk,originalVideo,secondPhoto;
 try{
- await start();owner=await signup("syntheticholdowner");subject=await signup("syntheticholdsubject");reporter=await signup("syntheticholdreport");mod=await signup("syntheticholdmod");peer=await signup("syntheticholdpeer");
+ execFileSync(process.execPath,["--experimental-strip-types","scripts/seed-isolated-owner.mjs","syntheticholdowner"],{env,stdio:"inherit"});
+ await start();owner={j:jar(),handle:"syntheticholdowner"};await json(owner.j,"/api/auth/login","POST",{login:owner.handle,password:"Local-isolated-owner-1A!"});subject=await signup("syntheticholdsubject");reporter=await signup("syntheticholdreport");mod=await signup("syntheticholdmod");peer=await signup("syntheticholdpeer");
  await json(owner.j,"/api/admin/moderator","POST",{handle:mod.handle,role:"moderator"});
  await json(subject.j,"/api/me","PATCH",{dmPolicy:"everyone"});await json(reporter.j,"/api/me","PATCH",{dmPolicy:"everyone"});
- photo=await image(subject.j,"blue");otherPhoto=await image(subject.j,"green");
- post=(await json(subject.j,"/api/posts","POST",{body:"Synthetic selected post body marker",photoIds:[photo,otherPhoto]},201)).post.id;
- await approve(mod,photo);await approve(mod,otherPhoto);
+ photo=await image(subject.j,"blue");otherPhoto=await image(subject.j,"green");secondPhoto=await image(subject.j,"orange");
+ post=(await json(subject.j,"/api/posts","POST",{body:"Synthetic selected post body marker",photoIds:[photo,otherPhoto,secondPhoto]},201)).post.id;
+ await approve(mod,photo);await approve(mod,otherPhoto);await approve(mod,secondPhoto);
  reply=(await json(peer.j,"/api/posts","POST",{body:"Synthetic unrelated reply",replyToId:post},201)).post.id;
  const quoted=(await json(peer.j,"/api/posts","POST",{body:"Synthetic public quote",quoteOfId:post},201)).post.id;
  assert.equal((await call(peer.j,media(photo))).status,200);
@@ -62,15 +63,21 @@ try{
  const pReport=await report(reporter.j,{targetType:"post",postId:post,category:"child_safety",details:"SYNTHETIC IGNORED REPORT TEXT"});
  const ordinaryPost=await report(peer.j,{targetType:"post",postId:post,category:"harassment",details:"Synthetic ordinary post report"});
  await decline(mod.j,hook);await decline(peer.j,hook+"?report="+pReport);await decline(owner.j,media(otherPhoto)+"?report="+pReport);
- const candidate=await json(owner.j,hook+"?report="+pReport);assert.equal(candidate.attachments.length,2);
+ const candidate=await json(owner.j,hook+"?report="+pReport);assert.equal(candidate.attachments.length,3);
  assert.ok(!JSON.stringify(candidate).includes("Synthetic selected post body marker"));
+ const mistaken=(await json(peer.j,"/api/posts","POST",{body:"Synthetic mistaken report"},201)).post.id;
+ const mistakenReport=await report(subject.j,{targetType:"post",postId:mistaken,category:"child_safety"});
+ await json(mod.j,hook,"POST",{action:"dismiss",reportId:mistakenReport,rationale:"Synthetic mistaken report",confirmed:true},404);
+ await json(owner.j,hook,"POST",{action:"dismiss",reportId:mistakenReport,rationale:"Synthetic mistaken report",confirmed:true});
+ assert.equal((await call(peer.j,"/api/posts/"+mistaken)).status,200);
  const unrelated=await image(peer.j,"yellow");
- await json(owner.j,hook,"POST",{action:"create",reportId:pReport,mediaId:unrelated,...basis},409);
+ await json(owner.j,hook,"POST",{action:"create",reportId:pReport,mediaIds:[photo,unrelated],...basis},409);
  assert.equal((await call(peer.j,media(photo))).status,200,"Invalid selection rolls back without quarantine");
- assert.equal((await call(owner.j,hook,"POST",JSON.stringify({action:"create",reportId:pReport,mediaId:photo,...basis}),{"x-csrf-token":"bad"})).status,403);
- await json(owner.j,hook,"POST",{action:"create",reportId:pReport,mediaId:photo,...basis,lawfulUntil:date(-1)},400);
- postCase=await hold(owner,pReport,photo);
- await deniedMedia([owner.j,subject.j,mod.j,reporter.j,peer.j],photo,pReport);
+ assert.equal((await call(owner.j,hook,"POST",JSON.stringify({action:"create",reportId:pReport,mediaIds:[photo],...basis}),{"x-csrf-token":"bad"})).status,403);
+ await json(owner.j,hook,"POST",{action:"create",reportId:pReport,mediaIds:[photo],...basis,lawfulUntil:date(-1)},400);
+ postCase=await hold(owner,pReport,[photo,secondPhoto]);
+ await deniedMedia([owner.j,subject.j,mod.j,reporter.j,peer.j],photo,pReport);await deniedMedia([owner.j,subject.j,mod.j,reporter.j,peer.j],secondPhoto,pReport);
+ await json(owner.j,hook,"POST",{action:"dispose",caseId:postCase,authority:"Synthetic authority",rationale:"Synthetic reason",confirmed:true},400);
  await decline(subject.j,"/api/posts/"+post);await decline(owner.j,"/api/posts/"+post);
  assert.ok(!JSON.stringify(await json(peer.j,"/api/posts/"+quoted)).includes("Synthetic selected post body marker"));
  assert.ok(!JSON.stringify(await json(subject.j,"/api/export")).includes("Synthetic selected post body marker"));
@@ -85,7 +92,7 @@ try{
  ordinaryReport=await report(reporter.j,{targetType:"message",messageId:msg,category:"harassment",details:"Synthetic ordinary report"});
  const childReport=await report(reporter.j,{targetType:"message",messageId:msg,category:"child_safety"});
  assert.ok(JSON.stringify(await json(mod.j,"/api/moderation")).includes("Synthetic selected private message marker"));
- msgCase=await hold(owner,childReport,null);
+ msgCase=await hold(owner,childReport,[]);
  assert.ok(!JSON.stringify(await json(reporter.j,"/api/messages/"+subject.handle)).includes("Synthetic selected private message marker"));
  assert.ok(JSON.stringify(await json(reporter.j,"/api/messages/"+subject.handle)).includes("Synthetic unselected message stays ordinary"));
  assert.ok(!JSON.stringify(await json(subject.j,"/api/export")).includes("Synthetic selected private message marker"));
@@ -100,12 +107,12 @@ try{
  const original=await call(peer.j,media(video));assert.equal(original.status,200);originalVideo=Buffer.from(await original.arrayBuffer());
  assert.equal((await call(peer.j,media(video),"GET",undefined,{range:"bytes=0-1"})).status,206);
  const clipReport=await report(peer.j,{targetType:"post",postId:videoPost,category:"child_safety"});
- videoCase=await hold(owner,clipReport,video);await deniedMedia([owner.j,subject.j,mod.j,peer.j],video,clipReport);
+ videoCase=await hold(owner,clipReport,[video]);await deniedMedia([owner.j,subject.j,mod.j,peer.j],video,clipReport);
  
  // Delete reporter and target independently. Unrelated content must still follow normal cascade.
  await json(reporter.j,"/api/account","DELETE",{confirm:reporter.handle});await json(subject.j,"/api/account","DELETE",{confirm:subject.handle});
  await decline(peer.j,"/api/users/"+subject.handle);await decline(peer.j,"/api/posts/"+reply);await denyFile(otherPhoto);
- await access(join(temp,"uploads",photo+".webp"));assert.deepEqual(await readFile(join(temp,"uploads",photo+".webp")),originalDisk);
+ await access(join(temp,"uploads",secondPhoto+".webp"));await access(join(temp,"uploads",photo+".webp"));assert.deepEqual(await readFile(join(temp,"uploads",photo+".webp")),originalDisk);
  const list=(await json(owner.j,hook)).cases;assert.equal(list.filter(x=>[postCase,msgCase,videoCase].includes(x.id)&&x.state==="active").length,3);
  // Verify retained existing rows byte-for-byte, no account or unselected evidence copy, after stopping isolated server.
  await stop();let db=new PGlite(join(temp,"db"));
@@ -114,14 +121,17 @@ try{
    assert.equal((await query("select owner_id,safety_quarantined from media where id=$1",[photo]))[0].owner_id,null);
    const clip=(await query("select bytes,owner_id,safety_quarantined from media where id=$1",[video]))[0];assert.equal(clip.owner_id,null);assert.equal(clip.safety_quarantined,true);assert.deepEqual(Buffer.from(clip.bytes),originalVideo);
    assert.equal((await query("select author_id,safety_quarantined from posts where id=$1",[post]))[0].author_id,null);
+   assert.equal((await query("select attribution from child_safety_holds where id=$1",[postCase]))[0].attribution.authorId,subject.id);
+   assert.equal((await query("select count(*) n from child_safety_hold_media where hold_id=$1 and state='active'",[postCase]))[0].n.toString(),"2");
+   for(const table of ["likes","boosts","bookmarks","post_views","context_notes","post_hashtags","mentions","jukebox_tracks","post_edit_history","post_photos"])assert.equal((await query("select count(*) n from "+table+" where post_id=$1",[post]))[0].n.toString(),"0");
    const dm=(await query("select sender_id,recipient_id,safety_quarantined from direct_messages where id=$1",[msg]))[0];assert.deepEqual(dm,{sender_id:null,recipient_id:null,safety_quarantined:true});
    assert.equal((await query("select count(*) n from direct_messages where body='Synthetic unselected message stays ordinary'",[]))[0].n.toString(),"0");
    assert.equal((await query("select count(*) n from reports where category='child_safety' and message_evidence is not null",[]))[0].n.toString(),"0");
    assert.equal((await query("select count(*) n from users where id=any($1::uuid[])",[[subject.id,reporter.id]]))[0].n.toString(),"0");
  }finally{await db.close();}
  await start();
- for(const id of [postCase,msgCase,videoCase])await json(owner.j,hook,"POST",{action:"dispose",caseId:id,authority:"Synthetic authority disposition QA-123",rationale:"Synthetic approved disposition",confirmed:true});
- await assert.rejects(access(join(temp,"uploads",photo+".webp")));
+ for(const id of [postCase,msgCase,videoCase])await json(owner.j,hook,"POST",{action:"dispose",caseId:id,authority:"Synthetic authority disposition QA-123",rationale:"Synthetic approved disposition",earlyReleaseBasis:"Synthetic express early disposition authority",confirmed:true});
+ await assert.rejects(access(join(temp,"uploads",photo+".webp")));await assert.rejects(access(join(temp,"uploads",secondPhoto+".webp")));
  await decline(peer.j,media(photo));await decline(peer.j,media(video));
  assert.equal((await json(owner.j,hook)).cases.filter(x=>[postCase,msgCase,videoCase].includes(x.id)&&x.state==="released").length,3);
  
@@ -130,9 +140,9 @@ try{
  const racer=await signup("syntheticholdrace"),raceReporter=await signup("syntheticholdrpt");
  const racePhoto=await image(racer.j,"purple"),racePost=(await json(racer.j,"/api/posts","POST",{body:"Synthetic race marker",mediaId:racePhoto},201)).post.id;
  await approve(mod,racePhoto);const raceReport=await report(raceReporter.j,{targetType:"post",postId:racePost,category:"child_safety"});
- const [a,b]=await Promise.all([call(owner.j,hook,"POST",JSON.stringify({action:"create",reportId:raceReport,mediaId:racePhoto,...basis})),call(racer.j,"/api/account","DELETE",JSON.stringify({confirm:racer.handle}))]);
+ const [a,b]=await Promise.all([call(owner.j,hook,"POST",JSON.stringify({action:"create",reportId:raceReport,mediaIds:[racePhoto],...basis})),call(racer.j,"/api/account","DELETE",JSON.stringify({confirm:racer.handle}))]);
  assert.equal(b.status,200);assert.ok([201,404,409].includes(a.status));await decline(peer.j,media(racePhoto));
- if(a.status===201){const data=await a.json();await access(join(temp,"uploads",racePhoto+".webp"));await json(owner.j,hook,"POST",{action:"dispose",caseId:data.caseId,authority:"Synthetic authority disposition",rationale:"Synthetic approved race disposition",confirmed:true});}
+ if(a.status===201){const data=await a.json();await access(join(temp,"uploads",racePhoto+".webp"));await json(owner.j,hook,"POST",{action:"dispose",caseId:data.caseId,authority:"Synthetic authority disposition",rationale:"Synthetic approved race disposition",earlyReleaseBasis:"Synthetic express early disposition authority",confirmed:true});}
  await assert.rejects(access(join(temp,"uploads",racePhoto+".webp")));
  console.log("Synthetic quarantine, exact raw-row preservation (no extra copy), authority/date/authorization, invalid selection rollback, owner and normal media/DM/report/export denial, account cascades, selected file retention and disposition, concurrency passed.");
 }finally{await stop();await rm(temp,{recursive:true,force:true});}

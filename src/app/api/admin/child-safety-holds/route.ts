@@ -1,7 +1,7 @@
 import { parseAdminHandles } from "@/lib/admin";
 import { requireUser, isResponse } from "@/lib/guard";
 import { error, json, readJson } from "@/lib/http";
-import { createHold, disposeHold, extendHold, holdCandidate, holdEvents, holdSummaries, retryHoldPurge } from "@/lib/child-safety-holds";
+import { createHold, dismissWithoutHold, disposeHold, extendHold, holdCandidate, holdEvents, holdSummaries, retryHoldPurge } from "@/lib/child-safety-holds";
 
 const owner = (handle:string) => parseAdminHandles().includes(handle.toLowerCase());
 
@@ -22,6 +22,7 @@ export async function POST(request:Request){
   let result;
   try{
     switch(body.action){
+      case "dismiss":result=await dismissWithoutHold(session.user.id,body);break;
       case "create":result=await createHold(session.user.id,body);break;
       case "extend":result=await extendHold(session.user.id,body);break;
       case "dispose":result=await disposeHold(session.user.id,body);break;

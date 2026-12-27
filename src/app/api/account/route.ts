@@ -22,6 +22,13 @@ export async function DELETE(request: Request) {
     // Descendants of a retained root must still follow the ordinary account-deletion cascade.
     // Each separately held descendant was already detached from its parent at quarantine.
     await query("delete from posts where reply_to_id in (select p.id from posts p join child_safety_holds h on h.post_id=p.id and h.state='active' where p.author_id=$1 and p.safety_quarantined) and not safety_quarantined",[session.user.id]);
+    const retained=await query<{id:string}>("select p.id from posts p join child_safety_holds h on h.post_id=p.id and h.state='active' where p.author_id=$1 and p.safety_quarantined",[session.user.id]);
+    const retainedIds=retained.map(p=>p.id);
+    if(retainedIds.length){
+      for(const table of ["likes","boosts","bookmarks","post_views","context_notes","post_hashtags","mentions","jukebox_tracks","post_edit_history","post_photos"])await query(`delete from ${table} where post_id=any($1::uuid[])`,[retainedIds]);
+      await query("update posts set quote_of_id=null where quote_of_id=any($1::uuid[])",[retainedIds]);
+      await query("update reports r set target_post_id=null,details='',moderator_note=null where target_post_id=any($1::uuid[]) and not exists(select 1 from child_safety_holds h where h.report_id=r.id and h.state='active')",[retainedIds]);
+    }
     await query("update posts p set author_id=null where author_id=$1 and safety_quarantined and exists(select 1 from child_safety_holds h where h.post_id=p.id and h.state='active')",[session.user.id]);
     await query("update media set owner_id=null where owner_id=$1 and safety_quarantined",[session.user.id]);
     await query("update direct_messages set sender_id=case when sender_id=$1 then null else sender_id end, recipient_id=case when recipient_id=$1 then null else recipient_id end where safety_quarantined and (sender_id=$1 or recipient_id=$1)",[session.user.id]);
