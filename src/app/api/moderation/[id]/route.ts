@@ -3,6 +3,7 @@ import { withTransaction } from "@/lib/db";
 import { error, json, readJson } from "@/lib/http";
 import { cleanText } from "@/lib/text";
 import { parseAdminHandles } from "@/lib/admin";
+import { CHILD_SAFETY_REPORT_CATEGORY } from "@/lib/report-categories";
 
 const ACTIONS = new Set(["remove", "hide", "warn", "suspend", "dismiss", "review"]);
 
@@ -25,8 +26,13 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
       target_post_id: string | null;
       target_user_id: string | null;
       status: string;
-    }>("select id, target_post_id, target_user_id, status from reports where id = $1 for update", [id]);
+      category: string;
+    }>("select id, target_post_id, target_user_id, status, category from reports where id = $1 for update", [id]);
     if (!report) return error("Report not found.", 404);
+    if (report.category === CHILD_SAFETY_REPORT_CATEGORY) {
+      if (!parseAdminHandles().includes(session.user.handle.toLowerCase())) return error("Report not found.", 404);
+      if (action !== "review") return error("Child safety cases require the separate restricted safeguarding process.", 409);
+    }
     if (!["open", "reviewing"].includes(report.status)) {
       return error("This report is already closed. Refresh the queue.", 409);
     }

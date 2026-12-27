@@ -6,6 +6,7 @@ import { canReviewContext } from "@/lib/staff-navigation";
 import { useMe } from "@/components/AppFrame";
 import { api } from "@/lib/client";
 import { MyContextNotes } from "@/components/MyContextNotes";
+import { CHILD_SAFETY_REPORT_CATEGORY, reportCategoryLabel } from "@/lib/report-categories";
 
 type Report = {
   id: string;
@@ -80,11 +81,11 @@ export default function SafetyPage() {
         {reports.map((report) => (
           <div key={report.id} className="quote">
             <div className="spread">
-              <b>{report.category}</b>
+              <b>{reportCategoryLabel(report.category)}</b>
               <span className="badge">{report.status}</span>
             </div>
             <p className="small">
-              {report.post_body ||
+              {report.category === CHILD_SAFETY_REPORT_CATEGORY ? "A restricted child safety report. Suspected content is not shown." : report.post_body ||
                 (report.target_type === "post" ? "Post unavailable." : report.target_type === "message" ? `Direct message from @${report.target_handle ?? "deleted account"}` : `Profile @${report.target_handle}`)}
             </p>
             {report.outcome ? <p className="small">Outcome: {report.outcome}</p> : <p className="small muted">Waiting for a moderator review.</p>}

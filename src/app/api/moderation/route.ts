@@ -1,7 +1,8 @@
 import { isResponse, requireUser } from "@/lib/guard";
 import { sql } from "@/lib/db";
 import { error, json } from "@/lib/http";
-import { REPORT_CATEGORY_VALUES, PRIORITY_REPORT_CATEGORIES } from "@/lib/report-categories";
+import { parseAdminHandles } from "@/lib/admin";
+import { CHILD_SAFETY_REPORT_CATEGORY, REPORT_CATEGORY_VALUES, PRIORITY_REPORT_CATEGORIES } from "@/lib/report-categories";
 
 const STATUSES = new Set(["all", "active", "open", "reviewing", "closed"]);
 const CATEGORIES = new Set(["all", ...REPORT_CATEGORY_VALUES]);
@@ -9,6 +10,8 @@ const CATEGORIES = new Set(["all", ...REPORT_CATEGORY_VALUES]);
 export async function GET(request: Request) {
   const session = await requireUser(request, { reportReviewer: true });
   if (isResponse(session)) return session;
+  // No development fallback or ordinary moderator role grants access to child cases.
+  const childCaseOwner = parseAdminHandles().includes(session.user.handle.toLowerCase());
   const params = new URL(request.url).searchParams;
   const status = params.get("status") ?? "all";
   const category = params.get("category") ?? "all";
@@ -21,10 +24,24 @@ export async function GET(request: Request) {
   // Preserve the legacy API's page length for older installed clients.
   const pageSize = params.has("page") ? 40 : 80;
   const rows = await sql(
-    `select r.id, r.target_type, r.category, r.details, r.status, r.outcome, r.moderator_note, r.created_at, r.resolved_at,
-            reporter.handle as reporter_handle,
-            target.handle as target_handle,
-            r.message_evidence, p.id as post_id, p.media_id, (select coalesce(jsonb_agg(pp.media_id order by pp.position), '[]'::jsonb) from post_photos pp where pp.post_id=p.id) as extra_photo_ids, m.mime as media_mime, p.body as post_body, p.edited_at, (select coalesce(jsonb_agg(jsonb_build_object('body', e.body, 'replaced_at',e.replaced_at) order by e.replaced_at, e.id), '[]'::jsonb) from post_edit_history e where e.post_id=p.id) as post_edits, p.hidden as post_hidden, p.removed as post_removed, p.pii_flags
+    `select r.id, r.target_type, r.category, r.status, r.created_at, r.resolved_at,
+            case when r.category=$6 then '' else r.details end as details,
+            case when r.category=$6 then null else r.outcome end as outcome,
+            case when r.category=$6 then null else r.moderator_note end as moderator_note,
+            case when r.category=$6 then '' else reporter.handle end as reporter_handle,
+            case when r.category=$6 then null else target.handle end as target_handle,
+            case when r.category=$6 then null else r.message_evidence end as message_evidence,
+            case when r.category=$6 then null else p.id end as post_id,
+            case when r.category=$6 then null else p.media_id end as media_id,
+            case when r.category=$6 then '[]'::jsonb else (select coalesce(jsonb_agg(pp.media_id order by pp.position), '[]'::jsonb) from post_photos pp where pp.post_id=p.id) end as extra_photo_ids,
+            case when r.category=$6 then null else m.mime end as media_mime,
+            case when r.category=$6 then null else p.body end as post_body,
+            case when r.category=$6 then null else p.edited_at end as edited_at,
+            case when r.category=$6 then '[]'::jsonb else (select coalesce(jsonb_agg(jsonb_build_object('body', e.body, 'replaced_at',e.replaced_at) order by e.replaced_at, e.id), '[]'::jsonb) from post_edit_history e where e.post_id=p.id) end as post_edits,
+            case when r.category=$6 then null else p.hidden end as post_hidden,
+            case when r.category=$6 then null else p.removed end as post_removed,
+            case when r.category=$6 then null else p.pii_flags end as pii_flags,
+            case when r.category=$6 then jsonb_build_object('targetType',r.target_type) else null end as child_safety_case
      from reports r
      join users reporter on reporter.id = r.reporter_id
      left join users target on target.id = r.target_user_id
@@ -35,14 +52,16 @@ export async function GET(request: Request) {
           or ($1 = 'closed' and r.status not in ('open', 'reviewing'))
           or ($1 in ('open', 'reviewing') and r.status = $1))
        and ($2 = 'all' or r.category = $2)
+       and ($7::boolean or r.category <> $6)
      order by
        case when r.status in ('open', 'reviewing') then 0 else 1 end,
+       case when r.status in ('open', 'reviewing') and r.category = $6 then 0 else 1 end,
        case when r.status in ('open', 'reviewing') and r.category = any($5::text[]) then 0 else 1 end,
        case when r.status in ('open', 'reviewing') then r.created_at end asc,
        case when r.status not in ('open', 'reviewing') then coalesce(r.resolved_at, r.created_at) end desc,
        r.id asc
      limit $3 offset $4`,
-    [status, category, pageSize + 1, (page - 1) * pageSize, [...PRIORITY_REPORT_CATEGORIES]],
+    [status, category, pageSize + 1, (page - 1) * pageSize, [...PRIORITY_REPORT_CATEGORIES], CHILD_SAFETY_REPORT_CATEGORY, childCaseOwner],
   );
   const [counts] = await sql<{ open: number; reviewing: number; closed: number; urgent: number }>(
     `select
@@ -50,8 +69,8 @@ export async function GET(request: Request) {
        count(*) filter (where status = 'reviewing')::int as reviewing,
        count(*) filter (where status not in ('open', 'reviewing'))::int as closed,
        count(*) filter (where status in ('open', 'reviewing') and category = any($1::text[]))::int as urgent
-     from reports`,
-    [[...PRIORITY_REPORT_CATEGORIES]],
+     from reports where ($2::boolean or category <> $3)`,
+    [[...PRIORITY_REPORT_CATEGORIES], childCaseOwner, CHILD_SAFETY_REPORT_CATEGORY],
   );
   return json({ reports: rows.slice(0, pageSize), counts, hasMore: rows.length > pageSize, page });
 }

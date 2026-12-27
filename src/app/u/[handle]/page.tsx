@@ -8,7 +8,7 @@ import { ProfilePhoto } from "@/components/ProfilePhoto";
 import { PostCard, addReplyCount, updatePostList, type Post } from "@/components/PostCard";
 import { useMe } from "@/components/AppFrame";
 import { api } from "@/lib/client";
-import { REPORT_CATEGORIES } from "@/lib/report-categories";
+import { CHILD_SAFETY_REPORT_CATEGORY, CHILD_SAFETY_REPORT_WARNING, REPORT_CATEGORIES } from "@/lib/report-categories";
 import { locationLabel } from "@/lib/location";
 
 const SECTIONS = [
@@ -179,6 +179,7 @@ function ProfileView({ handle }: { handle: string }) {
                 <select className="field" id="profile-report-reason" value={category} onChange={(event) => setCategory(event.target.value)}>
                   {REPORT_CATEGORIES.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
                 </select>
+                {category === CHILD_SAFETY_REPORT_CATEGORY ? <p className="small muted">{CHILD_SAFETY_REPORT_WARNING}</p> : null}
                 <button className="primary" disabled={busy} onClick={() => runAction(async () => {
                   await api("/api/reports", { method: "POST", body: JSON.stringify({ targetType: "profile", handle: profile.handle, category }) });
                   setReportOpen(false);

@@ -8,7 +8,7 @@ import { cleanText } from "@/lib/text";
 import {publicLinkText} from "@/lib/public-link-privacy";
 
 import { publicAgeSql } from "@/lib/age-policy";
-import { REPORT_CATEGORY_VALUES } from "@/lib/report-categories";
+import { CHILD_SAFETY_REPORT_CATEGORY, REPORT_CATEGORY_VALUES } from "@/lib/report-categories";
 
 export async function GET(request: Request) {
   const session = await requireUser(request);
@@ -28,20 +28,20 @@ export async function GET(request: Request) {
     target_post_id: string | null;
   }>(
     `select r.id, r.target_type, r.category, r.details, r.status, r.outcome, r.moderator_note, r.created_at, r.resolved_at,
-            p.body as post_body, case when ${publicAgeSql("u")} then u.handle else null end as target_handle, r.target_post_id
+            case when r.category = $2 then null else p.body end as post_body, case when ${publicAgeSql("u")} then u.handle else null end as target_handle, r.target_post_id
      from reports r
      left join posts p on p.id = r.target_post_id
      left join users u on u.id = r.target_user_id
      where r.reporter_id = $1
      order by r.created_at desc
      limit 50`,
-    [session.user.id],
+    [session.user.id, CHILD_SAFETY_REPORT_CATEGORY],
   );
 
   const reports = [];
   for (const row of rows) {
     let postBody = row.post_body;
-    if (row.target_type === "post" && row.target_post_id) {
+    if (row.category !== CHILD_SAFETY_REPORT_CATEGORY && row.target_type === "post" && row.target_post_id) {
       const visible = await canViewPost(session.user, row.target_post_id);
       if (!visible) postBody = null;
     }
@@ -49,10 +49,10 @@ export async function GET(request: Request) {
       id: row.id,
       target_type: row.target_type,
       category: row.category,
-      details: publicLinkText(row.details??""),
+      details: row.category === CHILD_SAFETY_REPORT_CATEGORY ? "" : publicLinkText(row.details??""),
       status: row.status,
       outcome: row.outcome,
-      moderator_note: row.moderator_note===null?null:publicLinkText(row.moderator_note),
+      moderator_note: row.category === CHILD_SAFETY_REPORT_CATEGORY || row.moderator_note===null?null:publicLinkText(row.moderator_note),
       created_at: row.created_at,
       resolved_at: row.resolved_at,
       post_body: postBody===null?null:publicLinkText(postBody),
@@ -72,17 +72,18 @@ export async function POST(request: Request) {
   if (!body) return error("Invalid request.", 400);
   const category = typeof body.category === "string" ? body.category : "";
   if (!REPORT_CATEGORY_VALUES.has(category)) return error("Choose a report category.", 400);
-  const details = cleanText(body.details, 500);
+  // Child safety reports are metadata-only referrals. Do not duplicate the selected message or accept pasted evidence.
+  const details = category === CHILD_SAFETY_REPORT_CATEGORY ? "" : cleanText(body.details, 500);
   const targetType = body.targetType === "message" || body.targetType === "profile" ? body.targetType : "post";
 
   if (targetType === "message") {
     if (!validDmId(body.messageId)) return error("Message unavailable.", 404);
     const report = await sqlOne(
       `insert into reports (reporter_id, target_type, target_user_id, category, details, message_id, message_evidence)
-       select $1, 'message', d.sender_id, $3, $4, d.id, d.body from direct_messages d
+       select $1, 'message', d.sender_id, $3, $4, d.id, case when $3 = $5 then null else d.body end from direct_messages d
        where d.id = $2 and d.recipient_id = $1
        on conflict (reporter_id, message_id) where message_id is not null do nothing returning id`,
-      [session.user.id, body.messageId, category, details],
+      [session.user.id, body.messageId, category, details, CHILD_SAFETY_REPORT_CATEGORY],
     );
     if (!report) return error("Message unavailable or already reported.", 404);
   } else if (targetType === "post") {

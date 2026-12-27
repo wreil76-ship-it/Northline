@@ -54,7 +54,7 @@ export default function SupportPage() {
       <p>For a credible immediate threat to personal safety, contact emergency services; a Giv’er report is not an emergency service.</p>
       <h2 id="child-safety">Child safety</h2>
       <p>Read our <Link href="/charter#child-safety">Child Safety Standards</Link>. To report a child safety concern,
-        use the in-app reporting controls or email <a href="mailto:wreil76@gmail.com?subject=Giv%27er%20child%20safety%20concern">Giv’er Support</a>.
+        choose Child Safety / Sexual Exploitation in the Report menu where available, or email <a href="mailto:wreil76@gmail.com?subject=Giv%27er%20child%20safety%20concern">Giv’er Support</a>.
         Share only the minimum necessary context; do not download, save, forward or attach suspected illegal material.
         If a child is in immediate danger, contact local emergency services.</p>
       <h2>Apple Music in the Jukebox</h2>
