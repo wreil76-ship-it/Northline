@@ -364,7 +364,7 @@ try{
   }
   assert.equal((await requestConversion({consent:true,url:composeRaw},{origin:base})).status(),403);
   assert.equal(await providerCount(),0);
-  await open("fb");
+  await open("unsupported");
   const replyInput=page.getByRole("textbox",{name:"Write a reply"});
   await replyInput.waitFor();
   await replyInput.fill("Synthetic reply "+composeRaw);
@@ -385,7 +385,7 @@ try{
   const refused=await requestConversion({consent:true,url:"https://www.facebook.com/share/r/Unavailable123/"});
   assert.deepEqual(await refused.json(),{url:null});assert.equal(await providerCount(),9);
   // Posting the clean draft is allowed; the original raw token cannot be written.
-  const cleanReply=await context.request.post(base+"/api/posts",{headers,data:{body:await replyInput.inputValue(),replyToId:posts.fb,confirmPii:true}});
+  const cleanReply=await context.request.post(base+"/api/posts",{headers,data:{body:await replyInput.inputValue(),replyToId:posts.unsupported,confirmPii:true}});
   assert.equal(cleanReply.status(),201,await cleanReply.text());assert.ok(!(await cleanReply.text()).includes("ComposerFixture123"));
   for(let n=0;n<4;n++)assert.deepEqual(await (await requestConversion({consent:true,url:"https://www.facebook.com/share/r/Unavailable123/"})).json(),{url:null});
   const limited=await requestConversion({consent:true,url:composeRaw});assert.equal(limited.status(),429);assert.ok(limited.headers()["retry-after"]);assert.equal(await providerCount(),13);
