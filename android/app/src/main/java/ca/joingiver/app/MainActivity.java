@@ -64,7 +64,7 @@ public final class MainActivity extends ComponentActivity {
         final LinearLayout expected=root;final String route=routeKey;
         sectionTimer=new Runnable(){@Override public void run(){
             if(destroyed||root!=expected||!route.equals(routeKey)||sectionTimer!=this)return;
-            if(foreground&&!busy&&!hasActiveDraft(content)&&preservedPhotoDrafts.isEmpty()&&scroll!=null&&scroll.getScrollY()==0){sectionTimer=null;action.run();}
+            if(foreground&&!busy&&activeGallery==null&&!hasActiveDraft(content)&&preservedPhotoDrafts.isEmpty()&&scroll!=null&&scroll.getScrollY()==0){sectionTimer=null;action.run();}
             else sectionHandler.postDelayed(this,interval);
         }};
         sectionHandler.postDelayed(sectionTimer,interval);
@@ -213,14 +213,91 @@ public final class MainActivity extends ComponentActivity {
         }
         void clear(){items.clear();holder.removeAllViews();}
     }
+
+    private PhotoGallery activeGallery;
+    private final class PhotoGallery {
+        final java.util.List<String> ids;final String owner,route;final LinearLayout screen;final GiverApi client;
+        final android.app.Dialog dialog;final ImageView fullPhoto;final TextView count,message;
+        final Button previous,next,retry; int index;volatile int generation;volatile boolean closed;float startX,startY;
+        android.graphics.Bitmap displayed;
+        PhotoGallery(java.util.List<String> ids,int selected){
+            this.ids=java.util.Collections.unmodifiableList(new java.util.ArrayList<>(ids));index=selected;
+            owner=owner();route=routeKey;screen=root;client=api;
+            dialog=new android.app.Dialog(MainActivity.this,android.R.style.Theme_Material_NoActionBar);
+            dialog.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE);
+            dialog.setCanceledOnTouchOutside(false);
+            LinearLayout layout=column();layout.setBackgroundColor(BG);layout.setPadding(dp(12),dp(12),dp(12),dp(12));
+            LinearLayout top=horizontal();count=label("",18,TEXT);count.setGravity(Gravity.CENTER_VERTICAL);
+            top.addView(count,new LinearLayout.LayoutParams(0,dp(48),1));Button close=flatButton("Close gallery",ACCENT,this::close);top.addView(close);add(layout,top);
+            FrameLayout photoArea=new FrameLayout(MainActivity.this);photoArea.setBackgroundColor(Color.BLACK);
+            fullPhoto=new ImageView(MainActivity.this);fullPhoto.setScaleType(ImageView.ScaleType.FIT_CENTER);
+            photoArea.addView(fullPhoto,new FrameLayout.LayoutParams(-1,-1));
+            message=label("",16,TEXT);message.setGravity(Gravity.CENTER);photoArea.addView(message,new FrameLayout.LayoutParams(-1,-1));
+            layout.addView(photoArea,new LinearLayout.LayoutParams(-1,0,1));
+            photoArea.setOnTouchListener((v,event)->{
+                switch(event.getActionMasked()){
+                    case android.view.MotionEvent.ACTION_DOWN:startX=event.getX();startY=event.getY();return true;
+                    case android.view.MotionEvent.ACTION_UP:
+                        float dx=event.getX()-startX,dy=event.getY()-startY;
+                        if(Math.abs(dx)>=dp(48)&&Math.abs(dx)>Math.abs(dy)*1.3f)move(dx<0?1:-1);else v.performClick();
+                        return true;
+                    case android.view.MotionEvent.ACTION_CANCEL:return true;
+                    default:return true;
+                }
+            });
+            LinearLayout buttons=horizontal();
+            previous=flatButton("Previous photo",ACCENT,()->move(-1));next=flatButton("Next photo",ACCENT,()->move(1));
+            buttons.addView(previous,new LinearLayout.LayoutParams(0,dp(48),1));buttons.addView(next,new LinearLayout.LayoutParams(0,dp(48),1));add(layout,buttons);
+            retry=flatButton("Retry gallery photo",ACCENT,this::load);add(layout,retry);retry.setVisibility(View.GONE);
+            add(layout,label("Swipe left or right, or use Previous and Next.",13,MUTED));
+            dialog.setContentView(layout);dialog.setOnDismissListener(d->close());
+        }
+        boolean current(){return !closed&&activeGallery==this&&foreground&&!destroyed&&root==screen&&route.equals(routeKey)&&client==api&&viewer!=null&&Contract.normalAccess(viewer)&&owner.equals(owner());}
+        void show(){
+            if(dialog.getWindow()!=null)dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);dialog.show();if(dialog.getWindow()!=null)dialog.getWindow().setLayout(-1,-1);
+            load();
+        }
+        void clearBitmap(){fullPhoto.setImageDrawable(null);displayed=null;}
+        void move(int delta){if(!current())return;int target=index+delta;if(target>=0&&target<ids.size()){index=target;load();}}
+        void load(){
+            if(!current()){close();return;}
+            clearBitmap();int ticket=++generation;String selected=ids.get(index);
+            String position="Photo "+(index+1)+" of "+ids.size();count.setText(position);fullPhoto.setContentDescription("Gallery "+position);
+            count.announceForAccessibility(position);previous.setEnabled(index>0);next.setEnabled(index+1<ids.size());
+            retry.setVisibility(View.GONE);message.setText("Loading photo…");message.setVisibility(View.VISIBLE);
+            photoExecutor.execute(()->{
+                if(closed||ticket!=generation)return;
+                android.graphics.Bitmap result=null;
+                try{result=PostPhoto.decode(client.postPhoto(selected),1600);}catch(Exception ignored){}
+                final android.graphics.Bitmap bitmap=result;
+                runOnUiThread(()->{
+                    if(!current()||ticket!=generation){if(bitmap!=null)bitmap.recycle();return;}
+                    if(bitmap==null){message.setText("Photo unavailable");retry.setVisibility(View.VISIBLE);return;}
+                    displayed=bitmap;fullPhoto.setImageBitmap(displayed);message.setVisibility(View.GONE);
+                });
+            });
+        }
+        void close(){
+            if(closed)return;closed=true;generation++;clearBitmap();
+            if(activeGallery==this)activeGallery=null;if(dialog.isShowing())dialog.dismiss();
+            if(!destroyed&&foreground&&root==screen)scheduleVideoScan();
+        }
+    }
+    private void dismissGallery(){if(activeGallery!=null)activeGallery.close();}
+    private void openGallery(PhotoCell cell,java.util.List<String> ids,int index){
+        if(busy||activeGallery!=null||!cell.visible()||index<0||index>=ids.size())return;
+        photoHandler.removeCallbacks(photoScan);for(PhotoCell other:new java.util.ArrayList<>(photoCells))other.release();
+        videoHandler.removeCallbacks(videoScan);for(VideoCard card:new java.util.ArrayList<>(videoCards))card.stop(false);
+        PhotoGallery gallery=new PhotoGallery(ids,index);activeGallery=gallery;gallery.show();
+    }
     private final class PhotoCell {
         final FrameLayout view;final android.widget.ImageView image;final TextView placeholder;final Button retry;
         final String owner,id,description;final LinearLayout screen;
         boolean loading,loaded,failed;int generation;
-        PhotoCell(String id,String description){
+        PhotoCell(String id,String description,java.util.List<String> galleryIds,int selected){
             this.id=id;this.description=description;owner=owner();screen=root;view=new FrameLayout(MainActivity.this);
             view.setBackground(bg(BG,8));image=new android.widget.ImageView(MainActivity.this);image.setScaleType(android.widget.ImageView.ScaleType.FIT_CENTER);
-            image.setContentDescription(description);view.addView(image,new FrameLayout.LayoutParams(-1,-1));
+            image.setContentDescription(description);image.setOnClickListener(v->openGallery(this,galleryIds,selected));view.setOnClickListener(v->openGallery(this,galleryIds,selected));view.addView(image,new FrameLayout.LayoutParams(-1,-1));
             placeholder=label("Photo",13,MUTED);placeholder.setGravity(Gravity.CENTER);view.addView(placeholder,new FrameLayout.LayoutParams(-1,-1));
             retry=flatButton("Retry photo",ACCENT,this::retryLoad);
             FrameLayout.LayoutParams p=new FrameLayout.LayoutParams(-2,-2,Gravity.CENTER);view.addView(retry,p);retry.setVisibility(View.GONE);
@@ -230,7 +307,7 @@ public final class MainActivity extends ComponentActivity {
             });
         }
         void retryLoad(){failed=false;retry.setVisibility(View.GONE);placeholder.setVisibility(View.VISIBLE);schedulePhotoScan();}
-        boolean active(){return foreground&&!destroyed&&root==screen&&viewer!=null&&Contract.normalAccess(viewer)&&owner.equals(owner())&&view.isAttachedToWindow();}
+        boolean active(){return foreground&&!destroyed&&root==screen&&viewer!=null&&Contract.normalAccess(viewer)&&owner.equals(owner())&&activeGallery==null&&view.isAttachedToWindow();}
         boolean visible(){Rect bounds=new Rect();return active()&&view.getGlobalVisibleRect(bounds)&&bounds.width()>0&&bounds.height()>0;}
         void release(){
             generation++;loading=false;loaded=false;image.setImageDrawable(null);placeholder.setText("Photo");placeholder.setVisibility(View.VISIBLE);
@@ -297,14 +374,15 @@ public final class MainActivity extends ComponentActivity {
             preservedPhotoDrafts.put(draft.key,new PhotoDraftSnapshot(member,next,draft.draft.getText().toString(),draft.snapshot()));
     }
     private void clearPhotoUi(){
+        dismissGallery();
         photoHandler.removeCallbacks(photoScan);postPhotoPickerTarget=null;
         for(PhotoCell c:new java.util.ArrayList<>(photoCells))c.release();photoCells.clear();
         for(PhotoDraft d:new java.util.ArrayList<>(photoDrafts))d.clear();photoDrafts.clear();
     }
-    private void pausePhotoUi(){photoHandler.removeCallbacks(photoScan);for(PhotoCell c:new java.util.ArrayList<>(photoCells))c.release();}
-    private void schedulePhotoScan(){photoHandler.removeCallbacks(photoScan);if(!destroyed&&foreground&&pendingAnchor==null)photoHandler.post(photoScan);}
+    private void pausePhotoUi(){dismissGallery();photoHandler.removeCallbacks(photoScan);for(PhotoCell c:new java.util.ArrayList<>(photoCells))c.release();}
+    private void schedulePhotoScan(){photoHandler.removeCallbacks(photoScan);if(!destroyed&&foreground&&pendingAnchor==null&&activeGallery==null)photoHandler.post(photoScan);}
     private void scanPhotos(){
-        if(destroyed||!foreground||pendingAnchor!=null)return;
+        if(destroyed||!foreground||pendingAnchor!=null||activeGallery!=null)return;
         for(PhotoCell c:new java.util.ArrayList<>(photoCells)){
             if(!c.visible()){if(c.loaded||c.loading)c.release();}
             else c.load();
@@ -321,7 +399,7 @@ public final class MainActivity extends ComponentActivity {
             LinearLayout row=horizontal();row.setGravity(Gravity.TOP);
             for(int i=start;i<Math.min(ids.size(),start+columns);i++){
                 String desc=(quoted?"Quoted photo ":"Post photo ")+(i+1)+" of "+ids.size();
-                PhotoCell cell=new PhotoCell(ids.get(i),desc);
+                PhotoCell cell=new PhotoCell(ids.get(i),desc,ids,i);
                 LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(0,dp(columns==1?220:145),1);p.setMargins(dp(2),dp(2),dp(2),dp(2));row.addView(cell.view,p);
             }
             if(columns==2&&ids.size()-start==1)row.addView(new View(this),new LinearLayout.LayoutParams(0,dp(145),1));
@@ -373,7 +451,7 @@ public final class MainActivity extends ComponentActivity {
     }
     private int activeVideos(){int count=0;for(VideoCard card:videoCards)if(card.active)count++;return count;}
     private void scanVideoCards(){
-        if(!foreground||destroyed||pendingAnchor!=null||preservingScreen)return;
+        if(!foreground||destroyed||pendingAnchor!=null||preservingScreen||activeGallery!=null)return;
         for(VideoCard card:new java.util.ArrayList<>(videoCards)){
             if(card.active&&(!card.current()||!card.visible()))card.stop(false);
             else if(card.active&&card.automatic&&!videoPreference(card.owner,card.video.isTikTok()))card.stop(false);
