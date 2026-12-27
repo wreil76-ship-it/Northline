@@ -22,7 +22,7 @@ public class NativeFlowTest {
     private static final String VIEWER="00000000-0000-4000-8000-000000000001", ACTOR="00000000-0000-4000-8000-000000000005", POST="00000000-0000-4000-8000-000000000007", ORIGINAL="00000000-0000-4000-8000-000000000008";
     private static String multiId(int index){return String.format(java.util.Locale.ROOT,"00000000-0000-4000-8000-%012d",100+index);}
     private static final class Fixture implements GiverApi.Transport {
-        volatile JSONObject submitted,cabinSubmitted,queuedSong,privacySubmitted; volatile int publishAttempts; volatile boolean piiMode,muted,blocked,hideLists,indexable=true; volatile String vis="public",mentionPolicy="everyone",replyPolicy="everyone",dmPolicy="following"; volatile boolean request1=true,request2=true,keywordMuted; final java.util.concurrent.ConcurrentHashMap<String,String> kinds=new java.util.concurrent.ConcurrentHashMap<>(); volatile boolean booksJoined,musicJoined,parityFixture; volatile int cabinReads,newsReads,jukeboxReads;
+        volatile JSONObject submitted,cabinSubmitted,queuedSong,privacySubmitted,reported; volatile int publishAttempts; volatile boolean piiMode,muted,blocked,hideLists,indexable=true; volatile String vis="public",mentionPolicy="everyone",replyPolicy="everyone",dmPolicy="following"; volatile boolean request1=true,request2=true,keywordMuted; final java.util.concurrent.ConcurrentHashMap<String,String> kinds=new java.util.concurrent.ConcurrentHashMap<>(); volatile boolean booksJoined,musicJoined,parityFixture; volatile int cabinReads,newsReads,jukeboxReads;
         volatile boolean profileOpened, radar, pinned, followed, portraitRequested;
         volatile String postBody="Synthetic Canadian post",resolveUrl;
         volatile int resolveRequests,legacyRequests,repairPreviews,repairConfirms,feedRequests;
@@ -79,6 +79,7 @@ public class NativeFlowTest {
             }
             if(parityFixture&&path.equals("/api/cabins/books/posts")&&method.equals("POST")){
                 assertEquals("fixture-token",token);assertTrue(booksJoined);assertFalse(payload.has("cabinId"));assertFalse(ComposeShareLinks.inspect(payload.getString("body")).blocked);
+                if(piiMode&&payload.getString("body").contains("Synthetic address")&&!payload.optBoolean("confirmPii"))throw new GiverApi.Failure(409,"This post may contain personal information. Confirm before publishing.",new JSONArray().put("address"));
                 cabinSubmitted=payload;return GiverApi.json("ok",true);
             }
             if(parityFixture&&path.equals("/api/cabins/music")&&method.equals("POST")){
@@ -103,6 +104,7 @@ public class NativeFlowTest {
                     .put(track(9,"Spotify","https://open.spotify.com.evil.invalid/track/0123456789012345678901","2026-12-26T12:08:00Z","2026-12-26T12:13:00Z",false))
                     .put(track(10,"YouTube","https://www.youtube.com/watch?v=abcdefghijk","2026-12-26T12:08:00Z","2026-12-26T12:13:00Z",true)));
             }
+            if(path.equals("/api/reports")&&method.equals("POST")){assertEquals("fixture-token",token);reported=payload;return GiverApi.json("ok",true);}
             if(path.equals("/api/requests")&&method.equals("GET")){
                 JSONArray rows=new JSONArray();
                 if(request1)rows.put(GiverApi.json("handle","pendingone","displayName","Synthetic pending one"));
@@ -627,7 +629,7 @@ public class NativeFlowTest {
         for(int i=0;i<40;i++){
             android.view.accessibility.AccessibilityNodeInfo root=ui.getRootInActiveWindow();
             if(root!=null)for(android.view.accessibility.AccessibilityNodeInfo node:root.findAccessibilityNodeInfosByText(text)){
-                if(node.getText()!=null&&text.contentEquals(node.getText())){
+                if(node.getText()!=null&&text.equalsIgnoreCase(node.getText().toString())){
                     android.view.accessibility.AccessibilityNodeInfo target=node;
                     while(target!=null&&!target.isClickable())target=target.getParent();
                     if(target!=null&&target.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK))return;
@@ -661,12 +663,13 @@ public class NativeFlowTest {
             click(scenario,"Mute");awaitText(scenario,"Unmute");assertTrue(fixture.muted);
             scenario.onActivity(a->assertNull(findClickable(a.getWindow().getDecorView(),"◎ Radar")));
             click(scenario,"Unmute");awaitText(scenario,"Mute");assertFalse(fixture.muted);
+            click(scenario,"Report");clickDialogText("Doxxing");clickDialogText("Submit report");awaitText(scenario,"Report submitted.");assertEquals("profile",fixture.reported.getString("targetType"));assertEquals("testactor",fixture.reported.getString("handle"));
             click(scenario,"Hard block");assertFalse(fixture.blocked);clickDialogText("Confirm");awaitText(scenario,"No posts here yet.");assertTrue(fixture.blocked);
             scenario.onActivity(a->{assertNull(findClickable(a.getWindow().getDecorView(),"Unblock"));assertNull(find(a.getWindow().getDecorView(),"Synthetic Canadian post",false));});
         }
     }
     @Test public void structuredPiiConfirmationAppliesToExactDraftAndEveryPostKind()throws Exception{
-        Fixture fixture=new Fixture();fixture.piiMode=true;
+        Fixture fixture=new Fixture();fixture.piiMode=true;fixture.parityFixture=true;
         try(ActivityScenario<MainActivity> scenario=ActivityScenario.launch(MainActivity.class)){
             scenario.onActivity(a->{try{Field f=MainActivity.class.getDeclaredField("api");f.setAccessible(true);f.set(a,new GiverApi(fixture));}catch(Exception e){throw new AssertionError(e);}});
             edit(scenario,"Handle or email","testviewer");edit(scenario,"Password","synthetic password");click(scenario,"Sign in");awaitText(scenario,"Synthetic Canadian post");
@@ -686,6 +689,9 @@ public class NativeFlowTest {
             assertEquals(before,fixture.publishAttempts);edit(scenario,"Quote post","Synthetic address clean quote");
             clickInDraft(scenario,"Quote post","Full Send");awaitText(scenario,confirm);click(scenario,confirm);clickInDraft(scenario,"Quote post","Full Send");awaitText(scenario,"Synthetic Canadian post");
             assertEquals(POST,fixture.submitted.getString("quoteOfId"));assertTrue(fixture.submitted.getBoolean("confirmPii"));assertEquals("Synthetic address clean quote",fixture.submitted.getString("body"));
+            click(scenario,"Cabins");awaitText(scenario,"🛖 Books");click(scenario,"🛖 Books");awaitText(scenario,"Join Cabin");click(scenario,"Join Cabin");awaitText(scenario,"Leave Cabin");
+            edit(scenario,"Start a conversation","Synthetic address cabin");clickInDraft(scenario,"Start a conversation","Full Send");awaitText(scenario,confirm);assertNull(fixture.cabinSubmitted);
+            click(scenario,confirm);clickInDraft(scenario,"Start a conversation","Full Send");awaitText(scenario,"Synthetic address cabin");assertTrue(fixture.cabinSubmitted.getBoolean("confirmPii"));
         }
     }
     @Test public void sixReactionChoicesPreserveScrolledPostAndAllowUndo()throws Exception{

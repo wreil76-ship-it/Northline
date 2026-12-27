@@ -157,6 +157,7 @@ public class GiverApiTest {
         api.unmuteKeyword(ID);assertEquals("DELETE /api/keywords?id="+ID,fake.requests.get(fake.requests.size()-1));
         api.publish("synthetic text",null,null);assertFalse(fake.lastBody.getBoolean("confirmPii"));
         api.publish("synthetic text",ID,null,true);assertTrue(fake.lastBody.getBoolean("confirmPii"));assertEquals(ID,fake.lastBody.getString("replyToId"));
+        api.publishCabin("books","synthetic text",true);assertEquals("POST /api/cabins/books/posts",fake.requests.get(fake.requests.size()-1));assertTrue(fake.lastBody.getBoolean("confirmPii"));
         GiverApi.Failure structured=new GiverApi.Failure(409,"warning",new org.json.JSONArray().put("phone").put("arbitrary").put("phone").put("address"));
         assertEquals(java.util.Arrays.asList("phone","address"),structured.piiFlags);
         assertTrue(new GiverApi.Failure(422,"not confirmable",new org.json.JSONArray().put("phone")).piiFlags.isEmpty());
