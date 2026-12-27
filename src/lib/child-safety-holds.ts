@@ -12,7 +12,7 @@ function date(value:unknown): string|null {
   if(!Number.isFinite(parsed.getTime())||parsed.toISOString().slice(0,10)!==value||value<=new Date().toISOString().slice(0,10))return null;
   return value;
 }
-type Case = {id:string;report_ref:string;target_type:string;report_id:string|null;post_id:string|null;message_id:string|null;review_on:string;state:string;authority:string;rationale:string;lawful_until:string;created_at:string;updated_at:string;released_at:string|null};
+type Case = {id:string;report_ref:string;target_type:string;report_id:string|null;post_id:string|null;message_id:string|null;review_on:string;revision_id:string|null;state:string;authority:string;rationale:string;lawful_until:string;created_at:string;updated_at:string;released_at:string|null};
 type Report = {id:string;target_type:string;target_post_id:string|null;message_id:string|null;category:string;status:string;reporter_id:string|null;target_user_id:string|null};
 type Outcome = {status:number;error?:string;caseId?:string;state?:string};
 const fail=(status:number,error:string):Outcome=>({status,error});
@@ -22,7 +22,7 @@ export async function lockChildSafetyHoldGate(query:SqlQuery) {
 async function event(query:SqlQuery,id:string,actor:string,action:string,until:string,review:string,authority:string,rationale:string,early:string|null=null){
   await query("insert into child_safety_hold_events(hold_id,actor_ref,action,lawful_until,review_on,authority,rationale,early_release_basis) values($1,$2,$3,$4,$5,$6,$7,$8)",[id,actor,action,until,review,authority,rationale,early]);
 }
-const summarySql=`select id,report_ref as "reportRef",target_type as "targetType",state,(select count(*)::int from child_safety_hold_media where hold_id=child_safety_holds.id) as "selectedMediaCount", review_on::text as "reviewOn",
+const summarySql=`select id,report_ref as "reportRef",target_type as "targetType",state,evidence_version as "evidenceVersion",(select count(*)::int from child_safety_hold_media where hold_id=child_safety_holds.id) as "selectedMediaCount", review_on::text as "reviewOn",
  lawful_until::text as "lawfulUntil",authority,rationale,created_at as "createdAt",updated_at as "updatedAt",released_at as "releasedAt",
  (state='active' and review_on<=current_date) as "reviewDue"
  from child_safety_holds`;
@@ -47,7 +47,7 @@ export async function holdCandidate(ref:string){
     if(!post)return {reportRef:ref,targetType:report.target_type,available:false,attachments:[]};
     // IDs, MIME and position only. No media read, thumbnail, URL, body, account or report details.
     const attachments=await sql(`select id,mime,min(position) as position from (
-      select m.id,m.mime,0 as position from posts p join media m on m.id=p.media_id
+      select m.id,m.mime,1 as position from posts p join media m on m.id=p.media_id
         where p.id=$1 and m.owner_id=p.author_id and not m.safety_quarantined
       union all select m.id,m.mime,pp.position from post_photos pp join posts p on p.id=pp.post_id
         join media m on m.id=pp.media_id where pp.post_id=$1 and m.owner_id=p.author_id and not m.safety_quarantined
@@ -72,13 +72,21 @@ export async function createHold(actor:string,input:Record<string,unknown>):Prom
     if(prior)return fail(409,"A safeguarding case already exists for this report.");
     const [report]=await query<Report>("select id,target_type,target_post_id,message_id,category,status,reporter_id,target_user_id from reports where id=$1 for update",[input.reportId]);
     if(!report||report.category!=="child_safety"||!["open","reviewing"].includes(report.status))return fail(404,"Case unavailable.");
-    let postId:string|null=null,messageId:string|null=null; const attachments:{id:string;mime:string}[]=[]; const attribution:Record<string,unknown>={reporterId:report.reporter_id,targetUserId:report.target_user_id};
+    let postId:string|null=null,messageId:string|null=null; const attachments:{id:string;mime:string;position:number}[]=[]; let revisionId:string|null=null,evidenceVersion='not_applicable'; const attribution:Record<string,unknown>={reporterId:report.reporter_id,targetUserId:report.target_user_id};
     if(report.target_type==="post"){
       const [post]=report.target_post_id?await query<{id:string;author_id:string;media_id:string|null;reply_to_id:string|null;quote_of_id:string|null}>("select id,author_id,media_id,reply_to_id,quote_of_id from posts where id=$1 and not safety_quarantined for update",[report.target_post_id]):[];
       if(!post)return fail(409,"The selected reported post is no longer available.");
-      postId=post.id;Object.assign(attribution,{authorId:post.author_id,parentId:post.reply_to_id,quoteId:post.quote_of_id});
+      postId=post.id;
+      const [version]=await query<{current:boolean}>("select p.edited_at is null or p.edited_at<=r.created_at as current from posts p join reports r on r.id=$2 where p.id=$1",[postId,report.id]);
+      evidenceVersion=version?.current?"report_time_current":"version_unavailable";
+      if(!version?.current){
+        const [revision]=await query<{id:string}>(`select h.id::text as id from post_edit_history h join reports r on r.id=$2
+          where h.post_id=$1 and h.replaced_at>=r.created_at order by h.replaced_at,h.id limit 1 for update of h`,[postId,report.id]);
+        if(revision){revisionId=revision.id;evidenceVersion="report_time_revision";}
+      }
+      Object.assign(attribution,{authorId:post.author_id,parentId:post.reply_to_id,quoteId:post.quote_of_id});
       for(const selectedId of [...selected].sort()){
-        const [m]=await query<{id:string;mime:string}>(`select m.id,m.mime from media m where m.id=$1 and m.owner_id=$2 and not m.safety_quarantined
+        const [m]=await query<{id:string;mime:string;position:number}>(`select m.id,m.mime,case when m.id=$3 then 1 else (select position from post_photos where post_id=$4 and media_id=m.id) end as position from media m where m.id=$1 and m.owner_id=$2 and not m.safety_quarantined
           and ($1=$3 or exists(select 1 from post_photos pp where pp.post_id=$4 and pp.media_id=$1)) for update`,[selectedId,post.author_id,post.media_id,post.id]);
         if(!m)return fail(409,"Selected attachment is unavailable or not part of this reported post.");
         attachments.push(m);
@@ -89,14 +97,14 @@ export async function createHold(actor:string,input:Record<string,unknown>):Prom
       if(!m)return fail(409,"Selected reported message is no longer available.");
       messageId=m.id;Object.assign(attribution,{senderId:m.sender_id,recipientId:m.recipient_id});
     }else if(report.target_type!=="profile"||selected.length!==0)return fail(400,"Profile cases retain report metadata only.");
-    const [held]=await query<{id:string}>(`insert into child_safety_holds(report_ref,target_type,report_id,post_id,message_id,attribution,authority,rationale,lawful_until,review_on)
-     values($1,$2,$1,$3,$4,$5::jsonb,$6,$7,$8,$9) returning id`,[report.id,report.target_type,postId,messageId,JSON.stringify(attribution),authority,rationale,until,review]);
+    const [held]=await query<{id:string}>(`insert into child_safety_holds(report_ref,target_type,report_id,post_id,message_id,attribution,authority,rationale,lawful_until,review_on,revision_id,evidence_version)
+     values($1,$2,$1,$3,$4,$5::jsonb,$6,$7,$8,$9,$10,$11) returning id`,[report.id,report.target_type,postId,messageId,JSON.stringify(attribution),authority,rationale,until,review,revisionId,evidenceVersion]);
     if(postId)await query("update posts set safety_quarantined=true,hidden=true,removed=true,reply_to_id=null where id=$1",[postId]);
     if(postId)await query("update users set pinned_post_id=null where pinned_post_id=$1",[postId]);
     if(messageId)await query("update direct_messages set safety_quarantined=true,unread=false where id=$1",[messageId]);
     for(const item of attachments){
       const mediaId=item.id;
-      await query("insert into child_safety_hold_media(hold_id,media_id,mime) values($1,$2,$3)",[held.id,mediaId,item.mime]);
+      await query("insert into child_safety_hold_media(hold_id,media_id,mime,original_position) values($1,$2,$3,$4)",[held.id,mediaId,item.mime,item.position]);
       await query("update media set safety_quarantined=true where id=$1",[mediaId]);
       await query("update users set avatar_id=null where avatar_id=$1",[mediaId]);
     }
@@ -144,13 +152,13 @@ export async function disposeHold(actor:string,input:Record<string,unknown>):Pro
     const [row]=await query<Case>("select *,lawful_until::text as lawful_until,review_on::text as review_on from child_safety_holds where id=$1 for update",[input.caseId]);
     if(!row||row.state!=="active")return fail(404,"Active case unavailable.");
     const early=text(input.earlyReleaseBasis);
-    if(row.lawful_until>new Date().toISOString().slice(0,10)&&!early)return fail(400,"Verified legal authority expressly permitting early release is required.");
+    if(row.lawful_until>=new Date().toISOString().slice(0,10)&&!early)return fail(400,"Verified legal authority expressly permitting early release is required.");
     const attachments=await query<{id:string;media_id:string;mime:string}>("select id,media_id,mime from child_safety_hold_media where hold_id=$1 and state='active' for update",[row.id]);
     const fileRef=attachments.some(item=>item.mime!=="video/mp4");
     for(const item of attachments)await query("update child_safety_hold_media set media_id=null,state=$2,purge_ref=$3 where id=$1",[item.id,item.mime==="video/mp4"?"released":"purge_pending",item.mime==="video/mp4"?null:item.media_id]);
     // Drop the RESTRICT references in the same transaction as removing selected evidence.
     // A failed disposition rolls all changes back. No public content is restored.
-    await query(`update child_safety_holds set state=$2,report_id=null,post_id=null,message_id=null,attribution=null,
+    await query(`update child_safety_holds set state=$2,report_id=null,post_id=null,message_id=null,revision_id=null,attribution=null,
       authority=$3,rationale=$4,updated_at=now(),released_at=case when $2='released' then now() else null end where id=$1`,
       [row.id,fileRef?"purge_pending":"released",authority,rationale]);
     if(row.message_id){

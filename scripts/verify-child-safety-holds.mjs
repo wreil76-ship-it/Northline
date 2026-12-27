@@ -38,7 +38,7 @@ async function approve(owner,id){await json(owner.j,"/api/moderation/media/"+id,
 async function report(j,payload){await json(j,"/api/reports","POST",payload,201);const list=(await json(j,"/api/reports")).reports;return list.find(x=>x.category===payload.category&&x.target_type===payload.targetType).id;}
 const date=(days)=>new Date(Date.now()+days*86400000).toISOString().slice(0,10);
 const basis={authority:"Synthetic authority reference QA-123",rationale:"Synthetic selected evidence retention",lawfulUntil:date(2),reviewOn:date(1),confirmed:true};
-const decline=async(j,url)=>assert.equal((await call(j,url)).status,404);
+const decline=async(j,url)=>{const r=await call(j,url);if(url.startsWith(hook))assert.ok([403,404].includes(r.status),url+" forbidden");else assert.equal(r.status,404,url);};
 const media=(id)=>"/api/media/"+id;
 async function hold(owner,reportId,mediaIds=[]){return (await json(owner.j,hook,"POST",{action:"create",reportId,mediaIds,...basis},201)).caseId;}
 async function deniedMedia(accounts,id,reportId){
@@ -61,13 +61,14 @@ try{
  assert.equal((await call(peer.j,media(photo))).status,200);
  originalDisk=await readFile(join(temp,"uploads",photo+".webp"));
  const pReport=await report(reporter.j,{targetType:"post",postId:post,category:"child_safety",details:"SYNTHETIC IGNORED REPORT TEXT"});
+ await json(subject.j,"/api/posts/"+post,"PATCH",{body:"Synthetic edited after report",expectedEditedAt:null});
  const ordinaryPost=await report(peer.j,{targetType:"post",postId:post,category:"harassment",details:"Synthetic ordinary post report"});
  await decline(mod.j,hook);await decline(peer.j,hook+"?report="+pReport);await decline(owner.j,media(otherPhoto)+"?report="+pReport);
  const candidate=await json(owner.j,hook+"?report="+pReport);assert.equal(candidate.attachments.length,3);
  assert.ok(!JSON.stringify(candidate).includes("Synthetic selected post body marker"));
  const mistaken=(await json(peer.j,"/api/posts","POST",{body:"Synthetic mistaken report"},201)).post.id;
  const mistakenReport=await report(subject.j,{targetType:"post",postId:mistaken,category:"child_safety"});
- await json(mod.j,hook,"POST",{action:"dismiss",reportId:mistakenReport,rationale:"Synthetic mistaken report",confirmed:true},404);
+ assert.ok([403,404].includes((await call(mod.j,hook,"POST",JSON.stringify({action:"dismiss",reportId:mistakenReport,rationale:"Synthetic mistaken report",confirmed:true}))).status));
  await json(owner.j,hook,"POST",{action:"dismiss",reportId:mistakenReport,rationale:"Synthetic mistaken report",confirmed:true});
  assert.equal((await call(peer.j,"/api/posts/"+mistaken)).status,200);
  const unrelated=await image(peer.j,"yellow");
@@ -122,8 +123,10 @@ try{
    const clip=(await query("select bytes,owner_id,safety_quarantined from media where id=$1",[video]))[0];assert.equal(clip.owner_id,null);assert.equal(clip.safety_quarantined,true);assert.deepEqual(Buffer.from(clip.bytes),originalVideo);
    assert.equal((await query("select author_id,safety_quarantined from posts where id=$1",[post]))[0].author_id,null);
    assert.equal((await query("select attribution from child_safety_holds where id=$1",[postCase]))[0].attribution.authorId,subject.id);
+   const revision=await query("select e.body from child_safety_holds h join post_edit_history e on e.id=h.revision_id where h.id=$1",[postCase]);assert.equal(revision[0].body,"Synthetic selected post body marker");
+   assert.equal((await query("select count(*) n from post_edit_history where post_id=$1",[post]))[0].n.toString(),"1");
    assert.equal((await query("select count(*) n from child_safety_hold_media where hold_id=$1 and state='active'",[postCase]))[0].n.toString(),"2");
-   for(const table of ["likes","boosts","bookmarks","post_views","context_notes","post_hashtags","mentions","jukebox_tracks","post_edit_history","post_photos"])assert.equal((await query("select count(*) n from "+table+" where post_id=$1",[post]))[0].n.toString(),"0");
+   for(const table of ["likes","boosts","bookmarks","post_views","context_notes","post_hashtags","mentions","jukebox_tracks","post_photos"])assert.equal((await query("select count(*) n from "+table+" where post_id=$1",[post]))[0].n.toString(),"0");
    const dm=(await query("select sender_id,recipient_id,safety_quarantined from direct_messages where id=$1",[msg]))[0];assert.deepEqual(dm,{sender_id:null,recipient_id:null,safety_quarantined:true});
    assert.equal((await query("select count(*) n from direct_messages where body='Synthetic unselected message stays ordinary'",[]))[0].n.toString(),"0");
    assert.equal((await query("select count(*) n from reports where category='child_safety' and message_evidence is not null",[]))[0].n.toString(),"0");

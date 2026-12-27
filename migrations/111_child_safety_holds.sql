@@ -23,6 +23,8 @@ create table child_safety_holds (
   post_id uuid references posts(id) on delete restrict,
   message_id uuid references direct_messages(id) on delete restrict,
   attribution jsonb,
+  revision_id bigint references post_edit_history(id) on delete restrict,
+  evidence_version text not null check(evidence_version in ('report_time_current','report_time_revision','version_unavailable','not_applicable')),
   state text not null default 'active' check(state in ('active','purge_pending','released')),
   authority text not null check(char_length(authority) between 3 and 240),
   rationale text not null check(char_length(rationale) between 3 and 240),
@@ -31,7 +33,7 @@ create table child_safety_holds (
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now(),
   released_at timestamptz,
-  check ((state='active' and report_id is not null) or (state<>'active' and report_id is null and post_id is null and message_id is null and attribution is null))
+  check ((state='active' and report_id is not null) or (state<>'active' and report_id is null and post_id is null and message_id is null and revision_id is null and attribution is null))
 );
 create unique index child_safety_active_post on child_safety_holds(post_id) where post_id is not null;
 create table child_safety_hold_media (
@@ -39,6 +41,7 @@ create table child_safety_hold_media (
  hold_id uuid not null references child_safety_holds(id) on delete restrict,
  media_id uuid references media(id) on delete restrict,
  mime text not null,
+ original_position smallint not null check(original_position between 1 and 4),
  purge_ref uuid,
  state text not null default 'active' check(state in ('active','purge_pending','released')),
  check ((state='active' and media_id is not null and purge_ref is null) or

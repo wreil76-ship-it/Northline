@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { api } from "@/lib/client";
-type Case = {id:string;reportRef:string;targetType:string;state:"active"|"purge_pending"|"released";selectedMediaCount:number;reviewOn:string;lawfulUntil:string;authority:string;rationale:string;reviewDue:boolean};
+type Case = {id:string;reportRef:string;targetType:string;state:"active"|"purge_pending"|"released";selectedMediaCount:number;evidenceVersion:string;reviewOn:string;lawfulUntil:string;authority:string;rationale:string;reviewDue:boolean};
 type Candidate = {reportRef?:string;targetType?:string;available?:boolean;attachments?:{id:string;mime:string;position:number}[];existing?:Case};
 type Event = {action:string;reviewOn:string;earlyReleaseBasis:string|null;lawfulUntil:string;authority:string;rationale:string;createdAt:string};
 const endpoint="/api/admin/child-safety-holds";
@@ -47,7 +47,7 @@ export default function SafeguardingPage(){
       <button className="ghost" disabled={busy} onClick={()=>void reload().catch(()=>setError("Could not refresh case metadata."))}>Refresh case list</button>
       <label>Case<select className="field" value={selected} onChange={e=>void selectCase(e.target.value)}><option value="">Select a case</option>
         {cases.map(item=><option key={item.id} value={item.id}>{item.reportRef} · {item.state}{item.reviewDue?" · REVIEW DUE":""}</option>)}</select></label>
-      {current?<><p>State: {current.state}. Review on: {current.reviewOn}. Lawful-until: {current.lawfulUntil}. Selected attachments: {current.selectedMediaCount}{current.reviewDue?" (review due; check authority instructions now).":""}</p>
+      {current?<><p>State: {current.state}. Review on: {current.reviewOn}. Lawful-until: {current.lawfulUntil}. Selected attachments: {current.selectedMediaCount}. Evidence version: {current.evidenceVersion==="report_time_revision"?"Existing report-time revision retained":current.evidenceVersion==="report_time_current"?"Report-time current version":current.evidenceVersion==="version_unavailable"?"Report-time version unavailable; do not reconstruct":"Not applicable"}{current.reviewDue?" (review due; check authority instructions now).":""}</p>
       <p className="small">Authority: {current.authority}. Rationale: {current.rationale}.</p>
       {events.map((item,i)=><p key={i} className="small muted">{item.action} · {item.createdAt} · {item.reviewOn} · {item.lawfulUntil} · {item.earlyReleaseBasis||""} · {item.authority} · {item.rationale}</p>)}</>:null}
     </div><div className="panel stack">
@@ -55,9 +55,9 @@ export default function SafeguardingPage(){
       <p className="small">Use a specific lawful authority or case reference and minimal rationale. Never paste suspected content, URLs, victim names, or files. The lawful-until date is not a default retention period. A due case requires review and a documented lawful disposition. Review minimal audit metadata retention with applicable authority; no automatic expiry or restoration. Promptly triage and follow authority reporting directions; deletion before lawful hold may leave evidence unavailable.</p>
       <label>Authority or case reference<input className="field" maxLength={240} value={authority} onChange={e=>{setAuthority(e.target.value);setConfirmed(false);}}/></label>
       <label>Necessary preservation or disposition rationale<input className="field" maxLength={240} value={rationale} onChange={e=>{setRationale(e.target.value);setConfirmed(false);}}/></label>
-      <label>Lawful until (required for create or extend)<input className="field" type="date" value={until} onChange={e=>{setUntil(e.target.value);setConfirmed(false);}}/></label>
+      <label>Lawful until, inclusive (required for create or extend)<input className="field" type="date" value={until} onChange={e=>{setUntil(e.target.value);setConfirmed(false);}}/></label>
       <label>Review on (required for create or extend)<input className="field" type="date" value={review} onChange={e=>{setReview(e.target.value);setConfirmed(false);}}/></label>
-      <label>Authority or order expressly permitting early disposition (required before lawful-until date)<input className="field" maxLength={240} value={early} onChange={e=>{setEarly(e.target.value);setConfirmed(false);}}/></label>
+      <label>Authority or order expressly permitting early disposition (required on or before lawful-until date)<input className="field" maxLength={240} value={early} onChange={e=>{setEarly(e.target.value);setConfirmed(false);}}/></label>
       <label><input type="checkbox" checked={confirmed} onChange={e=>setConfirmed(e.target.checked)}/> I authorize the specific selected decision under the applicable lawful basis. No content will be restored by disposition.</label>
       {candidate?.available&&!candidate.existing?<button className="primary" disabled={busy||!confirmed||!authority||!rationale||!until||!review} onClick={()=>void mutate("create")}>Quarantine selected evidence</button>:null}
       {candidate&&!candidate.existing?<button className="ghost" disabled={busy||!confirmed||!rationale} onClick={()=>void mutate("dismiss")}>Record reviewed no-hold decision</button>:null}
