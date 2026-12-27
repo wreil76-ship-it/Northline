@@ -4,6 +4,8 @@ on:
     paths:
       - 'src/lib/social-video.ts'
       - 'src/components/SocialVideoCard.tsx'
+      - 'src/components/ExternalVideoPreference.tsx'
+      - 'src/app/settings/page.tsx'
       - 'src/components/PostCard.tsx'
       - 'src/proxy.ts'
       - 'src/app/globals.css'

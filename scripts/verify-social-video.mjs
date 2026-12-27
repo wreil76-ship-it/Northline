@@ -91,6 +91,17 @@ try{
   await open("two");await page.getByRole("button",{name:"Load Facebook video"}).waitFor();
   assert.equal(await page.locator(".social-video-card").count(),1);
   assert.equal(external.length,2,"no third-party requests for unsupported, hidden or unopened content");
+  // Opt-in once, automatically load visible supported content on subsequent pages.
+  await open("fb");await page.getByRole("button",{name:"Always show external videos"}).waitFor();
+  await page.getByRole("button",{name:"Always show external videos"}).tap();
+  const auto=page.locator("iframe[title='Facebook embedded content']");await auto.waitFor();
+  await page.frameLocator("iframe[title='Facebook embedded content']").getByText("Synthetic embed fixture (no remote video)").waitFor();
+  assert.match(await auto.getAttribute("src"),/autoplay=true/);
+  await page.getByRole("button",{name:"Close player"}).tap();assert.equal(await auto.count(),0);
+  await open("ig");await page.frameLocator("iframe[title='Instagram embedded content']").getByText("Synthetic embed fixture (no remote video)").waitFor();
+  await page.goto(base+"/settings");
+  const pref=page.getByRole("checkbox",{name:"Always show external videos"});await pref.waitFor();assert.equal(await pref.isChecked(),true);await pref.uncheck();
+  const count=external.length;await open("fb");await page.getByRole("button",{name:"Load Facebook video"}).waitFor();assert.equal(await page.locator("iframe").count(),0);assert.equal(external.length,count);
   const guest=await browser.newContext();await guest.route("**/*",r=>new URL(r.request().url()).origin===base?r.continue():r.abort());
   const guestPage=await guest.newPage();await guestPage.goto(base+"/p/"+posts.fb);await guestPage.waitForTimeout(300);assert.equal(await guestPage.locator(".social-video-card").count(),0);
   await guest.close();await context.close();

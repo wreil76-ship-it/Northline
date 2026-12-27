@@ -356,7 +356,7 @@ export function PostCard({
             <button type="button" className="ghost" disabled={editSaving} onClick={() => setEditing(false)}>Cancel</button>
           </div>
         </section> : <p><RichText text={post.body} /></p>}
-        {me && !editing && !post.hidden && !post.removed ? <SocialVideoCard text={post.body} /> : null}
+        {me && !editing && !post.hidden && !post.removed ? <SocialVideoCard text={post.body} memberId={me.id} /> : null}
         {post.piiFlags.length > 0 ? <span className="badge warn">Personal-info safeguard flagged this post</span> : null}
         {post.hidden ? <span className="badge warn">Hidden by moderation</span> : null}
         {post.giphyId ? <GiphyMedia key={post.giphyId} id={post.giphyId} /> : null}

@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { useMe } from "@/components/AppFrame";
 import { RecoveryCodesPanel } from "@/components/RecoveryCodes";
 import { EngagementPreference } from "@/components/EngagementTracker";
+import { ExternalVideoPreference } from "@/components/ExternalVideoPreference";
 import { Avatar } from "@/components/Avatar";
 import { ProfilePictureFields } from "@/components/ProfilePictureFields";
 import { api } from "@/lib/client";
@@ -150,6 +151,7 @@ export default function SettingsPage() {
         <a className="ghost" href="/charter">Charter</a>
       </div>
       <EngagementPreference memberId={me.id} />
+      <ExternalVideoPreference memberId={me.id} />
       <div className="panel stack">
         <h2>Profile picture</h2>
         <ProfilePictureFields me={me} preview={avatarPreview} busy={avatarBusy} preparing={avatarPreparing} select={chooseAvatar} />
