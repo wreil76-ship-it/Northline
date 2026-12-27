@@ -1,7 +1,7 @@
 // Synthetic content only. All external requests are intercepted, never sent to Meta.
 import assert from "node:assert/strict";
 import {parseSocialVideo,firstSocialVideo} from "../src/lib/social-video.ts";
-import ts from "typescript";
+import {stripTypeScriptTypes} from "node:module";
 import {pathToFileURL} from "node:url";
 import {PGlite} from "@electric-sql/pglite";
 import {randomUUID,randomBytes,createHash} from "node:crypto";
@@ -29,7 +29,7 @@ assert.equal(parseSocialVideo(short).short,true);
 assert.ok(parseSocialVideo("https://fb.watch/SyntheticShare123/").short);
 assert.equal(parseSocialVideo(canonical+"&rdid=tracking").url,canonical);
 const source=await readFile("src/lib/facebook-share.ts","utf8");
-const moduleText=ts.transpileModule(source,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText
+const moduleText=stripTypeScriptTypes(source,{mode:"strip"})
   .replace('"./social-video"',JSON.stringify(pathToFileURL(resolve("src/lib/social-video.ts")).href));
 const {resolveFacebookShare}=await import("data:text/javascript;base64,"+Buffer.from(moduleText).toString("base64"));
 const calls=[];
