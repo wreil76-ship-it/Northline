@@ -7,7 +7,7 @@ import { publicAgeSql, adultContactSql } from "./age-policy";
 import type { SessionUser } from "./auth";
 import { extractHashtags, extractMentions } from "./text";
 import {protectPublicLinks,publicLinkText,PUBLIC_LINK_WARNING} from "./public-link-privacy";
-import { detectPii } from "./pii";
+import { detectPii,effectivePublicPiiFlags } from "./pii";
 import { MAX_POSTS } from "./limits";
 import { isGiphyId } from "./giphy-id";
 import { avatarUrl } from "./avatar-url";
@@ -211,7 +211,7 @@ export function mapPost(row: PostRow, boostedBy: string | null = null): FeedPost
     province: row.province,
     hidden: row.hidden,
     removed: row.removed,
-    piiFlags: row.pii_flags ?? [],
+    piiFlags: effectivePublicPiiFlags(row.pii_flags,row.body),
     contextNote: row.context_note_id && row.context_note_body && source
       ? { id: row.context_note_id, body: publicLinkText(row.context_note_body), sourceUrl: source.url, sourceDomain: source.domain }
       : null,

@@ -1,6 +1,7 @@
 // Synthetic content only. All external requests are intercepted; no real provider media is loaded.
 import assert from "node:assert/strict";
 import {parseSocialVideo,firstSocialVideo} from "../src/lib/social-video.ts";
+import {detectPii,effectivePublicPiiFlags} from "../src/lib/pii.ts";
 import {stripTypeScriptTypes} from "node:module";
 import {pathToFileURL} from "node:url";
 import {PGlite} from "@electric-sql/pglite";
@@ -184,6 +185,39 @@ for(const [raw,expected] of [
   assert.deepEqual(protectPublicLinks(raw),{blocked:false,text:expected},raw);
 }
 
+// Numeric content IDs cause objective false positives with the old phone/SIN
+// heuristics. Only canonical provider content fields are exempt, not actual
+// phones/SIN/address, arbitrary URLs, query values or creator identifiers.
+for(const url of [
+  "https://www.facebook.com/reel/123456789/",
+  "https://www.facebook.com/reel/6135550123/",
+  "https://www.facebook.com/reel/123456789012345/",
+  "https://www.facebook.com/video.php?v=123456789012345",
+  "https://www.facebook.com/story.php?story_fbid=123456789012345&id=1234",
+  "https://www.tiktok.com/@synthetic/video/1234567890123456789"
+]){
+  assert.deepEqual(detectPii(url),[],url);
+  assert.deepEqual(detectPii("See ("+url+"). Call 613-555-0123"),["phone"],url);
+  assert.ok(detectPii(url+" 123 456 789").includes("sin"));
+  assert.ok(detectPii(url+" 123 Main Street").includes("address"));
+}
+for(const url of [
+  "https://evil.invalid/reel/6135550123/",
+  "https://www.facebook.com.evil.invalid/reel/6135550123/",
+  "https://www.facebook.com/reel/6135550123/extra",
+  "https://www.facebook.com/reel/6135550123/?phone=6135550123",
+  "https://www.facebook.com/reel/6135550123/#6135550123",
+  "https://www.facebook.com/video.php?v=6135550123&phone=6135550123",
+  "https://evil.invalid/wrap?next=https://www.facebook.com/reel/6135550123/",
+  "https://www.facebook.com/story.php?story_fbid=123456789012345&id=6135550123",
+  "https://www.tiktok.com/@6135550123/video/1234567890123456789",
+  "https://www.facebook.com/share/r/6135550123/",
+  "6135550123"
+])assert.ok(detectPii(url).includes("phone"),url);
+assert.deepEqual(effectivePublicPiiFlags(["phone","unknown"],"https://www.facebook.com/reel/6135550123/"),["unknown"]);
+assert.deepEqual(effectivePublicPiiFlags(["phone","sin"],"https://www.facebook.com/reel/6135550123/"),["sin"],"do not remove unexplained flag");
+assert.deepEqual(effectivePublicPiiFlags(["phone"],"https://www.facebook.com/reel/6135550123/ 613-555-0123"),["phone"]);
+assert.deepEqual(effectivePublicPiiFlags(["phone"],"No phone here"),["phone"]);
 const dir=await mkdtemp(join(tmpdir(),"giver-embed-test-"));
 const db=new PGlite(join(dir,"db"));const users={},tokens={},posts={};
 try{
@@ -211,6 +245,10 @@ try{
   posts.repairPrivate=(await db.query("insert into posts(author_id,body) values($1,$2) returning id",[users.privateauthor,repairRaw])).rows[0].id;
   await db.query("insert into likes(user_id,post_id,reaction) values($1,$2,'like')",[users.reader,posts.repair]);
   await db.query("insert into reports(reporter_id,target_post_id,target_user_id,target_type,category,details) values($1,$2,$3,'post','doxxing','Synthetic repair report')",[users.reader,posts.repair,users.author]);
+  posts.piiCanonical=(await db.query("insert into posts(author_id,body,pii_flags) values($1,$2,array['phone']) returning id",[users.author,"https://www.facebook.com/reel/123456789012345/"])).rows[0].id;
+  posts.piiReal=(await db.query("insert into posts(author_id,body,pii_flags) values($1,$2,array['phone','address']) returning id",[users.author,"https://www.facebook.com/reel/123456789012345/ 613-555-0123 123 Main Street"])).rows[0].id;
+  await db.query("insert into reports(reporter_id,target_post_id,target_user_id,target_type,category,details) values($1,$2,$3,'post','doxxing','Synthetic retained PII evidence')",[users.reader,posts.piiCanonical,users.author]);
+  posts.piiOwner=(await db.query("insert into posts(author_id,body,pii_flags) values($1,$2,array['phone']) returning id",[users.author,"https://www.facebook.com/story.php?story_fbid=123456789012345&id=6135550123"])).rows[0].id;
   await db.query("update users set visibility='approved' where id=$1",[users.privateauthor]);
   await db.query("update users set role='moderator' where id=$1",[users.modreviewer]);
   await db.query("insert into blocks(blocker_id,blocked_id) values($1,$2)",[users.blockedauthor,users.reader]);
@@ -336,12 +374,19 @@ try{
   const badReply=await context.request.post(base+"/api/posts",{headers,data:{body:reelShortForTest(),replyToId:posts.short}});
   assert.equal(badReply.status(),422);
   function reelShortForTest(){return "https://www.facebook.com/share/r/NewReplyToken123/";}
-  const created=await context.request.post(base+"/api/posts",{headers,data:{body:"https://www.facebook.com/reel/123456789012345/?rdid=NewTrackToken123&mibextid=share&share_url=https%3A%2F%2Ffacebook.com%2Fshare%2Fr%2FNewTrackToken123",confirmPii:true}});
-  assert.equal(created.status(),201,await created.text());const directPost=(await created.json()).post;assert.equal(directPost.body,"https://www.facebook.com/reel/123456789012345/");
+  const created=await context.request.post(base+"/api/posts",{headers,data:{body:"https://www.facebook.com/reel/123456789012345/?rdid=NewTrackToken123&mibextid=share&share_url=https%3A%2F%2Ffacebook.com%2Fshare%2Fr%2FNewTrackToken123"}});
+  assert.equal(created.status(),201,await created.text());const directPost=(await created.json()).post;assert.equal(directPost.body,"https://www.facebook.com/reel/123456789012345/");assert.deepEqual(directPost.piiFlags,[]);
+  const realPii=await context.request.post(base+"/api/posts",{headers,data:{body:"https://www.facebook.com/reel/123456789012345/ Call 613-555-0123"}});assert.equal(realPii.status(),409);assert.ok((await realPii.json()).piiFlags.includes("phone"));
+  for(const [kind,flags] of [["piiCanonical",[]],["piiReal",["phone","address"]],["piiOwner",["phone"]]]){
+    const result=await context.request.get(base+"/api/posts/"+posts[kind]);assert.equal(result.status(),200);assert.deepEqual((await result.json()).post.piiFlags,flags);
+    await open(kind);await page.getByRole("region",{name:"Facebook shared content"}).waitFor();
+    assert.equal(await page.getByText("Personal-info safeguard flagged this post",{exact:true}).count(),flags.length?1:0);
+  }
   const editBad=await context.request.patch(base+"/api/posts/"+directPost.id,{headers,data:{body:reelShortForTest(),expectedEditedAt:null}});
   assert.equal(editBad.status(),422);
   const editGood=await context.request.patch(base+"/api/posts/"+directPost.id,{headers,data:{body:"https://youtu.be/abcdefghijk?si=NewTrackToken123&t=30",expectedEditedAt:null}});
-  assert.equal(editGood.status(),200);assert.equal((await editGood.json()).post.body,"https://youtu.be/abcdefghijk?t=30");
+  assert.equal(editGood.status(),200);const editedGood=(await editGood.json()).post;assert.equal(editedGood.body,"https://youtu.be/abcdefghijk?t=30");
+  const numericEdit=await context.request.patch(base+"/api/posts/"+directPost.id,{headers,data:{body:tt,expectedEditedAt:editedGood.editedAt}});assert.equal(numericEdit.status(),200,await numericEdit.text());assert.deepEqual((await numericEdit.json()).post.piiFlags,[]);
   const quote=await context.request.post(base+"/api/posts",{headers,data:{body:"A normal quote",quoteOfId:posts.short}});
   assert.equal(quote.status(),201);assert.ok(!(await quote.text()).includes("SyntheticShare123"));
   const detail=await context.request.get(base+"/api/posts/"+posts.short);const detailText=await detail.text();
@@ -359,7 +404,7 @@ try{
   assert.equal(note.status(),422);
   const ordinaryMod=await context.request.get(base+"/api/moderation");assert.equal(ordinaryMod.status(),403);
   const staff=await browser.newContext();await staff.addCookies([{name:"nl_session",value:tokens.modreviewer,url:base}]);
-  const staffEvidence=await staff.request.get(base+"/api/moderation");assert.equal(staffEvidence.status(),200);assert.ok((await staffEvidence.text()).includes("SyntheticShare123"));await staff.close();
+  const staffEvidence=await staff.request.get(base+"/api/moderation");assert.equal(staffEvidence.status(),200);const staffJson=await staffEvidence.json();assert.ok(JSON.stringify(staffJson).includes("SyntheticShare123"));assert.deepEqual(staffJson.reports.find(r=>r.post_id===posts.piiCanonical).pii_flags,["phone"],"stored moderation evidence stays intact");await staff.close();
   const owner=await browser.newContext();await owner.addCookies([{name:"nl_session",value:tokens.author,url:base}]);
   const exported=await owner.request.get(base+"/api/export");assert.equal(exported.status(),200);assert.ok((await exported.text()).includes("SyntheticShare123"));await owner.close();
   // Compose-time flow: no consent before explicit click, no raw token persisted,
@@ -394,7 +439,7 @@ try{
   const refused=await requestConversion({consent:true,url:"https://www.facebook.com/share/r/Unavailable123/"});
   assert.deepEqual(await refused.json(),{url:null});assert.equal(await providerCount(),9);
   // Posting the clean draft is allowed; the original raw token cannot be written.
-  const cleanReply=await context.request.post(base+"/api/posts",{headers,data:{body:await replyInput.inputValue(),replyToId:posts.unsupported,confirmPii:true}});
+  const cleanReply=await context.request.post(base+"/api/posts",{headers,data:{body:await replyInput.inputValue(),replyToId:posts.unsupported}});
   assert.equal(cleanReply.status(),201,await cleanReply.text());assert.ok(!(await cleanReply.text()).includes("ComposerFixture123"));
   for(let n=0;n<4;n++)assert.deepEqual(await (await requestConversion({consent:true,url:"https://www.facebook.com/share/r/Unavailable123/"})).json(),{url:null});
   const limited=await requestConversion({consent:true,url:composeRaw});assert.equal(limited.status(),429);assert.ok(limited.headers()["retry-after"]);assert.equal(await providerCount(),13);
@@ -462,12 +507,12 @@ try{
   assert.ok(storyRect.height<=440&&storyRect.height>100&&storyRetry.y<storyRect.y,"bounded story and recovery controls above player");
   await open("blank");
   const blankCard=page.getByRole("region",{name:"Facebook shared content"});await blankCard.getByRole("button",{name:"Load Facebook video"}).tap();
-  await blankCard.getByText("Player blank or not playing? Retry or use Open original.").waitFor();
+  await blankCard.getByText("If playback fails, use Retry player or Open original.").waitFor();
   const blankRect=await blankCard.locator("iframe").boundingBox(),retryRect=await blankCard.getByRole("button",{name:"Retry player"}).boundingBox();
   assert.ok(blankRect.height<=480&&retryRect.y<blankRect.y,"blank cross-origin frame stays bounded, fallback visible above");
   const blankCount=external.filter(x=>new URL(x.url).searchParams.get("href")===blankVideo).length;
   await blankCard.getByRole("button",{name:"Retry player"}).tap();
-  await blankCard.getByText("Player blank or not playing? Retry or use Open original.").waitFor();
+  await blankCard.getByText("If playback fails, use Retry player or Open original.").waitFor();
   assert.equal(external.filter(x=>new URL(x.url).searchParams.get("href")===blankVideo).length,blankCount+1);
   assert.ok(await blankCard.getByRole("link",{name:"Open original",exact:false}).isVisible());
   await blankCard.getByRole("button",{name:"Close player"}).tap();assert.equal(await blankCard.locator("iframe").count(),0);
