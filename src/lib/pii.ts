@@ -17,6 +17,10 @@ function sinScanText(text: string): string {
   return text.replace(SUBSTACK_ARTICLE_ID, (match) => match.slice(0, -9) + "article");
 }
 
+export function hasSubstackArticleId(text: string): boolean {
+  return sinScanText(text) !== text;
+}
+
 export function detectPii(text: string): PiiFlag[] {
   const flags: PiiFlag[] = [];
   if (PHONE.test(text)) flags.push("phone");

@@ -5,6 +5,9 @@ on:
       - 'src/lib/social.ts'
       - 'src/lib/publication-safety.ts'
       - 'src/lib/pii.ts'
+      - 'src/lib/substack-warning-repair.ts'
+      - 'src/instrumentation.ts'
+      - 'scripts/verify-substack-flag-repair.mjs'
       - 'src/app/api/pii/**'
       - 'src/lib/auth.ts'
       - 'migrations/**'
@@ -35,3 +38,5 @@ jobs:
           done
           curl --fail --silent --connect-timeout 2 --max-time 5 "$BASE_URL/api/health" >/dev/null
           node scripts/verify-publication-safety.mjs
+      - name: Verify existing false warning cleanup against seeded posts
+        run: node scripts/verify-substack-flag-repair.mjs

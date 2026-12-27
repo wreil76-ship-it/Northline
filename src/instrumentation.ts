@@ -7,6 +7,9 @@ export async function register() {
     const { sqlOne } = await import("./lib/db");
     await ensureDataDirs();
     await sqlOne("select 1 as ok");
+    const { repairSubstackArticleWarnings } = await import("./lib/substack-warning-repair");
+    const repaired = await repairSubstackArticleWarnings();
+    if (repaired) console.info("Substack article false SIN warnings corrected:", repaired);
     const { pruneEngagement } = await import("./lib/engagement");
     await pruneEngagement();
     const state=globalThis as typeof globalThis & { engagementPruneTimer?: ReturnType<typeof setInterval> };
