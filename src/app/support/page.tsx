@@ -58,6 +58,7 @@ export default function SupportPage() {
         Share only the minimum necessary context; do not download, save, forward or attach suspected illegal material.
         If a child is in immediate danger, contact local emergency services.</p>
       <h2>Apple Music in the Jukebox</h2>
+      <p>The approximate active-in-Jukebox count is visible-room activity only, not the number listening. No member names or listening history are shown.</p>
       <p>Choose Load Apple Music player on a supported track to listen individually inside the website.
         Signed-out listeners may get a 30-second preview. Full tracks require eligible Apple Music access
         and the player may ask you to open Apple Music to sign in. Use Listen on Apple Music if playback
