@@ -51,4 +51,21 @@ final class ProfileEditorUITests: XCTestCase {
         close.tap()
         XCTAssertTrue(load.waitForExistence(timeout:15))
     }
+    @MainActor func testTikTokRemainsOffWithMetaConsentAndCanLoadManually() {
+        let app = XCUIApplication()
+        app.launchArguments = ["--giver-preview", "--giver-preview-social-video", "--giver-preview-tiktok", "--giver-preview-meta-consent"]
+        app.launch()
+        let load = app.buttons["social-video-load"]
+        XCTAssertTrue(load.waitForExistence(timeout:20))
+        XCTAssertTrue(app.staticTexts["TikTok video"].exists)
+        XCTAssertTrue(app.buttons["Always show TikTok videos"].exists)
+        XCTAssertFalse(app.buttons["Close player"].exists)
+        load.tap()
+        XCTAssertTrue(app.webViews.staticTexts["Synthetic provider embed (no remote video)"].waitForExistence(timeout:15))
+        XCTAssertTrue(app.buttons["Reload player"].exists)
+        let close = app.buttons["Close player"]
+        if !close.isHittable { app.swipeUp() }
+        close.tap()
+        XCTAssertTrue(load.waitForExistence(timeout:15))
+    }
 }

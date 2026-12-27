@@ -6,15 +6,16 @@ import FoundationNetworking
 /// Recognizes the same public post candidates as the website. Parsing itself
 /// never contacts Meta, and only canonical provider URLs leave the app.
 struct SocialVideo: Equatable, Hashable, Sendable {
-    enum Provider: String, Sendable { case facebook = "Facebook", instagram = "Instagram" }
+    enum Provider: String, Sendable { case facebook = "Facebook", instagram = "Instagram", tiktok = "TikTok" }
     let provider: Provider
     let url: URL
     let frame: URL?
     let vertical: Bool
     var short: Bool { frame == nil }
-    var label: String { provider.rawValue + (provider == .facebook ? " video" : " post") }
+    var label: String { provider.rawValue + (provider == .instagram ? " post" : " video") }
     private static let facebookHosts: Set<String> = ["facebook.com", "www.facebook.com", "m.facebook.com"]
     private static let instagramHosts: Set<String> = ["instagram.com", "www.instagram.com"]
+    private static let tiktokHosts: Set<String> = ["tiktok.com", "www.tiktok.com"]
 
     private static func captures(_ text: String, _ pattern: String) -> [String]? {
         guard let expression = try? NSRegularExpression(pattern: pattern),
@@ -81,6 +82,22 @@ struct SocialVideo: Equatable, Hashable, Sendable {
             ])
             return
         }
+        if ["vm.tiktok.com", "vt.tiktok.com"].contains(host),
+           let match = Self.captures(path, #"^/([A-Za-z0-9_-]{4,80})/?$"#) {
+            provider = .tiktok; url = Self.https(host, "/" + match[0] + "/"); frame = nil; vertical = true
+            return
+        }
+        if Self.tiktokHosts.contains(host) {
+            provider = .tiktok; vertical = true
+            if let match = Self.captures(path, #"^/t/([A-Za-z0-9_-]{4,80})/?$"#) {
+                url = Self.https("www.tiktok.com", "/t/" + match[0] + "/"); frame = nil; return
+            }
+            guard let match = Self.captures(path, #"^/@([A-Za-z0-9._]{1,24})/video/([0-9]{1,24})/?$"#),
+                  Self.numeric(match[1]) else { return nil }
+            url = Self.https("www.tiktok.com", "/@" + match[0] + "/video/" + match[1])
+            frame = Self.https("www.tiktok.com", "/player/v1/" + match[1], [.init(name: "autoplay", value: "0"), .init(name: "controls", value: "1"), .init(name: "description", value: "1"), .init(name: "music_info", value: "1")])
+            return
+        }
         if Self.instagramHosts.contains(host), let match = Self.captures(path, #"^/(p|reel)/([A-Za-z0-9_-]{3,40})/?$"#) {
             let path = "/" + match[0] + "/" + match[1] + "/"
             provider = .instagram; url = Self.https("www.instagram.com", path)
@@ -101,20 +118,27 @@ struct SocialVideo: Equatable, Hashable, Sendable {
         return nil
     }
 
-    static func resolvedFacebook(_ value: String?) -> Self? {
+    static func resolved(_ value: String?, provider: Provider) -> Self? {
         guard let value, let url = URL(string: value), let parsed = Self(postedURL: url),
-              parsed.provider == .facebook, !parsed.short else { return nil }
+              parsed.provider == provider, !parsed.short else { return nil }
         return parsed
     }
+    static func resolvedFacebook(_ value: String?) -> Self? { resolved(value, provider: .facebook) }
 
     /// A fixed shell embeds only the generated provider URL. No remote scripts
     /// run in the shell; a sandbox prevents popups and top-level navigation.
     var playerHTML: String? {
         guard let frame else { return nil }
         let source = frame.absoluteString.replacingOccurrences(of: "&", with: "&amp;")
-        let domain = provider == .facebook
-            ? "https://www.facebook.com/plugins/video.php https://www.facebook.com/plugins/post.php https://m.facebook.com/plugins/video.php https://m.facebook.com/plugins/post.php"
-            : "https://www.instagram.com/p/ https://www.instagram.com/reel/"
+        let domain: String
+        switch provider {
+        case .facebook:
+            domain = "https://www.facebook.com/plugins/video.php https://www.facebook.com/plugins/post.php https://m.facebook.com/plugins/video.php https://m.facebook.com/plugins/post.php"
+        case .instagram:
+            domain = "https://www.instagram.com/p/ https://www.instagram.com/reel/"
+        case .tiktok:
+            domain = "https://www.tiktok.com/player/v1/"
+        }
         return """
         <!doctype html><html><head><meta charset="utf-8">
         <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -144,12 +168,17 @@ struct SocialVideo: Equatable, Hashable, Sendable {
             guard href.count == 1, let raw = href[0].value else { return false }
             return Self.resolvedFacebook(raw) != nil
         }
+        if provider == .tiktok {
+            guard host == "www.tiktok.com", let frame else { return false }
+            return parts.percentEncodedPath == URLComponents(url: frame, resolvingAgainstBaseURL: false)?.percentEncodedPath &&
+                   (parts.queryItems ?? []).filter { $0.name == "autoplay" }.allSatisfy { $0.value == "0" }
+        }
         return host == "www.instagram.com" &&
             Self.captures(parts.percentEncodedPath, #"^/(p|reel)/([A-Za-z0-9_-]{3,40})/embed/?$"#) != nil
     }
 }
 
-struct FacebookShareResolution: Decodable, Sendable { let url: String? }
+struct SocialShareResolution: Decodable, Sendable { let url: String? }
 
 enum SocialVideoLoadPolicy {
     static func canAutoLoad(consented: Bool, visible: Bool, active: Bool, slotFree: Bool, attempted: Bool, reduceMotion: Bool) -> Bool {

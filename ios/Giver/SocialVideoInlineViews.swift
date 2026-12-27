@@ -26,7 +26,9 @@ import UIKit
         if #available(iOS 18.0, *) { return !reduceMotion && allowAutomatic }
         return false
     }
-    private var wantsAutomatic: Bool { automaticAvailable && model.socialVideoConsent }
+    private var consented: Bool { video.provider == .tiktok ? model.tikTokVideoConsent : model.socialVideoConsent }
+    private var preferenceLabel: String { video.provider == .tiktok ? "Always show TikTok videos" : "Always show external videos" }
+    private var wantsAutomatic: Bool { automaticAvailable && consented }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -34,7 +36,7 @@ import UIKit
                 .font(.subheadline.bold()).foregroundStyle(GiverColors.ink)
             Link("Open original", destination: video.url).font(.caption)
             if selected, let chosen {
-                OfficialMetaPlayer(video: chosen, failed: {
+                OfficialSocialPlayer(video: chosen, failed: {
                     errorText = "This player could not be loaded. Open the original if you want."
                     attempted = true; close()
                 }).id(reloadID)
@@ -44,14 +46,14 @@ import UIKit
                     .font(.caption).foregroundStyle(GiverColors.muted)
                 Button("Reload player") { reloadID = UUID() }.font(.caption).buttonStyle(.bordered)
             } else if selected && loading {
-                ProgressView("Checking the public link with Facebook…").font(.caption)
+                ProgressView("Checking the public link with " + video.provider.rawValue + "…").font(.caption)
             } else {
                 Text(privacyText).font(.caption).foregroundStyle(GiverColors.muted)
                 Button("Load " + video.label) { requestPlayer() }
                     .font(.subheadline.bold()).buttonStyle(.bordered)
                     .accessibilityIdentifier("social-video-load")
-                if automaticAvailable && !model.socialVideoConsent {
-                    Button("Always show external videos") { confirmPreference = true }
+                if automaticAvailable && !consented {
+                    Button(preferenceLabel) { confirmPreference = true }
                         .font(.caption).buttonStyle(.bordered)
                 }
             }
@@ -63,11 +65,15 @@ import UIKit
         .padding(9)
         .frame(maxWidth: .infinity, alignment: .leading)
         .overlay(RoundedRectangle(cornerRadius: 10).stroke(GiverColors.line))
-        .confirmationDialog("Always show external videos?", isPresented: $confirmPreference, titleVisibility: .visible) {
-            Button("Enable external videos") { attempted = false; model.setSocialVideoConsent(true) }
+        .confirmationDialog(preferenceLabel + "?", isPresented: $confirmPreference, titleVisibility: .visible) {
+            Button("Enable videos") {
+                attempted = false
+                if video.provider == .tiktok { model.setTikTokVideoConsent(true) }
+                else { model.setSocialVideoConsent(true) }
+            }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("When supported cards scroll into view, Meta may receive your IP address and playback activity. Videos still require a tap to play. You can turn this off in Privacy & Security.")
+            Text("When supported cards scroll into view, " + (video.provider == .tiktok ? "TikTok" : "Meta") + " may receive your IP address and playback activity. Videos still require a tap to play. You can turn this off in Privacy & Security.")
         }
         .modifier(SocialVideoVisibility(changed: { value in
             let wasVisible = visible
@@ -97,7 +103,7 @@ import UIKit
 
     private var privacyText: String {
         "Loading connects your device to " + video.provider.rawValue + ", which may receive your IP address, playback activity and its own cookies. " +
-        (video.short ? "For this shortened link, Giv’er first checks the public link with Facebook. " : "") +
+        (video.short ? "For this shortened link, Giv’er first checks the public link with " + video.provider.rawValue + ". " : "") +
         "Giv’er does not send your account details."
     }
     private func considerAutomatic() {
@@ -121,14 +127,14 @@ import UIKit
         resolving = Task {
             defer { if selected { loading = false } }
             do {
-                let result = try await model.api.resolveFacebookShare(video, memberID: accountID)
+                let result = try await model.api.resolveSocialShare(video, memberID: accountID)
                 guard !Task.isCancelled, selected, model.member?.id == accountID else { return }
                 if automatic && (!wantsAutomatic || !visible || scenePhase != .active) { close(); return }
                 if let result { chosen = result }
-                else { errorText = "Facebook did not provide a public embed for this link. Use Open original."; close() }
+                else { errorText = video.provider.rawValue + " did not provide a public embed for this link. Use Open original."; close() }
             } catch {
                 guard !Task.isCancelled, selected, model.member?.id == accountID else { return }
-                errorText = "Facebook could not check the public link. Open the original or try again."
+                errorText = video.provider.rawValue + " could not check the public link. Open the original or try again."
                 close()
             }
         }
@@ -149,13 +155,13 @@ private struct SocialVideoVisibility: ViewModifier {
     }
 }
 
-@MainActor private struct OfficialMetaPlayer: UIViewRepresentable {
+@MainActor private struct OfficialSocialPlayer: UIViewRepresentable {
     let video: SocialVideo
     let failed: () -> Void
     func makeCoordinator() -> Coordinator { Coordinator(video: video, failed: failed) }
     func makeUIView(context: Context) -> WKWebView {
         let configuration = WKWebViewConfiguration()
-        // Never share Giv'er API cookies, persistent Safari sessions or Meta logins.
+        // Never share Giv'er API cookies, persistent Safari sessions or provider logins.
         configuration.websiteDataStore = .nonPersistent()
         configuration.allowsInlineMediaPlayback = true
         configuration.mediaTypesRequiringUserActionForPlayback = .all

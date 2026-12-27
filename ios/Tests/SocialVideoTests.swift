@@ -15,19 +15,23 @@ final class SocialVideoTests: XCTestCase {
             "https://www.facebook.com/video.php?v=12345",
             "https://facebook.com/story.php?story_fbid=12345&id=67890&tracking=fixture",
             "https://instagram.com/p/Synthetic123/?igsh=fixture",
-            "https://www.instagram.com/reel/Synthetic123/"
+            "https://www.instagram.com/reel/Synthetic123/",
+            "https://www.tiktok.com/@synthetic/video/1234567890123456789?tracking=fixture",
+            "https://tiktok.com/@synthetic.name/video/12345/"
         ] {
             let video = try XCTUnwrap(parse(raw), raw)
             let frame = try XCTUnwrap(video.frame, raw)
             XCTAssertFalse(video.url.absoluteString.contains("fixture"))
             XCTAssertFalse(frame.absoluteString.contains("fixture"))
-            XCTAssertEqual(frame.host, video.provider == .facebook ? "www.facebook.com" : "www.instagram.com")
+            let host = video.provider == .facebook ? "www.facebook.com" : video.provider == .instagram ? "www.instagram.com" : "www.tiktok.com"
+            XCTAssertEqual(frame.host, host)
             let html = try XCTUnwrap(video.playerHTML)
             XCTAssertTrue(html.contains("referrerpolicy=\"no-referrer\""))
             XCTAssertTrue(html.contains("sandbox=\"allow-scripts allow-same-origin allow-presentation\""))
             XCTAssertFalse(html.contains("allow-popups"))
             XCTAssertFalse(html.contains("allow-top-navigation"))
             XCTAssertFalse(html.contains("autoplay=true"))
+            XCTAssertFalse(html.contains("autoplay=1"))
             XCTAssertFalse(html.contains("joingiver.ca"))
             if video.provider == .facebook {
                 let href = URLComponents(url: frame, resolvingAgainstBaseURL: false)?.queryItems?.first(where: {$0.name == "href"})?.value
@@ -48,6 +52,16 @@ final class SocialVideoTests: XCTestCase {
             XCTAssertNil(SocialVideo.resolvedFacebook(raw))
         }
         XCTAssertNil(SocialVideo.resolvedFacebook(nil))
+        for raw in ["https://vm.tiktok.com/Synthetic123/?tracking=fixture", "https://vt.tiktok.com/Synthetic123/", "https://www.tiktok.com/t/Synthetic123/?tracking=fixture"] {
+            let video = try XCTUnwrap(parse(raw))
+            XCTAssertEqual(video.provider, .tiktok)
+            XCTAssertTrue(video.short)
+            XCTAssertNil(video.frame)
+            XCTAssertFalse(video.url.absoluteString.contains("fixture"))
+        }
+        XCTAssertNotNil(SocialVideo.resolved("https://www.tiktok.com/@synthetic/video/12345", provider: .tiktok))
+        XCTAssertNil(SocialVideo.resolved("https://www.facebook.com/reel/12345", provider: .tiktok))
+        XCTAssertNil(SocialVideo.resolved("https://vm.tiktok.com/Synthetic123/", provider: .tiktok))
     }
     func testUnsupportedUrlsAndEmbeddedTextRemainPlainLinks() {
         for raw in [
@@ -62,7 +76,14 @@ final class SocialVideoTests: XCTestCase {
             "https://www.instagram.com/reel/Synthetic%2F123",
             "https://www.instagram.com/p/Synthetic123/embed/",
             "https://facebook.com/share/v/xyz",
-            "https://www.facebook.com/share/v/Synthetic123/extra"
+            "https://www.facebook.com/share/v/Synthetic123/extra",
+            "http://www.tiktok.com/@synthetic/video/12345",
+            "https://www.tiktok.com.evil.invalid/@synthetic/video/12345",
+            "https://evil@www.tiktok.com/@synthetic/video/12345",
+            "https://www.tiktok.com/@synthetic/video/abc",
+            "https://www.tiktok.com/@synthetic/music/12345",
+            "https://vm.tiktok.com/Synthetic123/extra",
+            "https://www.tiktok.com/player/v1/12345"
         ] { XCTAssertNil(parse(raw),raw) }
         XCTAssertNil(SocialVideo.first(in: "https://evil.invalid/?next=https://facebook.com/reel/123"))
         XCTAssertNil(SocialVideo.first(in: "next=https://facebook.com/reel/123"))
@@ -79,6 +100,11 @@ final class SocialVideoTests: XCTestCase {
         for raw in ["https://www.facebook.com.evil.invalid/", "http://facebook.com/", "https://joingiver.ca/", "https://user@facebook.com/", "file:///tmp/test"] {
             XCTAssertFalse(video.allowsChildNavigation(URL(string:raw)!))
         }
+        let tikTok = try XCTUnwrap(parse("https://www.tiktok.com/@synthetic/video/12345"))
+        XCTAssertTrue(tikTok.allowsChildNavigation(URL(string:"https://www.tiktok.com/player/v1/12345?autoplay=0")!))
+        XCTAssertFalse(tikTok.allowsChildNavigation(URL(string:"https://www.tiktok.com/player/v1/12345?autoplay=1")!))
+        XCTAssertFalse(tikTok.allowsChildNavigation(URL(string:"https://www.tiktok.com/player/v1/67890?autoplay=0")!))
+        XCTAssertFalse(tikTok.allowsChildNavigation(URL(string:"https://www.tiktok.com.evil.invalid/player/v1/12345")!))
         func allowed(_ bits: [Bool]) -> Bool {
             SocialVideoLoadPolicy.canAutoLoad(consented: bits[0], visible: bits[1], active: bits[2], slotFree: bits[3], attempted: bits[4], reduceMotion: bits[5])
         }
@@ -96,12 +122,15 @@ final class SocialVideoTests: XCTestCase {
         let api = GiverAPI(base: URL(string:"https://fixture.invalid")!, configuration: config)
         let short = try XCTUnwrap(parse("https://www.facebook.com/share/v/Synthetic123/?tracking=fixture"))
         let direct = try XCTUnwrap(parse("https://facebook.com/reel/12345"))
-        let ignored = try await api.resolveFacebookShare(direct, memberID: "fixture-user")
+        let ignored = try await api.resolveSocialShare(direct, memberID: "fixture-user")
         XCTAssertNil(ignored)
         XCTAssertTrue(SocialResolverProtocol.paths().isEmpty)
-        let result = try await api.resolveFacebookShare(short, memberID: "fixture-user")
+        let result = try await api.resolveSocialShare(short, memberID: "fixture-user")
         XCTAssertEqual(result?.url.absoluteString, "https://www.facebook.com/story.php?story_fbid=12345&id=67890")
-        XCTAssertEqual(SocialResolverProtocol.paths(), ["/api/me", "/api/facebook/resolve-share"])
+        let tikTok = try XCTUnwrap(parse("https://vm.tiktok.com/Synthetic123/?tracking=fixture"))
+        let resolvedTikTok = try await api.resolveSocialShare(tikTok, memberID:"fixture-user")
+        XCTAssertEqual(resolvedTikTok?.url.absoluteString, "https://www.tiktok.com/@synthetic/video/1234567890123456789")
+        XCTAssertEqual(SocialResolverProtocol.paths(), ["/api/me", "/api/facebook/resolve-share", "/api/tiktok/resolve-share"])
     }
 }
 
@@ -127,16 +156,20 @@ private final class SocialResolverProtocol: URLProtocol {
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func startLoading() {
         Self.lock.lock(); Self.observed.append(request.url?.path ?? ""); Self.lock.unlock()
-        if request.url?.path == "/api/facebook/resolve-share" {
+        if let path = request.url?.path, ["/api/facebook/resolve-share", "/api/tiktok/resolve-share"].contains(path) {
             XCTAssertEqual(request.httpMethod, "POST")
             XCTAssertEqual(request.value(forHTTPHeaderField:"X-CSRF-Token"), "fixture-only")
             XCTAssertEqual(request.value(forHTTPHeaderField:"Origin"), "https://fixture.invalid")
             let payload = try? JSONSerialization.jsonObject(with: bodyBytes()) as? [String:String]
-            XCTAssertEqual(payload, ["url":"https://www.facebook.com/share/v/Synthetic123/"])
+            let expected = path == "/api/facebook/resolve-share" ? "https://www.facebook.com/share/v/Synthetic123/" : "https://vm.tiktok.com/Synthetic123/"
+            XCTAssertEqual(payload, ["url":expected])
         }
-        let body = request.url?.path == "/api/me" ?
-            #"{"user":{"id":"fixture-user","handle":"testuser","displayName":"Test User"},"csrf":"fixture-only"}"# :
-            #"{"url":"https://www.facebook.com/story.php?story_fbid=12345&id=67890"}"#
+        let body: String
+        switch request.url?.path {
+        case "/api/me": body = #"{"user":{"id":"fixture-user","handle":"testuser","displayName":"Test User"},"csrf":"fixture-only"}"#
+        case "/api/tiktok/resolve-share": body = #"{"url":"https://www.tiktok.com/@synthetic/video/1234567890123456789"}"#
+        default: body = #"{"url":"https://www.facebook.com/story.php?story_fbid=12345&id=67890"}"#
+        }
         let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Type":"application/json"])!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: Data(body.utf8))

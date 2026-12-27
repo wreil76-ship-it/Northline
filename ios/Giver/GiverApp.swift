@@ -37,6 +37,15 @@ import CoreTransferable
                 socialVideoConsent = member.flatMap { current in
                     current.agePolicy?.restricted == true ? nil : UserDefaults.standard.object(forKey: "giver-external-video-v1:" + current.id) as? Bool
                 } ?? false
+                tikTokVideoConsent = member.flatMap { current in
+                    current.agePolicy?.restricted == true ? nil : UserDefaults.standard.object(forKey: "giver-tiktok-video-v1:" + current.id) as? Bool
+                } ?? false
+                #if DEBUG
+                if ProcessInfo.processInfo.arguments.contains("--giver-preview") &&
+                   ProcessInfo.processInfo.arguments.contains("--giver-preview-meta-consent") && member != nil {
+                    socialVideoConsent = true; tikTokVideoConsent = false
+                }
+                #endif
                 youtubeAutoplayConsent = member.flatMap { current in
                     current.agePolicy?.restricted == true ? nil : UserDefaults.standard.object(forKey: "giver-youtube-autoplay-" + current.id) as? Bool
                 } ?? false
@@ -54,6 +63,14 @@ import CoreTransferable
     @Published private(set) var youtubeAutoplayConsent = false
     @Published var activeSocialVideoCard: UUID?
     @Published private(set) var socialVideoConsent = false
+    @Published private(set) var tikTokVideoConsent = false
+
+    func setTikTokVideoConsent(_ enabled: Bool) {
+        guard let id = member?.id, member?.agePolicy?.restricted != true else { return }
+        tikTokVideoConsent = enabled
+        UserDefaults.standard.set(enabled, forKey: "giver-tiktok-video-v1:" + id)
+        if !enabled { activeSocialVideoCard = nil }
+    }
 
     func setSocialVideoConsent(_ enabled: Bool) {
         guard let id = member?.id, member?.agePolicy?.restricted != true else { return }
@@ -3119,13 +3136,20 @@ struct AccountScreen: View {
                         get: { model.socialVideoConsent },
                         set: { model.setSocialVideoConsent($0) }
                     ))
-                    Text("Off by default. Facebook and Instagram players load when visible if you opt in, and videos still require a tap to play. Meta may receive your IP address and playback activity. This preference is only for your account on this device.")
+                    Text("Off by default. This preference covers Facebook and Instagram only. Players load when visible, and videos still require a tap to play. Meta may receive your IP address and playback activity. This preference is only for your account on this device.")
+                        .font(.caption).foregroundStyle(GiverColors.muted)
+                    Toggle("Always show TikTok videos", isOn: Binding(
+                        get: { model.tikTokVideoConsent },
+                        set: { model.setTikTokVideoConsent($0) }
+                    ))
+                    Text("TikTok is off by default and requires a separate choice. Its player loads when visible if you enable it; play requires a tap. TikTok may receive your IP address and playback activity.")
                         .font(.caption).foregroundStyle(GiverColors.muted)
                 } else {
-                    Text("Load individual Facebook and Instagram players by tapping Load on a post. Meta may receive your IP address and playback activity.")
+                    Text("Load individual Facebook, Instagram and TikTok players by tapping Load on a post. The selected provider may receive your IP address and playback activity.")
                         .font(.caption).foregroundStyle(GiverColors.muted)
                 }
                 Link("Meta privacy policy", destination: URL(string: "https://www.facebook.com/privacy/policy/")!)
+                Link("TikTok privacy policy", destination: URL(string: "https://www.tiktok.com/legal/page/row/privacy-policy/en")!)
             }
             Section("Privacy & community") {
                 Link("Privacy & Safety Charter", destination: URL(string: "https://joingiver.ca/charter")!)
@@ -3649,6 +3673,7 @@ final class GiverPreviewProtocol: URLProtocol, @unchecked Sendable {
         let now = ISO8601DateFormatter().string(from: Date().addingTimeInterval(-120))
         let youtubePreview = ProcessInfo.processInfo.arguments.contains("--giver-preview-youtube")
         let socialVideoPreview = ProcessInfo.processInfo.arguments.contains("--giver-preview-social-video")
+        let tikTokPreview = ProcessInfo.processInfo.arguments.contains("--giver-preview-tiktok")
         let adminPreview = ProcessInfo.processInfo.arguments.contains("--giver-preview-admin")
         let ineligiblePreview = ProcessInfo.processInfo.arguments.contains("--giver-preview-ineligible")
         let declarePreview = ProcessInfo.processInfo.arguments.contains("--giver-preview-age-declare")
@@ -3663,7 +3688,7 @@ final class GiverPreviewProtocol: URLProtocol, @unchecked Sendable {
         let maya: [String: Any] = ["id":"demo-maya","handle":"mayar","displayName":"Maya R.","founderBadge":true,"avatarColor":"#417d68","province":"Ontario"]
         let marc: [String: Any] = ["id":"demo-marc","handle":"marcqc","displayName":"Marc T.","founderBadge":false,"avatarColor":"#426e9f","province":"Québec", "followStatus": "accepted"]
         let first: [String: Any] = [
-            "id":"00000000-0000-4000-8000-000000000001","body":socialVideoPreview ? "Shared clip: https://www.facebook.com/share/v/Synthetic123/?tracking=fixture" : (youtubePreview ? "A shared video for the Campfire: https://youtu.be/dQw4w9WgXcQ" : "Good morning, Giv’er! 🇨🇦 What’s everybody up to today?"),
+            "id":"00000000-0000-4000-8000-000000000001","body":socialVideoPreview ? (tikTokPreview ? "Shared clip: https://vm.tiktok.com/Synthetic123/?tracking=fixture" : "Shared clip: https://www.facebook.com/share/v/Synthetic123/?tracking=fixture") : (youtubePreview ? "A shared video for the Campfire: https://youtu.be/dQw4w9WgXcQ" : "Good morning, Giv’er! 🇨🇦 What’s everybody up to today?"),
             "author":maya,"likeCount":12,"replyCount":3,"viewCount":42,"boostCount":2,"createdAt":now,"province":"Ontario"
         ]
         let second: [String: Any] = [
@@ -3698,6 +3723,8 @@ final class GiverPreviewProtocol: URLProtocol, @unchecked Sendable {
         case "/api/me":
             let signedOut = ProcessInfo.processInfo.arguments.contains("--giver-preview-recovery") || ProcessInfo.processInfo.arguments.contains("--giver-preview-feedback")
             data = ["user": signedOut ? NSNull() as Any : owner as Any, "csrf":"fixture-only"]
+        case "/api/tiktok/resolve-share":
+            data = ["url":"https://www.tiktok.com/@synthetic/video/1234567890123456789"]
         case "/api/facebook/resolve-share":
             // Synthetic response only, without connecting to Meta.
             data = ["url":"https://www.facebook.com/story.php?story_fbid=123456&id=789012"]
