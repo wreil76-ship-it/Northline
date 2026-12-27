@@ -22,7 +22,7 @@ public class NativeFlowTest {
     private static final String VIEWER="00000000-0000-4000-8000-000000000001", ACTOR="00000000-0000-4000-8000-000000000005", POST="00000000-0000-4000-8000-000000000007", ORIGINAL="00000000-0000-4000-8000-000000000008";
     private static String multiId(int index){return String.format(java.util.Locale.ROOT,"00000000-0000-4000-8000-%012d",100+index);}
     private static final class Fixture implements GiverApi.Transport {
-        volatile JSONObject submitted,cabinSubmitted,queuedSong; volatile boolean booksJoined,musicJoined,parityFixture; volatile int cabinReads,newsReads,jukeboxReads;
+        volatile JSONObject submitted,cabinSubmitted,queuedSong,privacySubmitted; volatile int publishAttempts; volatile boolean piiMode,muted,blocked,hideLists,indexable=true; volatile String vis="public",mentionPolicy="everyone",replyPolicy="everyone",dmPolicy="following"; volatile boolean request1=true,request2=true,keywordMuted; final java.util.concurrent.ConcurrentHashMap<String,String> kinds=new java.util.concurrent.ConcurrentHashMap<>(); volatile boolean booksJoined,musicJoined,parityFixture; volatile int cabinReads,newsReads,jukeboxReads;
         volatile boolean profileOpened, radar, pinned, followed, portraitRequested;
         volatile String postBody="Synthetic Canadian post",resolveUrl;
         volatile int resolveRequests,legacyRequests,repairPreviews,repairConfirms,feedRequests;
@@ -36,18 +36,18 @@ public class NativeFlowTest {
         volatile byte[] uploaded;volatile boolean failPhotoOnce;
         volatile String ownDeadline=java.time.Instant.now().plusSeconds(300).toString();
         JSONObject ownPost() throws Exception {return GiverApi.json("id",ORIGINAL,"body",ownBody,"hidden",false,"removed",false,"author",viewer(),"replyToId",JSONObject.NULL,"editUntil",ownDeadline,"editedAt",ownEdited==null?JSONObject.NULL:ownEdited); }
-        JSONObject viewer() throws Exception {return GiverApi.json("id",VIEWER,"handle","testviewer","displayName",name,"bio",bio,"province",province,"avatarId",avatarId==null?JSONObject.NULL:avatarId,"agePolicy",GiverApi.json("access","normal"));}
+        JSONObject viewer() throws Exception {return GiverApi.json("id",VIEWER,"handle","testviewer","displayName",name,"bio",bio,"province",province,"avatarId",avatarId==null?JSONObject.NULL:avatarId,"agePolicy",GiverApi.json("access","normal"),"visibility",vis,"hideFollowLists",hideLists,"searchIndexable",indexable,"mentionPolicy",mentionPolicy,"replyPolicy",replyPolicy,"dmPolicy",dmPolicy);}
         JSONObject actor() throws Exception {return GiverApi.json("id",ACTOR,"handle","testactor","displayName","Test actor","founderBadge",true,"avatarId",ORIGINAL);}
         JSONObject post() throws Exception {return GiverApi.json("id",POST,"body",postBody,"hidden",false,"removed",false,"author",actor(),"reaction",JSONObject.NULL,"likeCount",2,"replyCount",0,"quote",GiverApi.json("id",ORIGINAL,"body","Synthetic original","authorName","Test actor","unavailable",false,"removed",false,"hidden",false));}
         JSONArray feedPosts()throws Exception {
             JSONArray rows=new JSONArray();
-            if(!multiFeed)return rows.put(post());
+            if(!multiFeed)return blocked?rows:rows.put(post());
             for(int i=1;i<=10;i++){
                 if(dropEarlier&&i==4)continue; // server-authorized feed omission (blocked account)
                 String id=multiId(i);
                 JSONObject author=GiverApi.json("id",String.format(java.util.Locale.ROOT,"00000000-0000-4000-8000-%012d",200+i),"handle","synthetic"+i,"displayName","Synthetic actor "+i);
                 rows.put(GiverApi.json("id",id,"body","Synthetic feed card "+i,"hidden",dropEarlier&&i==2,"removed",dropEarlier&&i==3,
-                    "author",author,"reaction",likes.getOrDefault(id,0)>0?"like":JSONObject.NULL,"likeCount",likes.getOrDefault(id,0),
+                    "author",author,"reaction",kinds.get(id)==null?JSONObject.NULL:kinds.get(id),"likeCount",likes.getOrDefault(id,0),"reactionCounts",GiverApi.json("like","like".equals(kinds.get(id))?1:0,"love","love".equals(kinds.get(id))?1:0,"laugh","laugh".equals(kinds.get(id))?1:0,"wow","wow".equals(kinds.get(id))?1:0,"sad","sad".equals(kinds.get(id))?1:0,"cheer","cheer".equals(kinds.get(id))?1:0),
                     "replyCount",replies.getOrDefault(id,0),"boosted",boosts.contains(id),"bookmarked",bookmarks.contains(id)));
             }
             return rows;
@@ -103,9 +103,34 @@ public class NativeFlowTest {
                     .put(track(9,"Spotify","https://open.spotify.com.evil.invalid/track/0123456789012345678901","2026-12-26T12:08:00Z","2026-12-26T12:13:00Z",false))
                     .put(track(10,"YouTube","https://www.youtube.com/watch?v=abcdefghijk","2026-12-26T12:08:00Z","2026-12-26T12:13:00Z",true)));
             }
+            if(path.equals("/api/requests")&&method.equals("GET")){
+                JSONArray rows=new JSONArray();
+                if(request1)rows.put(GiverApi.json("handle","pendingone","displayName","Synthetic pending one"));
+                if(request2)rows.put(GiverApi.json("handle","pendingtwo","displayName","Synthetic pending two"));
+                rows.put(GiverApi.json("handle","../bad","displayName","Unsafe request"));return GiverApi.json("requests",rows);
+            }
+            if(path.equals("/api/users/pendingone/relate")||path.equals("/api/users/pendingtwo/relate")){
+                assertEquals("fixture-token",token);
+                if(path.contains("pendingone")){assertTrue(request1);assertEquals("approve",payload.getString("action"));request1=false;}
+                else{assertTrue(request2);assertEquals("deny",payload.getString("action"));request2=false;}
+                return GiverApi.json("ok",true);
+            }
+            if(path.equals("/api/keywords")&&method.equals("GET")){
+                return GiverApi.json("keywords",keywordMuted?new JSONArray().put(GiverApi.json("id",ORIGINAL,"phrase","synthetic phrase")):new JSONArray());
+            }
+            if(path.equals("/api/keywords")&&method.equals("POST")){
+                assertEquals("fixture-token",token);assertEquals("synthetic phrase",payload.getString("phrase"));keywordMuted=true;return GiverApi.json("ok",true);
+            }
+            if(path.equals("/api/keywords?id="+ORIGINAL)&&method.equals("DELETE")){
+                assertEquals("fixture-token",token);assertTrue(keywordMuted);keywordMuted=false;return GiverApi.json("ok",true);
+            }
             if(path.equals("/api/auth/login"))return GiverApi.json("ok",true);
             if(path.equals("/api/me")&&method.equals("PATCH")){
-                assertEquals("fixture-token",token);assertEquals(3,payload.length());
+                assertEquals("fixture-token",token);
+                if(payload.has("visibility")){
+                    assertEquals(6,payload.length());privacySubmitted=payload;vis=payload.getString("visibility");hideLists=payload.getBoolean("hideFollowLists");indexable=payload.getBoolean("searchIndexable");mentionPolicy=payload.getString("mentionPolicy");replyPolicy=payload.getString("replyPolicy");dmPolicy=payload.getString("dmPolicy");return GiverApi.json("ok",true);
+                }
+                assertEquals(3,payload.length());
                 name=payload.getString("displayName");bio=payload.getString("bio");province=payload.getString("location");return GiverApi.json("ok",true);
             }
             if(path.equals("/api/me"))return GiverApi.json("csrf","fixture-token","user",viewer());
@@ -137,7 +162,7 @@ public class NativeFlowTest {
                 if(failNextReaction){failNextReaction=false;throw new GiverApi.Failure(429,"Synthetic retry");}
                 String id=path.substring("/api/posts/".length(),path.length()-"/react".length());assertTrue(Contract.validId(id));
                 switch(payload.getString("action")){
-                    case "reaction":likes.put(id,payload.isNull("reaction")?0:1);break;
+                    case "reaction":likes.put(id,payload.isNull("reaction")?0:1);if(payload.isNull("reaction"))kinds.remove(id);else kinds.put(id,payload.getString("reaction"));break;
                     case "boost":if(!boosts.add(id))boosts.remove(id);break;
                     case "bookmark":if(!bookmarks.add(id))bookmarks.remove(id);break;
                     default:throw new AssertionError("Unexpected post mutation");
@@ -145,15 +170,17 @@ public class NativeFlowTest {
                 return GiverApi.json("ok",true);
             }
             if(path.equals("/api/posts")&&method.equals("POST")){
-                assertEquals("fixture-token",token);assertFalse(ComposeShareLinks.inspect(payload.getString("body")).blocked);submitted=payload;
+                assertEquals("fixture-token",token);assertFalse(ComposeShareLinks.inspect(payload.getString("body")).blocked);publishAttempts++;
+                if(piiMode&&payload.getString("body").contains("Synthetic address")&&!payload.optBoolean("confirmPii"))throw new GiverApi.Failure(409,"This post may contain personal information. Confirm before publishing.",new JSONArray().put("address"));
+                submitted=payload;
                 if(multiFeed&&payload.has("replyToId"))replies.merge(payload.getString("replyToId"),1,Integer::sum);
                 return GiverApi.json("ok",true);
             }
             if(path.equals("/api/notifications?followers=1&radar=1"))return GiverApi.json("items",new JSONArray().put(GiverApi.json("kind",radar?"radar":"reaction","handle","testactor","actorProfile",actor().put("followStatus",followed?"accepted":JSONObject.NULL),"postId",POST,"unread",true)));
             if(path.equals("/api/users/testactor/relate")&&method.equals("POST")){
-                assertEquals("fixture-token",token);String action=payload.getString("action");if(action.equals("follow")){assertEquals(ACTOR,payload.getString("notificationActorId"));assertFalse(followed);followed=true;return GiverApi.json("status","accepted");}assertTrue(action.equals("radar-on")||action.equals("radar-off"));radar=action.equals("radar-on");return GiverApi.json("radar",radar);
+                assertEquals("fixture-token",token);String action=payload.getString("action");if(action.equals("mute")||action.equals("unmute")){muted=action.equals("mute");radar=false;return GiverApi.json("muted",muted);}if(action.equals("block")){blocked=true;return GiverApi.json("blocked",true);}if(action.equals("follow")){assertEquals(ACTOR,payload.getString("notificationActorId"));assertFalse(followed);followed=true;return GiverApi.json("status","accepted");}assertTrue(action.equals("radar-on")||action.equals("radar-off"));radar=action.equals("radar-on");return GiverApi.json("radar",radar);
             }
-            if(path.equals("/api/users/testactor?tab=posts")){profileOpened=true;return GiverApi.json("profile",GiverApi.json("id",ACTOR,"handle","testactor","displayName","Test actor","canView",true,"followStatus","accepted","radar",radar),"posts",new JSONArray());}
+            if(path.equals("/api/users/testactor?tab=posts")){if(blocked)throw new GiverApi.Failure(404,"Account not found.");profileOpened=true;return GiverApi.json("profile",GiverApi.json("id",ACTOR,"handle","testactor","displayName","Test actor","canView",true,"followStatus","accepted","radar",radar,"muted",muted,"blocked",false,"followers",JSONObject.NULL,"following",JSONObject.NULL),"posts",new JSONArray());}
             if(path.equals("/api/users/testviewer?tab=posts"))return GiverApi.json("profile",viewer().put("canView",true).put("pinning",true).put("pinnedPostId",pinned?ORIGINAL:JSONObject.NULL),"posts",new JSONArray().put(ownPost()));
             if(path.equals("/api/posts/"+ORIGINAL+"/pin")){
                 assertEquals("fixture-token",token); assertTrue(method.equals("POST")||method.equals("DELETE"));pinned=method.equals("POST");return GiverApi.json("ok",true);
@@ -592,6 +619,90 @@ public class NativeFlowTest {
             assertNotNull(fixture.queuedSong);assertEquals("Synthetic title",fixture.queuedSong.getString("title"));assertEquals("Synthetic comment",fixture.queuedSong.getString("comment"));
             scenario.onActivity(a->assertEquals("",((EditText)find(a.getWindow().getDecorView(),"Song title",true)).getText().toString()));
             click(scenario,"Home");awaitText(scenario,"Synthetic Canadian post");assertTrue(fixture.jukeboxReads>=3);assertEquals(0,fixture.legacyRequests);
+        }
+    }
+
+    private void clickDialogText(String text)throws Exception{
+        android.app.UiAutomation ui=InstrumentationRegistry.getInstrumentation().getUiAutomation();
+        for(int i=0;i<40;i++){
+            android.view.accessibility.AccessibilityNodeInfo root=ui.getRootInActiveWindow();
+            if(root!=null)for(android.view.accessibility.AccessibilityNodeInfo node:root.findAccessibilityNodeInfosByText(text)){
+                if(node.getText()!=null&&text.contentEquals(node.getText())){
+                    android.view.accessibility.AccessibilityNodeInfo target=node;
+                    while(target!=null&&!target.isClickable())target=target.getParent();
+                    if(target!=null&&target.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK))return;
+                }
+            }
+            Thread.sleep(100);
+        }
+        fail("Dialog option unavailable: "+text);
+    }
+    @Test public void accountPrivacyFollowRequestsKeywordsAndProfileSafetyStayServerScoped()throws Exception{
+        Fixture fixture=new Fixture();
+        try(ActivityScenario<MainActivity> scenario=ActivityScenario.launch(MainActivity.class)){
+            scenario.onActivity(a->{try{Field f=MainActivity.class.getDeclaredField("api");f.setAccessible(true);f.set(a,new GiverApi(fixture));}catch(Exception e){throw new AssertionError(e);}});
+            edit(scenario,"Handle or email","testviewer");edit(scenario,"Password","synthetic password");click(scenario,"Sign in");awaitText(scenario,"Synthetic Canadian post");
+            click(scenario,"Privacy");awaitText(scenario,"Save privacy settings");
+            click(scenario,"Visibility: Approved followers only");click(scenario,"Hide your Crew and Crowd lists");click(scenario,"Opt out of public search indexing");
+            click(scenario,"Mentions: People I follow");click(scenario,"Replies: Mentioned only");click(scenario,"Messages: Off");
+            assertNull(fixture.privacySubmitted);click(scenario,"Save privacy settings");awaitText(scenario,"Save privacy settings");
+            assertEquals("approved",fixture.vis);assertTrue(fixture.hideLists);assertFalse(fixture.indexable);assertEquals("following",fixture.mentionPolicy);assertEquals("mentioned",fixture.replyPolicy);assertEquals("off",fixture.dmPolicy);
+            scenario.onActivity(a->{for(String title:new String[]{"Visibility: Approved followers only","Hide your Crew and Crowd lists","Opt out of public search indexing","Mentions: People I follow","Replies: Mentioned only","Messages: Off"})
+                assertTrue(title,((android.widget.CompoundButton)findClickable(a.getWindow().getDecorView(),title)).isChecked());});
+            click(scenario,"Follow requests");awaitText(scenario,"Approve @pendingone");
+            scenario.onActivity(a->assertNull(find(a.getWindow().getDecorView(),"Unsafe request @../bad",false)));
+            click(scenario,"Approve @pendingone");awaitText(scenario,"Deny @pendingtwo");assertFalse(fixture.request1);
+            click(scenario,"Deny @pendingtwo");awaitText(scenario,"No pending follow requests.");assertFalse(fixture.request2);
+            click(scenario,"← Privacy");awaitText(scenario,"Muted keywords");click(scenario,"Muted keywords");awaitText(scenario,"No muted phrases.");
+            edit(scenario,"Word or phrase","synthetic phrase");click(scenario,"Mute phrase");awaitText(scenario,"Remove synthetic phrase");assertTrue(fixture.keywordMuted);
+            click(scenario,"Remove synthetic phrase");awaitText(scenario,"No muted phrases.");assertFalse(fixture.keywordMuted);
+            click(scenario,"Home");awaitText(scenario,"Synthetic Canadian post");click(scenario,"View profile of Test actor @testactor");awaitText(scenario,"Crew and Crowd lists are hidden.");
+            scenario.onActivity(a->{assertNull(findClickable(a.getWindow().getDecorView(),"Crew 0"));assertNull(findClickable(a.getWindow().getDecorView(),"Crowd 0"));assertNotNull(findClickable(a.getWindow().getDecorView(),"Report"));});
+            click(scenario,"Mute");awaitText(scenario,"Unmute");assertTrue(fixture.muted);
+            scenario.onActivity(a->assertNull(findClickable(a.getWindow().getDecorView(),"◎ Radar")));
+            click(scenario,"Unmute");awaitText(scenario,"Mute");assertFalse(fixture.muted);
+            click(scenario,"Hard block");assertFalse(fixture.blocked);clickDialogText("Confirm");awaitText(scenario,"No posts here yet.");assertTrue(fixture.blocked);
+            scenario.onActivity(a->{assertNull(findClickable(a.getWindow().getDecorView(),"Unblock"));assertNull(find(a.getWindow().getDecorView(),"Synthetic Canadian post",false));});
+        }
+    }
+    @Test public void structuredPiiConfirmationAppliesToExactDraftAndEveryPostKind()throws Exception{
+        Fixture fixture=new Fixture();fixture.piiMode=true;
+        try(ActivityScenario<MainActivity> scenario=ActivityScenario.launch(MainActivity.class)){
+            scenario.onActivity(a->{try{Field f=MainActivity.class.getDeclaredField("api");f.setAccessible(true);f.set(a,new GiverApi(fixture));}catch(Exception e){throw new AssertionError(e);}});
+            edit(scenario,"Handle or email","testviewer");edit(scenario,"Password","synthetic password");click(scenario,"Sign in");awaitText(scenario,"Synthetic Canadian post");
+            String confirm="I confirm publishing this exact draft containing possible personal information";
+            edit(scenario,"What’s the word, eh?","Synthetic address one");clickInDraft(scenario,"What’s the word, eh?","Full Send");awaitText(scenario,confirm);assertNull(fixture.submitted);
+            click(scenario,confirm);edit(scenario,"What’s the word, eh?","Synthetic address two");scenario.onActivity(a->assertNull(findClickable(a.getWindow().getDecorView(),confirm)));
+            clickInDraft(scenario,"What’s the word, eh?","Full Send");awaitText(scenario,confirm);assertNull(fixture.submitted);
+            click(scenario,confirm);clickInDraft(scenario,"What’s the word, eh?","Full Send");awaitText(scenario,"Synthetic Canadian post");
+            assertTrue(fixture.submitted.getBoolean("confirmPii"));assertEquals("Synthetic address two",fixture.submitted.getString("body"));
+            click(scenario,"Reply 0");edit(scenario,"Write a reply","Synthetic address reply");clickInDraft(scenario,"Write a reply","Full Send");awaitText(scenario,confirm);
+            click(scenario,confirm);clickInDraft(scenario,"Write a reply","Full Send");awaitText(scenario,"Synthetic Canadian post");
+            assertEquals(POST,fixture.submitted.getString("replyToId"));assertTrue(fixture.submitted.getBoolean("confirmPii"));
+            click(scenario,"Quote");edit(scenario,"Quote post","Synthetic address quote");clickInDraft(scenario,"Quote post","Full Send");awaitText(scenario,confirm);
+            click(scenario,confirm);int before=fixture.publishAttempts;
+            edit(scenario,"Quote post","Synthetic address quote https://www.facebook.com/share/r/Synthetic123/");
+            scenario.onActivity(a->{assertNull(findClickable(a.getWindow().getDecorView(),confirm));View draft=find(a.getWindow().getDecorView(),"Quote post",true);View button=findClickable((View)draft.getParent(),"Full Send");assertFalse(button.isEnabled());});
+            assertEquals(before,fixture.publishAttempts);edit(scenario,"Quote post","Synthetic address clean quote");
+            clickInDraft(scenario,"Quote post","Full Send");awaitText(scenario,confirm);click(scenario,confirm);clickInDraft(scenario,"Quote post","Full Send");awaitText(scenario,"Synthetic Canadian post");
+            assertEquals(POST,fixture.submitted.getString("quoteOfId"));assertTrue(fixture.submitted.getBoolean("confirmPii"));assertEquals("Synthetic address clean quote",fixture.submitted.getString("body"));
+        }
+    }
+    @Test public void sixReactionChoicesPreserveScrolledPostAndAllowUndo()throws Exception{
+        Fixture fixture=new Fixture();fixture.multiFeed=true;String anchor=multiId(6);
+        try(ActivityScenario<MainActivity> scenario=ActivityScenario.launch(MainActivity.class)){
+            scenario.onActivity(a->{try{Field f=MainActivity.class.getDeclaredField("api");f.setAccessible(true);f.set(a,new GiverApi(fixture));}catch(Exception e){throw new AssertionError(e);}});
+            edit(scenario,"Handle or email","testviewer");edit(scenario,"Password","synthetic password");click(scenario,"Sign in");awaitText(scenario,"Synthetic feed card 10");
+            java.util.concurrent.atomic.AtomicInteger expected=new java.util.concurrent.atomic.AtomicInteger();
+            scenario.onActivity(a->{android.widget.ScrollView scroll=scrollOf(a);scroll.scrollTo(0,scroll.getScrollY()+postOffset(a,anchor)+Math.round(24*a.getResources().getDisplayMetrics().density));
+                assertTrue(scroll.getScrollY()>0);assertEquals(anchor,firstVisiblePost(a));expected.set(postOffset(a,anchor));});
+            awaitStableAnchor(scenario,anchor,expected.get());
+            String[] values={"like","love","laugh","wow","sad","cheer"},labels={"Like","Love","Laugh","Wow","Sad","Cheer"},emoji={"👍","❤️","😂","😮","😢","🙌"};
+            for(int i=0;i<values.length;i++){
+                clickPostControl(scenario,anchor,"Reactions ▾");clickDialogText(emoji[i]+" "+labels[i]+" · 0");
+                awaitPostControl(scenario,anchor,emoji[i]+" 1");awaitStableAnchor(scenario,anchor,expected.get());assertEquals(values[i],fixture.kinds.get(anchor));
+            }
+            clickPostControl(scenario,anchor,"Reactions ▾");clickDialogText("🙌 Cheer · 1 (selected)");awaitPostControl(scenario,anchor,"👍 0");awaitStableAnchor(scenario,anchor,expected.get());assertNull(fixture.kinds.get(anchor));
         }
     }
     @Test public void existingAccountPostsAndOpensAuthorizedReactionActor()throws Exception{

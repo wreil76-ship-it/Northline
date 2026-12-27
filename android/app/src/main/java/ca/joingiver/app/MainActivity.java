@@ -753,16 +753,60 @@ public final class MainActivity extends ComponentActivity {
     private EditText composer(LinearLayout parent,String hint,String reply,String quote,String cabinId,Runnable after){
         LinearLayout box=card(parent);EditText draft=field(hint,3,false);add(box,draft);space(box,8);
         LinearLayout composeActions=horizontal();composeActions.setGravity(Gravity.END|Gravity.CENTER_VERTICAL);
+        final String[] warningBody={null};
+        TextView piiWarning=label("",14,ACCENT);piiWarning.setVisibility(View.GONE);add(box,piiWarning);
+        CheckBox pii=new CheckBox(this);pii.setText("I confirm publishing this exact draft containing possible personal information");pii.setTextColor(TEXT);pii.setVisibility(View.GONE);add(box,pii);
+        final LinearLayout draftRoot=root;final String draftOwner=owner();
+        draft.addTextChangedListener(new android.text.TextWatcher(){
+            public void beforeTextChanged(CharSequence s,int start,int count,int after){}
+            public void onTextChanged(CharSequence s,int start,int before,int count){warningBody[0]=null;pii.setChecked(false);pii.setVisibility(View.GONE);piiWarning.setVisibility(View.GONE);}
+            public void afterTextChanged(android.text.Editable e){}
+        });
         Button publish=button("Full Send",()->{
             String body=draft.getText().toString().trim();
             if(body.isEmpty()){status.setText("Write something first.");return;}
             if(body.length()>2000){status.setText("Posts can be up to 2,000 characters.");return;}
             ComposeShareLinks.Inspection safe=ComposeShareLinks.inspect(body);
             if(safe.blocked){status.setText(ComposeShareLinks.WARNING);return;}
-            mutate(()->cabinId==null?api.publish(safe.text,reply,quote):api.publishCabin(cabinId,safe.text),()->{draft.setText("");if(reply!=null||quote!=null)refreshPreservingPostScroll(after);else after.run();});
+            boolean confirmed=pii.isChecked()&&safe.text.equals(warningBody[0]);
+            if(warningBody[0]!=null&&!confirmed){status.setText("Review the personal information warning before sending.");return;}
+            mutate(()->{
+                try{return cabinId==null?api.publish(safe.text,reply,quote,confirmed):api.publishCabin(cabinId,safe.text,confirmed);}
+                catch(GiverApi.Failure failure){
+                    if(!failure.piiFlags.isEmpty())runOnUiThread(()->{
+                        if(root!=draftRoot||!draftOwner.equals(owner())||!draft.isAttachedToWindow()||
+                            !draft.getText().toString().trim().equals(body))return;
+                        warningBody[0]=safe.text;pii.setChecked(false);piiWarning.setText(piiMessage(failure));piiWarning.setVisibility(View.VISIBLE);pii.setVisibility(View.VISIBLE);
+                    });
+                    throw failure;
+                }
+            },()->{draft.setText("");if(reply!=null||quote!=null)refreshPreservingPostScroll(after);else after.run();});
         },true);
         new DraftLinkGuard(box,draft,publish);
         composeActions.addView(publish,new LinearLayout.LayoutParams(-2,-2));add(box,composeActions);return draft;
+    }
+    private static String piiMessage(GiverApi.Failure failure){
+        java.util.ArrayList<String> parts=new java.util.ArrayList<>();
+        for(String flag:failure.piiFlags)parts.add("phone".equals(flag)?"possible phone number":"sin".equals(flag)?"possible SIN-like number":"possible street address");
+        return "This draft may include personal information ("+String.join(", ",parts)+"). Publishing it can put someone at risk. Edit the draft or explicitly confirm before sending.";
+    }
+    private static final String[] REACTION_VALUES={"like","love","laugh","wow","sad","cheer"};
+    private static final String[] REACTION_NAMES={"Like","Love","Laugh","Wow","Sad","Cheer"};
+    private static final String[] REACTION_EMOJI={"👍","❤️","😂","😮","😢","🙌"};
+    private static int reactionIndex(String value){for(int i=0;i<REACTION_VALUES.length;i++)if(REACTION_VALUES[i].equals(value))return i;return -1;}
+    private void chooseReaction(JSONObject post,Runnable after){
+        String id=post.optString("id");if(!Contract.validId(id))return;
+        int selected=reactionIndex(post.optString("reaction"));
+        JSONObject counts=post.optJSONObject("reactionCounts");String[] options=new String[6];
+        for(int i=0;i<options.length;i++){
+            int count=counts==null?(i==0?Math.max(0,post.optInt("likeCount")):0):Math.max(0,counts.optInt(REACTION_VALUES[i]));
+            options[i]=REACTION_EMOJI[i]+" "+REACTION_NAMES[i]+" · "+count+(selected==i?" (selected)":"");
+        }
+        final LinearLayout expected=root;final String member=owner();
+        new AlertDialog.Builder(this).setTitle("Choose a reaction").setItems(options,(dialog,which)->{
+            if(busy||root!=expected||!member.equals(owner()))return;
+            mutate(()->api.react(id,"reaction",selected==which?null:REACTION_VALUES[which]),()->refreshPreservingPostScroll(after));
+        }).setNegativeButton("Cancel",null).show();
     }
     private void renderPosts(LinearLayout parent,JSONArray posts,Runnable after){
         if(posts==null||posts.length()==0){add(parent,label("No posts here yet.",16,MUTED));return;}
@@ -815,13 +859,19 @@ public final class MainActivity extends ComponentActivity {
         }else add(quoted,label("Original post unavailable.",14,MUTED));}
         JSONObject note=p.optJSONObject("contextNote");if(note!=null)add(box,label("Context note: "+ComposeShareLinks.inspect(note.optString("body")).text,14,MUTED));
         space(box,4);LinearLayout actions=horizontal();
-        compact(actions,"👍 "+p.optInt("likeCount"),p.isNull("reaction")?MUTED:ACCENT,()->mutate(()->api.react(id,"reaction",p.isNull("reaction")?"like":null),()->refreshPreservingPostScroll(after)));
+        int reaction=reactionIndex(p.optString("reaction"));int total=Math.max(0,p.optInt("likeCount"));
+        JSONObject reactionCounts=p.optJSONObject("reactionCounts");if(reactionCounts!=null){long sum=0;for(String option:REACTION_VALUES)sum+=Math.max(0,reactionCounts.optInt(option));total=(int)Math.min(sum,Integer.MAX_VALUE);}
+        Button react=flatButton((reaction<0?"👍":REACTION_EMOJI[reaction])+" "+total,reaction<0?MUTED:ACCENT,
+            ()->mutate(()->api.react(id,"reaction",reaction<0?"like":null),()->refreshPreservingPostScroll(after)));
+        react.setTextSize(13);react.setOnLongClickListener(v->{if(!busy)chooseReaction(p,after);return true;});
+        actions.addView(react,new LinearLayout.LayoutParams(0,dp(48),1));
         compact(actions,p.optBoolean("boosted")?"↻ Undo":"↻ Boost",p.optBoolean("boosted")?ACCENT:MUTED,()->mutate(()->api.react(id,"boost",null),()->refreshPreservingPostScroll(after)));
         compact(actions,"Reply "+p.optInt("replyCount"),MUTED,()->inlineComposer(box,"Write a reply",id,null,after));
         compact(actions,p.optBoolean("bookmarked")?"Saved":"Save",p.optBoolean("bookmarked")?ACCENT:MUTED,()->mutate(()->api.react(id,"bookmark",null),()->refreshPreservingPostScroll(after)));add(box,actions);
         divider(box);
         LinearLayout extra=horizontal();
         compact(extra,"Quote",MUTED,()->inlineComposer(box,"Quote post",null,id,after));
+        compact(extra,"Reactions ▾",MUTED,()->chooseReaction(p,after));
         long remaining=Contract.editRemaining(p,viewer);
         if(remaining>0){
             Button edit=flatButton("Edit post",ACCENT,()->inlineEdit(box,p,after));edit.setTextSize(13);
@@ -1046,7 +1096,7 @@ public final class MainActivity extends ComponentActivity {
     private void profile(String handle,JSONObject expected){
         if(!Contract.validHandle(handle))return;screen("Profile",true,false,"profile:"+handle);refresh=()->profile(handle,expected);
         authenticated(()->api.profile(handle),r->{JSONObject p=r.optJSONObject("profile");
-            if(p==null||(expected!=null&&!Contract.openedActorMatches(p,expected))){add(content,label("This profile is unavailable.",16,MUTED));return;}
+            if(p==null||!Contract.validId(p.optString("id"))||!handle.equals(p.optString("handle"))||p.optBoolean("blocked")||(expected!=null&&!Contract.openedActorMatches(p,expected))){add(content,label("This profile is unavailable.",16,MUTED));return;}
             boolean own=viewer!=null&&Contract.validId(viewer.optString("id"))&&viewer.optString("id").equals(p.optString("id"))&&
                 handle.equals(viewer.optString("handle"))&&handle.equals(p.optString("handle"));
             LinearLayout identity=horizontal();
@@ -1060,7 +1110,9 @@ public final class MainActivity extends ComponentActivity {
             if(own&&p.optBoolean("canView",false))add(content,button("Edit Profile",()->editProfile(handle),true));
             if(p.optBoolean("canView",false)){
                 add(content,label(profileText(p,"bio"),16,TEXT));if(!profileText(p,"province").isEmpty())add(content,label(profileText(p,"province"),14,MUTED));LinearLayout lists=row(content);
-                action(lists,"Crew "+p.optInt("following"),()->followList(handle,"following",1));action(lists,"Crowd "+p.optInt("followers"),()->followList(handle,"followers",1));
+                if(p.opt("following") instanceof Number&&p.opt("followers") instanceof Number){
+                    action(lists,"Crew "+p.optInt("following"),()->followList(handle,"following",1));action(lists,"Crowd "+p.optInt("followers"),()->followList(handle,"followers",1));
+                }else add(content,label("Crew and Crowd lists are hidden.",13,MUTED));
                 if(!own)action(lists,"Message",()->conversation(handle));
             } else add(content,label("This account is private.",16,MUTED));
             if(!own){LinearLayout buttons=row(content);
@@ -1071,8 +1123,9 @@ public final class MainActivity extends ComponentActivity {
                     android.widget.Button radarButton=button(enabled?"◎ On my radar":"◎ Radar",()->mutate(()->{api.relate(handle,enabled?"radar-off":"radar-on");return new JSONObject();},refresh),enabled);
                     radarButton.setContentDescription(enabled?"Turn off new post alerts":"Turn on new post alerts");add(content,radarButton);
                 }
+                if(p.opt("muted") instanceof Boolean){boolean muted=p.optBoolean("muted");action(buttons,muted?"Unmute":"Mute",()->mutate(()->{api.relate(handle,muted?"unmute":"mute");return new JSONObject();},refresh));}
                 action(buttons,"Report",()->report("profile",handle));
-                action(buttons,"Block",()->confirm("Block @"+handle+"?","Restrict interactions with this account.",()->mutate(()->{api.relate(handle,"block");return new JSONObject();},this::home)));
+                action(buttons,"Hard block",()->confirm("Block @"+handle+"?","Restrict interactions with this account.",()->mutate(()->{api.relate(handle,"block");return new JSONObject();},this::home)));
             }
             if(p.optBoolean("canView",false)){
                 JSONArray posts=r.optJSONArray("posts");
@@ -1296,9 +1349,9 @@ public final class MainActivity extends ComponentActivity {
     private void privacy(){
         screen("Privacy and Safety",true,false);if(viewer==null)return;String handle=viewer.optString("handle");
         add(content,button("My profile",()->profile(handle,null),false));
-        add(content,heading("Who can message me"));
-        for(String[] pair:new String[][]{{"Everyone","everyone"},{"People I follow","following"},{"No one","off"}})
-            add(content,button(pair[0]+(pair[1].equals(viewer.optString("dmPolicy"))?" ✓":""),()->mutate(()->api.request("PATCH","/api/me",GiverApi.json("dmPolicy",pair[1]),true),this::privacy),false));
+        LinearLayout settings=column();add(content,settings);
+        add(content,button("Follow requests",this::followRequests,false));
+        add(content,button("Muted keywords",this::mutedKeywords,false));
         add(content,heading("External videos"));
         String owner=viewer.optString("id");
         CheckBox videos=new CheckBox(this);videos.setText("Always show Facebook and Instagram videos");videos.setTextColor(TEXT);
@@ -1314,6 +1367,80 @@ public final class MainActivity extends ComponentActivity {
         add(content,button("Safety reports",()->{screen("My reports",true,false);authenticated(()->api.get("/api/reports"),r->{JSONArray a=r.optJSONArray("reports");if(a!=null)for(int i=0;i<a.length();i++){JSONObject x=a.optJSONObject(i);if(x!=null)add(content,label(x.optString("category")+" • "+x.optString("status"),16,TEXT));}});},false));
         add(content,button("Giv’er support",()->site("/support"),false));
         add(content,button("Sign out",this::logout,false));add(content,button("Delete account",this::deleteAccount,false));
+        authenticated(()->new JSONObject(),ignored->renderPrivacySettings(settings));
+    }
+    private static String privacyChoice(JSONObject u,String key){return u==null?"":u.optString(key,"");}
+    private String[] privacyRadio(LinearLayout parent,String headingText,String prefix,String selected,String[][] options){
+        add(parent,heading(headingText));RadioGroup group=new RadioGroup(this);group.setOrientation(RadioGroup.VERTICAL);
+        String[] choice={selected};
+        for(String[] option:options){
+            RadioButton b=new RadioButton(this);b.setId(View.generateViewId());b.setText(prefix+": "+option[1]);b.setTextColor(TEXT);b.setTag(option[0]);
+            group.addView(b,new RadioGroup.LayoutParams(-1,-2));if(option[0].equals(selected))group.check(b.getId());
+        }
+        group.setOnCheckedChangeListener((g,id)->{View b=g.findViewById(id);if(b!=null&&b.getTag() instanceof String)choice[0]=(String)b.getTag();});
+        add(parent,group);return choice;
+    }
+    private void renderPrivacySettings(LinearLayout panel){
+        JSONObject u=viewer;if(u==null)return;
+        String visibility=privacyChoice(u,"visibility"),mention=privacyChoice(u,"mentionPolicy"),reply=privacyChoice(u,"replyPolicy"),dm=privacyChoice(u,"dmPolicy");
+        if(!("public".equals(visibility)||"approved".equals(visibility))||!GiverApi.policy(mention)||!GiverApi.policy(reply)||!GiverApi.dmPolicy(dm)||
+            !(u.opt("hideFollowLists") instanceof Boolean)||!(u.opt("searchIndexable") instanceof Boolean)){
+            add(panel,label("Account privacy settings are unavailable. Refresh or use the website to manage them.",14,MUTED));
+            add(panel,button("Refresh privacy settings",this::privacy,false));return;
+        }
+        final String member=owner();final LinearLayout expected=root;
+        String[] visible=privacyRadio(panel,"Account visibility","Visibility",visibility,new String[][]{{"public","Public"},{"approved","Approved followers only"}});
+        CheckBox hide=new CheckBox(this);hide.setText("Hide your Crew and Crowd lists");hide.setTextColor(TEXT);hide.setChecked(u.optBoolean("hideFollowLists"));add(panel,hide);
+        CheckBox search=new CheckBox(this);search.setText("Opt out of public search indexing");search.setTextColor(TEXT);search.setChecked(!u.optBoolean("searchIndexable"));add(panel,search);
+        add(panel,label("Public search indexing is an account preference; other people may already have shared or indexed public content.",13,MUTED));
+        String[][] policy={{"everyone","Everyone"},{"following","People I follow"},{"mentioned","Mentioned only"}};
+        String[] mentions=privacyRadio(panel,"Who can mention you","Mentions",mention,policy);
+        String[] replies=privacyRadio(panel,"Default reply control","Replies",reply,policy);
+        String[] messages=privacyRadio(panel,"Who can send you direct messages","Messages",dm,new String[][]{{"everyone","Everyone"},{"following","People I follow"},{"off","Off"}});
+        add(panel,button("Save privacy settings",()->{
+            if(root!=expected||!member.equals(owner()))return;
+            String v=visible[0],m=mentions[0],r=replies[0],d=messages[0];
+            boolean h=hide.isChecked(),s=!search.isChecked();
+            mutate(()->api.updatePrivacy(v,h,s,m,r,d),this::privacy);
+        },true));space(panel,8);divider(panel);
+    }
+    private void followRequests(){
+        screen("Follow requests",true,true,"follow-requests");refresh=this::followRequests;
+        add(content,button("← Privacy",this::privacy,false));
+        add(content,label("Only approve people you want to allow to follow your account.",15,MUTED));
+        add(content,button("Refresh requests",this::followRequests,false));
+        authenticated(api::followRequests,r->{
+            JSONArray list=r.optJSONArray("requests");int count=0;
+            if(list!=null)for(int i=0;i<list.length();i++){
+                JSONObject p=list.optJSONObject(i);if(p==null||!Contract.validHandle(p.optString("handle"))||p.optString("handle").equals(viewer.optString("handle")))continue;
+                String handle=p.optString("handle");count++;LinearLayout box=card(content);
+                add(box,label(p.optString("displayName","Member")+" @"+handle,16,TEXT));
+                LinearLayout actions=row(box);
+                action(actions,"Approve @"+handle,()->mutate(()->api.decideFollowRequest(handle,true),this::followRequests));
+                action(actions,"Deny @"+handle,()->mutate(()->api.decideFollowRequest(handle,false),this::followRequests));
+            }
+            if(count==0)add(content,label("No pending follow requests.",15,MUTED));
+        });
+    }
+    private void mutedKeywords(){
+        screen("Muted keywords",true,true,"muted-keywords");refresh=this::mutedKeywords;
+        add(content,button("← Privacy",this::privacy,false));
+        add(content,label("Mute words or phrases to hide matching content from your feeds. Up to 50 phrases; private to your account.",15,MUTED));
+        EditText phrase=field("Word or phrase",1,false);phrase.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(40)});add(content,phrase);
+        add(content,button("Mute phrase",()->{
+            String value=phrase.getText().toString().trim();if(value.length()<2){status.setText("Enter a word or phrase to mute.");return;}
+            mutate(()->api.muteKeyword(value),this::mutedKeywords);
+        },true));
+        add(content,button("Refresh phrases",this::mutedKeywords,false));
+        authenticated(api::keywords,r->{
+            JSONArray list=r.optJSONArray("keywords");int count=0;
+            if(list!=null)for(int i=0;i<list.length();i++){
+                JSONObject p=list.optJSONObject(i);if(p==null||!Contract.validId(p.optString("id"))||p.optString("phrase").isEmpty())continue;
+                String id=p.optString("id"),value=p.optString("phrase");count++;LinearLayout box=card(content);
+                add(box,label(value,16,TEXT));add(box,button("Remove "+value,()->mutate(()->api.unmuteKeyword(id),this::mutedKeywords),false));
+            }
+            if(count==0)add(content,label("No muted phrases.",15,MUTED));
+        });
     }
     private void logout(){load(()->{api.logout();return new JSONObject();},r->{viewer=null;loginScreen();});}
     private void deleteAccount(){
