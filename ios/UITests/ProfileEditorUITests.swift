@@ -41,6 +41,7 @@ final class ProfileEditorUITests: XCTestCase {
         load.tap()
         let reload = app.buttons["Reload player"]
         XCTAssertTrue(reload.waitForExistence(timeout:15))
+        XCTAssertTrue(app.webViews.staticTexts["Synthetic provider embed (no remote video)"].waitForExistence(timeout:10))
         if !reload.isHittable { app.swipeUp() }
         XCTAssertTrue(app.buttons["Close player"].exists)
         XCTAssertTrue(app.staticTexts["Open original"].exists || app.buttons["Open original"].exists || app.links["Open original"].exists)

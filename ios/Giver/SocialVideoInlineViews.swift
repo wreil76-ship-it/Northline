@@ -85,6 +85,10 @@ import UIKit
         }
         .onChange(of: model.activeSocialVideoCard) { _, value in
             if value != token { resolving?.cancel(); resolving = nil; chosen = nil; loading = false; automatic = false }
+            if value == nil { considerAutomatic() }
+        }
+        .onChange(of: model.activeYouTubeCard) { _, value in
+            if value == nil { considerAutomatic() }
         }
         .onChange(of: scenePhase) { _, value in
             if value != .active { attempted = true; close() }
