@@ -16,14 +16,23 @@ function isStandalone(): boolean {
   );
 }
 
-function isIos(): boolean {
-  const ua = window.navigator.userAgent;
-  return /iphone|ipad|ipod/i.test(ua) || (window.navigator.platform === "MacIntel" && window.navigator.maxTouchPoints > 1);
+type AppleBrowser = "chrome" | "safari" | "other";
+
+function appleMobileBrowser(): AppleBrowser | null {
+  const { userAgent: ua, platform, maxTouchPoints } = window.navigator;
+  // iPadOS desktop mode can identify as a Mac. Touch capability distinguishes it.
+  const appleMobile = /iphone|ipad|ipod/i.test(ua) || (platform === "MacIntel" && maxTouchPoints > 1);
+  if (!appleMobile) return null;
+  // Embedded browsers may not expose the operating system's Add to Home Screen menu.
+  if (/Twitter|FBAN|FBAV|Instagram|GSA\/|FxiOS\/|EdgiOS\/|OPiOS\//i.test(ua)) return "other";
+  if (/CriOS\/|Chrome\/|Chromium\//i.test(ua)) return "chrome";
+  if (/Version\/[^ ]+.*Safari\//i.test(ua)) return "safari";
+  return "other";
 }
 
 export function PwaSupport() {
   const [deferred, setDeferred] = useState<InstallPromptEvent | null>(null);
-  const [iosHint, setIosHint] = useState(false);
+  const [appleBrowser, setAppleBrowser] = useState<AppleBrowser | null>(null);
   const [visible, setVisible] = useState(false);
 
   useEffect(() => {
@@ -37,8 +46,9 @@ export function PwaSupport() {
     try { dismissed = localStorage.getItem(DISMISS_KEY) === "1"; } catch { /* storage may be unavailable */ }
     if (isStandalone() || dismissed) return;
 
-    if (isIos()) {
-      setIosHint(true);
+    const currentAppleBrowser = appleMobileBrowser();
+    if (currentAppleBrowser) {
+      setAppleBrowser(currentAppleBrowser);
       setVisible(true);
       return;
     }
@@ -70,15 +80,20 @@ export function PwaSupport() {
   return (
     <div className="install-banner" role="dialog" aria-label="Install Giv'er">
       <div>
-        <b>Install Giv'er</b>
-        {iosHint ? (
-          <p className="small muted">Tap Share, then Add to Home Screen.</p>
+        <b>Add Giv’er website to Home Screen</b>
+        {appleBrowser === "chrome" ? (
+          <p className="small muted">In Chrome, tap Share beside the address bar, then Add to Home Screen. If it’s missing, update Chrome and iPadOS or iOS (16.4 or later), or use Safari.</p>
+        ) : appleBrowser === "safari" ? (
+          <p className="small muted">In Safari, tap Share, then Add to Home Screen. Turn on Open as Web App if shown.</p>
+        ) : appleBrowser ? (
+          <p className="small muted">Look for Add to Home Screen in the Share menu. If it’s missing, open joingiver.ca directly in Safari or an updated Chrome.</p>
         ) : (
-          <p className="small muted">Add Giv'er to your home screen for a full-screen app.</p>
+          <p className="small muted">Install the Giv’er website to open it as a web app from your Home Screen.</p>
         )}
+        <p className="small"><a href="/support#install">Website or native TestFlight app? Installation help.</a></p>
       </div>
       <div className="row">
-        {!iosHint ? (
+        {!appleBrowser ? (
           <button className="primary" type="button" onClick={install}>
             Install
           </button>
