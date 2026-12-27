@@ -11,6 +11,9 @@ import { api } from "@/lib/client";
 function CabinScreen({id,replyPolicy}:{id:string;replyPolicy:string}) {
   const [cabin,setCabin]=useState<Cabin|null>(null);
   const [posts,setPosts]=useState<Post[]>([]);
+  const [nextCursor,setNextCursor]=useState<string|null>(null);
+  const [loadingMore,setLoadingMore]=useState(false),[moreError,setMoreError]=useState("");
+  const moreRequest=useRef<AbortController|null>(null),generation=useRef(0);
   const [error,setError]=useState("");
   const [busy,setBusy]=useState(false);
   const [revision,setRevision]=useState(0);
@@ -18,12 +21,29 @@ function CabinScreen({id,replyPolicy}:{id:string;replyPolicy:string}) {
   const mounted=useRef(true);
   useEffect(()=>{mounted.current=true;return()=>{mounted.current=false}},[]);
   useEffect(()=>{
-    const controller=new AbortController();
-    void api<{cabin:Cabin;posts:Post[]}>(`/api/cabins/${encodeURIComponent(id)}`,{signal:controller.signal,cache:"no-store"})
-      .then(r=>{if(!controller.signal.aborted){setCabin(r.cabin);setPosts(r.posts)}})
-      .catch((e:Error)=>{if(!controller.signal.aborted)setError(e.message)});
-    return()=>controller.abort();
+    const controller=new AbortController(),g=++generation.current;
+    moreRequest.current?.abort();moreRequest.current=null;
+    setNextCursor(null);setMoreError("");setLoadingMore(false);setError("");
+    void api<{cabin:Cabin;posts:Post[];nextCursor?:string|null}>(`/api/cabins/${encodeURIComponent(id)}`,{signal:controller.signal,cache:"no-store"})
+      .then(r=>{if(!controller.signal.aborted&&g===generation.current){setCabin(r.cabin);setPosts(r.posts);setNextCursor(r.nextCursor??null)}})
+      .catch((e:Error)=>{if(!controller.signal.aborted&&g===generation.current)setError(e.message)});
+    return()=>{controller.abort();moreRequest.current?.abort();moreRequest.current=null;};
   },[id,revision]);
+  async function loadMore(){
+    if(!nextCursor||moreRequest.current)return;
+    const controller=new AbortController(),g=generation.current;
+    moreRequest.current=controller;setLoadingMore(true);setMoreError("");
+    try{
+      const result=await api<{cabin:Cabin;posts:Post[];nextCursor?:string|null}>(`/api/cabins/${encodeURIComponent(id)}?cursor=${encodeURIComponent(nextCursor)}`,{signal:controller.signal,cache:"no-store"});
+      if(controller.signal.aborted||g!==generation.current)return;
+      setPosts(current=>{const seen=new Set(current.map(post=>post.id));return [...current,...result.posts.filter(post=>{if(seen.has(post.id))return false;seen.add(post.id);return true;})];});
+      setCabin(result.cabin);setNextCursor(result.nextCursor??null);
+    }catch(e){
+      if(!controller.signal.aborted&&g===generation.current)setMoreError((e as Error).message);
+    }finally{
+      if(moreRequest.current===controller){moreRequest.current=null;setLoadingMore(false);}
+    }
+  }
   async function membership() {
     if(!cabin||busy||draft.busy)return;
     if(cabin.joined&&draft.dirty&&!window.confirm("Leave this Cabin and discard your unsent draft?"))return;
@@ -50,6 +70,11 @@ function CabinScreen({id,replyPolicy}:{id:string;replyPolicy:string}) {
       {!posts.length?<p className="empty">This Cabin is quiet. Start a conversation!</p>:null}
       {posts.map(post=><PostCard key={post.id} post={post} onChange={next=>setPosts(current=>updatePostList(current,next))}
         onReplyPosted={reply=>setPosts(current=>current.map(item=>addReplyCount(item,reply.replyToId??"")))}/>)}
+      {nextCursor?<div className="panel stack">
+        {moreError?<p className="error" role="alert">{moreError}</p>:null}
+        <button className="ghost" type="button" disabled={loadingMore||busy} onClick={()=>void loadMore()}>{loadingMore?"Loading more…":moreError?"Try loading more again":"Load more posts"}</button>
+        {moreError?<button className="ghost" type="button" disabled={draft.busy} onClick={()=>{if(window.confirm("Refresh this Cabin? This replaces the loaded pages with the newest posts."))setRevision(n=>n+1);}}>Refresh posts</button>:null}
+      </div>:null}
     </>:null}
   </>;
 }

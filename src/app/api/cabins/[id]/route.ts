@@ -1,7 +1,8 @@
 import { isResponse, requireUser } from "@/lib/guard";
 import { error, json } from "@/lib/http";
 import { getCabin, setCabinMembership } from "@/lib/cabins";
-import { getCabinFeed } from "@/lib/social";
+import { getCabinFeedPage } from "@/lib/social";
+import { cursorScope,decodeScrollCursor,encodeScrollCursor,CURSOR_REFRESH_ERROR } from "@/lib/scroll-cursor";
 import { socialRateResponse } from "@/lib/social-abuse";
 
 type Context = {params:Promise<{id:string}>};
@@ -11,7 +12,12 @@ export async function GET(request: Request, {params}: Context) {
   const {id}=await params;
   const cabin=await getCabin(session.user.id,id);
   if (!cabin) return error("Cabin not found.",404);
-  return json({cabin,posts:await getCabinFeed(session.user,id)});
+  const scope=cursorScope(session,["cabin",id]);
+  const value=new URL(request.url).searchParams.get("cursor");
+  const position=value===null?null:decodeScrollCursor(scope,value);
+  if(value!==null&&!position)return error(CURSOR_REFRESH_ERROR,400);
+  const {posts,next}=await getCabinFeedPage(session.user,id,position);
+  return json({cabin,posts,nextCursor:next?encodeScrollCursor(scope,next):null});
 }
 
 async function membership(request: Request, {params}: Context, joined:boolean) {

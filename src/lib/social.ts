@@ -1,3 +1,4 @@
+import type { ScrollPosition } from "./scroll-cursor";
 import { sql, sqlOne, withTransaction } from "./db";
 import { getCabin, isCabinId } from "./cabins";
 import { canonicalMusicLink, reserveJukeboxSlot, type JukeboxSubmission } from "./jukebox";
@@ -418,20 +419,37 @@ export async function recordPostView(viewerId: string, postId: string): Promise<
   return row ? Number(row.total) : null;
 }
 
-export async function getFeed(opts: {
-  viewer: SessionUser;
-  tab: "latest" | "following";
-  province: string | null;
-  limit?: number;
-  canadaOnly?: boolean;
-}): Promise<FeedPost[]> {
-  const limit = opts.limit ?? 50;
+type ScrollRow=PostRow & {cursor_at:string;event_kind:0|1;event_actor:string;boosted_by?:string|null};
+const exactUtc=(expression:string)=>`to_char(${expression} at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`;
+function rowPosition(row:ScrollRow):ScrollPosition {
+  return {at:row.cursor_at,id:row.id,kind:row.event_kind,actor:row.event_actor};
+}
+async function scrollPage(viewer:SessionUser,rows:ScrollRow[],limit:number):Promise<{posts:FeedPost[];next:ScrollPosition|null}>{
+  const page=rows.slice(0,limit);
+  return {posts:await presentPosts(viewer,page),next:rows.length>limit&&page.length?rowPosition(page[page.length-1]):null};
+}
+
+type FeedOptions={viewer:SessionUser;tab:"latest"|"following";province:string|null;limit?:number;canadaOnly?:boolean};
+export async function getFeedPage(opts:FeedOptions,position:ScrollPosition|null=null) {
+  const limit = Math.max(1,Math.min(50,opts.limit??50));
   const province = opts.province && opts.province !== "ALL" ? opts.province : null;
   const canadaPattern = opts.canadaOnly ? CANADIAN_LOCATION_PATTERN : null;
   if (opts.tab === "following") {
-    const rows = await sql<PostRow & { boosted_by: string | null; sort_at: string }>(
-      `select * from (
-         select ${POST_SELECT}, null::text as boosted_by, p.created_at as sort_at
+    // Each followed person's boost is a distinct event, not a separate post.
+    // Suppress the original event whenever an eligible same/newer boost exists,
+    // consistently across pages rather than depending on the page boundary.
+    const eligibleBooster=(boost:string,user:string)=>`
+      ${boost}.user_id <> p.author_id
+      and exists (select 1 from follows f where f.follower_id = $1 and f.followee_id = ${boost}.user_id and f.status = 'accepted')
+      and not exists (select 1 from blocks bx where
+        (bx.blocker_id = $1 and bx.blocked_id = ${boost}.user_id)
+        or (bx.blocker_id = ${boost}.user_id and bx.blocked_id = $1))
+      ${opts.viewer.role === "moderator" ? "" : `and ${user}.suspended = false`}
+      and ${publicAgeSql(user)}`;
+    const rows=await sql<ScrollRow>(
+       `select feed.*, ${exactUtc("feed.sort_at")} as cursor_at from (
+         select ${POST_SELECT}, null::text as boosted_by, p.created_at as sort_at,
+            0::int as event_kind, p.author_id as event_actor
          ${POST_JOINS}
          where p.removed = false and p.hidden = false and p.reply_to_id is null and p.cabin_id is null
            and (
@@ -443,74 +461,68 @@ export async function getFeed(opts: {
            and ${visibilitySql("$1")}
            ${suspendedSql(opts.viewer)}
            ${safetySql("$1")}
+           and not exists(select 1 from boosts bl join users bul on bul.id=bl.user_id
+             where bl.post_id=p.id and bl.created_at>=p.created_at and ${eligibleBooster("bl","bul")})
          union all
-         select ${POST_SELECT}, bu.handle as boosted_by, b.created_at as sort_at
+         select ${POST_SELECT}, bu.handle as boosted_by, b.created_at as sort_at,
+            1::int as event_kind,b.user_id as event_actor
          ${POST_JOINS}
          join boosts b on b.post_id = p.id
          join users bu on bu.id = b.user_id
          where p.removed = false and p.hidden = false and p.reply_to_id is null and p.cabin_id is null
-           and b.user_id <> p.author_id
-           and exists (select 1 from follows f where f.follower_id = $1 and f.followee_id = b.user_id and f.status = 'accepted')
            and ($2::text is null or lower(p.province) = lower($2))
            and ($4::text is null or p.province ~* $4)
            and ${visibilitySql("$1")}
            ${suspendedSql(opts.viewer)}
            ${safetySql("$1")}
-           and not exists (
-             select 1 from blocks bx
-             where (bx.blocker_id = $1 and bx.blocked_id = b.user_id)
-                or (bx.blocker_id = b.user_id and bx.blocked_id = $1)
-           )
-           ${opts.viewer.role === "moderator" ? "" : "and bu.suspended = false"}
-           and ${publicAgeSql("bu")}
+           and ${eligibleBooster("b","bu")}
        ) feed
-       order by sort_at desc
+       where ($5::timestamptz is null or (sort_at,id,event_kind,event_actor)<($5::timestamptz,$6::uuid,$7::int,$8::uuid))
+       order by sort_at desc,id desc,event_kind desc,event_actor desc
        limit $3`,
-      [opts.viewer.id, province, limit, canadaPattern],
+       [opts.viewer.id,province,limit+1,canadaPattern,position?.at??null,position?.id??null,position?.kind??null,position?.actor??null],
     );
-    const seen = new Set<string>();
-    const posts: FeedPost[] = [];
-    for (const row of rows) {
-      const key = `${row.id}:${row.boosted_by ?? ""}`;
-      if (seen.has(row.id) && !row.boosted_by) continue;
-      if (seen.has(key)) continue;
-      seen.add(row.id);
-      seen.add(key);
-      posts.push(await presentPost(opts.viewer, row, row.boosted_by));
-    }
-    return posts;
+    return scrollPage(opts.viewer,rows,limit);
   }
-
-  const rows = await sql<PostRow>(
-    `select ${POST_SELECT}
+  const rows=await sql<ScrollRow>(
+    `select ${POST_SELECT}, ${exactUtc("p.created_at")} as cursor_at,0::int as event_kind,p.author_id as event_actor
      ${POST_JOINS}
      where p.removed = false and p.hidden = false and p.reply_to_id is null and p.cabin_id is null
        and ($2::text is null or lower(p.province) = lower($2))
-           and ($4::text is null or p.province ~* $4)
+       and ($4::text is null or p.province ~* $4)
        and ${visibilitySql("$1")}
        ${suspendedSql(opts.viewer)}
        ${safetySql("$1")}
-     order by p.created_at desc
+       and ($5::timestamptz is null or (p.created_at,p.id)<($5::timestamptz,$6::uuid))
+     order by p.created_at desc,p.id desc
      limit $3`,
-    [opts.viewer.id, province, limit, canadaPattern],
+    [opts.viewer.id,province,limit+1,canadaPattern,position?.at??null,position?.id??null],
   );
-  return presentPosts(opts.viewer, rows);
+  return scrollPage(opts.viewer,rows,limit);
+}
+
+export async function getFeed(opts:FeedOptions):Promise<FeedPost[]> {
+  return (await getFeedPage(opts)).posts;
 }
 
 // Cabins are public to signed-in members, but do not override any existing
 // account visibility, age eligibility, blocking, muting or moderation rules.
-export async function getCabinFeed(viewer: SessionUser, cabinId: string): Promise<FeedPost[]> {
-  const rows = await sql<PostRow>(
-    `select ${POST_SELECT}
+export async function getCabinFeedPage(viewer:SessionUser,cabinId:string,position:ScrollPosition|null=null){
+  const rows=await sql<ScrollRow>(
+    `select ${POST_SELECT}, ${exactUtc("p.created_at")} as cursor_at,0::int as event_kind,p.author_id as event_actor
      ${POST_JOINS}
      where p.cabin_id=$2 and p.reply_to_id is null
        and not p.removed and not p.hidden and not u.suspended
        and ${visibilitySql("$1")}
        ${safetySql("$1")}
-     order by p.created_at desc, p.id desc limit 50`,
-    [viewer.id,cabinId],
+       and ($3::timestamptz is null or (p.created_at,p.id)<($3::timestamptz,$4::uuid))
+     order by p.created_at desc,p.id desc limit 51`,
+    [viewer.id,cabinId,position?.at??null,position?.id??null],
   );
-  return presentPosts(viewer, rows);
+  return scrollPage(viewer,rows,50);
+}
+export async function getCabinFeed(viewer:SessionUser,cabinId:string):Promise<FeedPost[]> {
+  return (await getCabinFeedPage(viewer,cabinId)).posts;
 }
 
 export type JukeboxTrack = { title:string;artist:string;link:string;provider:string;startsAt:string;endsAt:string;post:FeedPost };
