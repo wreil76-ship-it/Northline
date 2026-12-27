@@ -90,8 +90,7 @@ export default async function CharterPage() {
       <p>Some copied sharing URLs can reveal the sharer’s account or contain tracking or private access details.
         Giv’er rejects known opaque social share links in new public posts, replies and contextual notes,
         hides affected legacy links from public-facing views, and locally removes recognized tracking parameters
-        from direct public links while retaining content identifiers. We do not contact the provider to resolve
-        these opaque links. Use a direct public video, Reel or page link instead. This does not remove
+        from direct public links while retaining content identifiers. We do not resolve opaque links for readers. When writing on the website, you can explicitly choose to convert supported Facebook or TikTok video share links. Only then does Giv’er send the shortened URL to that provider to verify the public destination. No Giv’er credentials or draft text accompany it; the raw link is not stored by the conversion service. Only a verified direct URL is returned for review. Otherwise use a direct public video, Reel or page link. This does not remove
         the original creator or page owner’s public attribution, personal information people put in media,
         or every possible tracking or identity mechanism.</p>
       <p>Loading an official player connects your browser or app directly to Meta (Facebook and Instagram)

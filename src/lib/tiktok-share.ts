@@ -54,25 +54,3 @@ export async function resolveTikTokShare(raw:string,fetcher:Fetcher=fetch):Promi
     return verifiedMetadata(meta,candidate)?candidate:null;
   }catch{return null;}
 }
-type Cached={expires:number;promise:Promise<SocialVideo|null>};
-const cache=new Map<string,Cached>();
-const users=new Map<string,{until:number;count:number}>();
-let hour={until:0,count:0};
-export async function lookupTikTokShare(memberId:string,raw:string):Promise<SocialVideo|null>{
-  const parsed=parseSocialVideo(raw);if(parsed?.provider!=="TikTok"||!parsed.short)return null;
-  const now=Date.now();
-  for(const [url,entry] of cache)if(entry.expires<=now)cache.delete(url);
-  const old=cache.get(parsed.url);if(old&&old.expires>now)return old.promise;
-  for(const [id,v] of users)if(v.until<=now)users.delete(id);
-  if(hour.until<=now)hour={until:now+3600000,count:0};
-  const counter=users.get(memberId)??{until:now+60000,count:0};
-  if(hour.count>=200||counter.count>=12||(!users.has(memberId)&&users.size>=512))return null;
-  hour.count++;counter.count++;users.set(memberId,counter);
-  if(cache.size>=256)cache.delete(cache.keys().next().value!);
-  const entry:Cached={expires:now+60000,promise:resolveTikTokShare(parsed.url)};
-  cache.set(parsed.url,entry);
-  const result=await entry.promise;
-  const ttl=result?300000:30000;entry.expires=Date.now()+ttl;
-  setTimeout(()=>{if(cache.get(parsed.url)===entry)cache.delete(parsed.url);},ttl).unref();
-  return result;
-}
