@@ -2,6 +2,8 @@ package ca.joingiver.app;
 
 import androidx.activity.ComponentActivity;
 import androidx.activity.OnBackPressedCallback;
+import androidx.activity.result.ActivityResultLauncher;
+import androidx.activity.result.contract.ActivityResultContracts;
 import android.app.AlertDialog;
 import android.content.Intent;
 import android.content.ActivityNotFoundException;
@@ -44,23 +46,41 @@ public final class MainActivity extends ComponentActivity {
     private boolean busy, destroyed, canada;
     private String tab="latest", currentTitle="";
     private Runnable refresh=()->{};
+    private EditProfileSession profileEditor, photoPickerTarget;
+    private ActivityResultLauncher<String> photoPicker;
+    private final class EditProfileSession {
+        final String ownerId, handle;
+        final LinearLayout screen, photoHolder;
+        final EditText name,bio,location;
+        final Button savePhoto, discardPhoto, removePhoto;
+        JSONObject current;
+        byte[] pending;
+        EditProfileSession(JSONObject member,LinearLayout holder,EditText name,EditText bio,EditText location,
+                            Button savePhoto,Button discardPhoto,Button removePhoto){
+            ownerId=member.optString("id");handle=member.optString("handle");current=member;screen=root;
+            photoHolder=holder;this.name=name;this.bio=bio;this.location=location;
+            this.savePhoto=savePhoto;this.discardPhoto=discardPhoto;this.removePhoto=removePhoto;
+        }
+    }
     private interface Task { JSONObject run() throws Exception; }
     private interface Render { void show(JSONObject data); }
 
     @Override public void onCreate(Bundle saved) {
         super.onCreate(saved);
+        photoPicker=registerForActivityResult(new ActivityResultContracts.GetContent(),this::onProfilePhotoPicked);
         getOnBackPressedDispatcher().addCallback(this,new OnBackPressedCallback(true){
             @Override public void handleOnBackPressed(){
                 if(busy)return;
                 if(viewer==null){ if(currentTitle.equals("Forgot password"))loginScreen();else finish();return; }
                 if(!Contract.normalAccess(viewer)){restrictedScreen();return;}
+                if(currentTitle.equals("Edit Profile")&&profileEditor!=null){leaveEditor(profileEditor);return;}
                 if(currentTitle.isEmpty())moveTaskToBack(true);else home();
             }
         });
         loginScreen();
     }
     @Override protected void onDestroy() {
-        destroyed=true; executor.shutdownNow(); avatarExecutor.shutdownNow(); super.onDestroy();
+        destroyed=true;profileEditor=null;photoPickerTarget=null; executor.shutdownNow(); avatarExecutor.shutdownNow(); super.onDestroy();
     }
     private int dp(float n) { return Math.round(n*getResources().getDisplayMetrics().density); }
     private LinearLayout column() { LinearLayout l=new LinearLayout(this); l.setOrientation(LinearLayout.VERTICAL); return l; }
@@ -140,7 +160,7 @@ public final class MainActivity extends ComponentActivity {
         return e;
     }
     private void screen(String title,boolean nav,boolean secure) {
-        currentTitle=title;avatarExecutor.getQueue().clear();
+        profileEditor=null;photoPickerTarget=null;currentTitle=title;avatarExecutor.getQueue().clear();
         if(secure)getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);
         root=column();root.setBackgroundColor(BG);
@@ -157,7 +177,10 @@ public final class MainActivity extends ComponentActivity {
         TextView titleLabel=heading(title.isEmpty()?"Home":title);
         if(title.isEmpty())titleLabel.setTypeface(Typeface.create("serif",Typeface.BOLD));
         titleRow.addView(titleLabel,new LinearLayout.LayoutParams(0,-2,1));
-        if(title.isEmpty()&&nav)titleRow.addView(flatButton("Refresh",MUTED,this::home),new LinearLayout.LayoutParams(-2,-2));
+        if(title.isEmpty()&&nav){
+            titleRow.addView(flatButton("My profile",TEXT,()->{if(viewer!=null)profile(viewer.optString("handle"),null);}),new LinearLayout.LayoutParams(-2,-2));
+            titleRow.addView(flatButton("Refresh",MUTED,this::home),new LinearLayout.LayoutParams(-2,-2));
+        }
         add(header,titleRow);
         status=label("",13,MUTED);status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);status.setVisibility(View.GONE);
         status.addTextChangedListener(new android.text.TextWatcher(){
@@ -395,10 +418,19 @@ public final class MainActivity extends ComponentActivity {
         if(!Contract.validHandle(handle))return;screen("Profile",true,false);refresh=()->profile(handle,expected);
         authenticated(()->api.profile(handle),r->{JSONObject p=r.optJSONObject("profile");
             if(p==null||(expected!=null&&!Contract.openedActorMatches(p,expected))){add(content,label("This profile is unavailable.",16,MUTED));return;}
-            add(content,heading(p.optString("displayName")));add(content,label("@"+p.optString("handle")+(p.optBoolean("founderBadge")?" • 🥇 1st 100":""),15,MUTED));
-            boolean own=viewer!=null&&handle.equals(viewer.optString("handle"));
+            boolean own=viewer!=null&&Contract.validId(viewer.optString("id"))&&viewer.optString("id").equals(p.optString("id"))&&
+                handle.equals(viewer.optString("handle"))&&handle.equals(p.optString("handle"));
+            LinearLayout identity=horizontal();
             if(p.optBoolean("canView",false)){
-                add(content,label(p.optString("bio"),16,TEXT));LinearLayout lists=row(content);
+                FrameLayout portrait=profilePortrait(p,76);LinearLayout.LayoutParams dimensions=new LinearLayout.LayoutParams(dp(76),dp(76));dimensions.setMarginEnd(dp(12));
+                identity.addView(portrait,dimensions);loadPortrait(portrait,p,handle);
+            }
+            LinearLayout details=column();add(details,heading(p.optString("displayName")));
+            add(details,label("@"+p.optString("handle")+(p.optBoolean("founderBadge")?" • 🥇 1st 100":""),15,MUTED));
+            identity.addView(details,new LinearLayout.LayoutParams(0,-2,1));add(content,identity);
+            if(own&&p.optBoolean("canView",false))add(content,button("Edit Profile",()->editProfile(handle),true));
+            if(p.optBoolean("canView",false)){
+                add(content,label(profileText(p,"bio"),16,TEXT));if(!profileText(p,"province").isEmpty())add(content,label(profileText(p,"province"),14,MUTED));LinearLayout lists=row(content);
                 action(lists,"Crew "+p.optInt("following"),()->followList(handle,"following",1));action(lists,"Crowd "+p.optInt("followers"),()->followList(handle,"followers",1));
                 if(!own)action(lists,"Message",()->conversation(handle));
             } else add(content,label("This account is private.",16,MUTED));
@@ -429,6 +461,121 @@ public final class MainActivity extends ComponentActivity {
                 }
             }
         });
+    }
+    private static String profileText(JSONObject data,String key){return data.isNull(key)?"":data.optString(key,"");}
+    private FrameLayout profilePortrait(JSONObject member,int size){
+        FrameLayout portrait=new FrameLayout(this);portrait.setBackground(bg(0xff394653,size/2));portrait.setClipToOutline(true);
+        String name=profileText(member,"displayName");
+        TextView initials=label(name.isEmpty()?"?":name.substring(0,name.offsetByCodePoints(0,1)).toUpperCase(java.util.Locale.ROOT),size/2,TEXT);
+        initials.setGravity(Gravity.CENTER);initials.setTypeface(null,Typeface.BOLD);portrait.addView(initials,new FrameLayout.LayoutParams(-1,-1));return portrait;
+    }
+    private boolean activeEditor(EditProfileSession edit){
+        return edit!=null&&profileEditor==edit&&root==edit.screen&&viewer!=null&&edit.ownerId.equals(viewer.optString("id"))&&
+            edit.handle.equals(viewer.optString("handle"))&&Contract.normalAccess(viewer)&&!destroyed;
+    }
+    private void editProfile(String handle){
+        if(viewer==null||!Contract.normalAccess(viewer)||!handle.equals(viewer.optString("handle")))return;
+        String ownerId=viewer.optString("id");screen("Edit Profile",false,true);
+        authenticated(()->api.get("/api/me"),response->{
+            JSONObject member=response.optJSONObject("user");
+            if(member==null||!ownerId.equals(member.optString("id"))||!handle.equals(member.optString("handle"))){
+                status.setText("Your profile could not be opened.");return;
+            }
+            LinearLayout photos=card(content);
+            add(photos,heading("Profile picture"));LinearLayout holder=column();holder.setGravity(Gravity.CENTER_HORIZONTAL);add(photos,holder);
+            add(photos,label("Your photo is selected on this phone. Location data and other image metadata are removed before upload.",13,MUTED));
+            add(photos,button("Choose photo",()->chooseProfilePhoto(profileEditor),false));
+            Button savePhoto=button("Save photo",()->saveProfilePhoto(profileEditor),true);
+            Button discardPhoto=button("Discard selected photo",()->{
+                if(activeEditor(profileEditor)){profileEditor.pending=null;renderEditorPortrait(profileEditor);status.setText("");}
+            },false);
+            Button removePhoto=button("Remove photo",()->{
+                EditProfileSession edit=profileEditor;if(activeEditor(edit))confirm("Remove profile photo?","Your existing profile photo will be removed.",()->removeProfilePhoto(edit));
+            },false);
+            add(photos,savePhoto);add(photos,discardPhoto);add(photos,removePhoto);
+            LinearLayout details=card(content);add(details,heading("Profile details"));
+            EditText name=field("Display name",1,false),bio=field("Bio",3,false),location=field("Location (optional)",1,false);
+            name.setText(profileText(member,"displayName"));bio.setText(profileText(member,"bio"));location.setText(profileText(member,"province"));
+            add(details,label("Display name",14,TEXT));add(details,name);space(details,6);
+            add(details,label("Bio • up to 160 characters",14,TEXT));add(details,bio);space(details,6);
+            add(details,label("Location (optional)",14,TEXT));add(details,location);
+            add(details,label("Shared on your profile. Enter a city, region or country if you want; no GPS is used.",13,MUTED));
+            EditProfileSession edit=new EditProfileSession(member,holder,name,bio,location,savePhoto,discardPhoto,removePhoto);
+            profileEditor=edit;renderEditorPortrait(edit);
+            add(content,button("Save changes",()->saveProfileDetails(edit),true));
+            add(content,button("Back to profile",()->leaveEditor(edit),false));
+        });
+    }
+    private void renderEditorPortrait(EditProfileSession edit){
+        if(!activeEditor(edit))return;
+        edit.photoHolder.removeAllViews();
+        FrameLayout portrait=profilePortrait(edit.current,96);edit.photoHolder.addView(portrait,new LinearLayout.LayoutParams(dp(96),dp(96)));
+        if(edit.pending!=null){
+            android.graphics.BitmapFactory.Options options=new android.graphics.BitmapFactory.Options();options.inSampleSize=2;
+            android.graphics.Bitmap preview=android.graphics.BitmapFactory.decodeByteArray(edit.pending,0,edit.pending.length,options);
+            if(preview!=null){
+                ImageView image=new ImageView(this);image.setImageBitmap(preview);image.setScaleType(ImageView.ScaleType.CENTER_CROP);
+                image.setContentDescription("Selected profile photo preview");portrait.addView(image,new FrameLayout.LayoutParams(-1,-1));
+            }
+        }else loadPortrait(portrait,edit.current,edit.handle);
+        edit.savePhoto.setEnabled(edit.pending!=null);
+        edit.savePhoto.setVisibility(edit.pending==null?View.GONE:View.VISIBLE);
+        edit.discardPhoto.setVisibility(edit.pending==null?View.GONE:View.VISIBLE);
+        edit.removePhoto.setVisibility(edit.pending==null&&Contract.validId(edit.current.optString("avatarId"))?View.VISIBLE:View.GONE);
+    }
+    private void chooseProfilePhoto(EditProfileSession edit){
+        if(!activeEditor(edit))return;photoPickerTarget=edit;
+        try{photoPicker.launch("image/*");}
+        catch(ActivityNotFoundException e){photoPickerTarget=null;status.setText("No photo picker is available on this device.");}
+    }
+    // Called only for the current owner editor; the picker grants access to one selected image.
+    private void onProfilePhotoPicked(Uri uri){
+        EditProfileSession edit=photoPickerTarget;photoPickerTarget=null;
+        if(uri==null||!activeEditor(edit)||busy)return;
+        if(!"content".equals(uri.getScheme())){status.setText("Choose a photo using your device’s photo picker.");return;}
+        byte[][] prepared={null};
+        load(()->{
+            try(java.io.InputStream in=getContentResolver().openInputStream(uri)){prepared[0]=AvatarPhoto.prepare(in);}
+            catch(java.io.IOException|RuntimeException e){throw new GiverApi.Failure(400,"Could not prepare this photo. Choose a readable image smaller than 24 MB.");}
+            return new JSONObject();
+        },ignored->{if(activeEditor(edit)){edit.pending=prepared[0];renderEditorPortrait(edit);status.setText("Photo preview ready. Tap Save photo.");}});
+    }
+    private void saveProfilePhoto(EditProfileSession edit){
+        if(!activeEditor(edit)||edit.pending==null)return;
+        byte[] selected=edit.pending;
+        authenticated(()->{
+            try{return api.uploadAvatar(selected);}
+            catch(GiverApi.Failure e){throw e;}
+            catch(java.io.IOException e){throw new GiverApi.Failure(500,"Could not confirm the photo save. Check your profile before retrying.");}
+        },result->{
+            if(!activeEditor(edit))return;
+            try{edit.current.put("avatarId",result.getString("avatarId"));}catch(JSONException e){status.setText("Photo saved. Open your profile to refresh it.");}
+            edit.pending=null;renderEditorPortrait(edit);
+            status.setText("pending".equals(result.optString("reviewStatus"))?"Photo saved and awaiting safety review.":"Profile picture saved.");
+        });
+    }
+    private void removeProfilePhoto(EditProfileSession edit){
+        if(!activeEditor(edit))return;
+        authenticated(()->api.removeAvatar(),result->{
+            if(!activeEditor(edit))return;
+            try{edit.current.put("avatarId",JSONObject.NULL);}catch(JSONException ignored){}
+            edit.pending=null;renderEditorPortrait(edit);status.setText("Profile picture removed.");
+        });
+    }
+    private void saveProfileDetails(EditProfileSession edit){
+        if(!activeEditor(edit))return;
+        if(edit.pending!=null){status.setText("Save or discard the selected photo first.");return;}
+        String name=edit.name.getText().toString(),bio=edit.bio.getText().toString(),location=edit.location.getText().toString().trim();
+        mutate(()->api.updateProfile(name,bio,location),()->profile(edit.handle,null));
+    }
+    private void leaveEditor(EditProfileSession edit){
+        if(!activeEditor(edit))return;
+        if(edit.pending!=null||!profileText(edit.current,"displayName").equals(edit.name.getText().toString())||
+            !profileText(edit.current,"bio").equals(edit.bio.getText().toString())||
+            !profileText(edit.current,"province").equals(edit.location.getText().toString())){
+            confirm("Discard unsaved changes?","Any photo already saved will stay on your profile.",()->profile(edit.handle,null));return;
+        }
+        profile(edit.handle,null);
     }
     private void followList(String handle,String direction,int page){
         screen(direction.equals("followers")?"Crowd":"Crew",true,false);

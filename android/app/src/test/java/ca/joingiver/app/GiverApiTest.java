@@ -9,13 +9,14 @@ public class GiverApiTest {
     static final String ACTOR="00000000-0000-4000-8000-000000000005";
     static class Synthetic implements GiverApi.Transport {
         final ArrayList<String> requests=new ArrayList<>();
-        JSONObject lastBody; String lastCsrf; boolean expired, cleared; 
+        JSONObject lastBody; String lastCsrf; byte[] uploaded; boolean expired, cleared; 
         public JSONObject request(String method,String path,JSONObject payload,String token)throws Exception {
             requests.add(method+" "+path); lastBody=payload;lastCsrf=token;
             if(expired)throw new GiverApi.Failure(401,"Expired");
-            if(path.equals("/api/me"))return new JSONObject("{\"user\":{\"id\":\""+ACTOR+"\",\"handle\":\"testactor\",\"agePolicy\":{\"access\":\"normal\"}},\"csrf\":\"synthetic-token\"}");
+            if(path.equals("/api/me")&&method.equals("GET"))return new JSONObject("{\"user\":{\"id\":\""+ACTOR+"\",\"handle\":\"testactor\",\"agePolicy\":{\"access\":\"normal\"}},\"csrf\":\"synthetic-token\"}");
             return new JSONObject("{\"ok\":true}");
         }
+        @Override public JSONObject uploadAvatar(byte[] photo,String token)throws Exception { requests.add("POST /api/me/avatar");lastCsrf=token;if(expired)throw new GiverApi.Failure(401,"Expired");uploaded=photo;return GiverApi.json("avatarId",ID,"metadataStripped",true);}
         public void clear(){cleared=true;}
     }
     @Test public void loginAndMutationsUseSharedOriginApiContract() throws Exception {
@@ -41,6 +42,29 @@ public class GiverApiTest {
         assertEquals(count,fake.requests.size());
         fake.cleared=false;fake.expired=true;
         try{client.get("/api/feed");fail();}catch(GiverApi.Failure expected){assertEquals(401,expected.status);}
+        assertTrue(fake.cleared);
+    }
+    @Test public void profileWritesAreSelfOnlyAndRequireCsrf() throws Exception {
+        Synthetic fake=new Synthetic();GiverApi client=new GiverApi(fake);
+        client.updateProfile("Test name","A new bio","Belleville, ON");
+        assertEquals("GET /api/me",fake.requests.get(0));
+        assertEquals("PATCH /api/me",fake.requests.get(1));
+        assertEquals("synthetic-token",fake.lastCsrf);
+        assertEquals("Test name",fake.lastBody.getString("displayName"));
+        assertEquals("A new bio",fake.lastBody.getString("bio"));
+        assertEquals("Belleville, ON",fake.lastBody.getString("location"));
+        assertEquals(3,fake.lastBody.length());
+        client.uploadAvatar(new byte[]{1,2,3});
+        assertEquals("POST /api/me/avatar",fake.requests.get(2));
+        assertEquals("synthetic-token",fake.lastCsrf);assertArrayEquals(new byte[]{1,2,3},fake.uploaded);
+        int count=fake.requests.size();
+        try{client.updateProfile("x","","");fail();}catch(GiverApi.Failure expected){assertEquals(400,expected.status);}
+        try{client.updateProfile("Name","a".repeat(161),"");fail();}catch(GiverApi.Failure expected){assertEquals(400,expected.status);}
+        try{client.updateProfile("Name","","https://other.example");fail();}catch(GiverApi.Failure expected){assertEquals(400,expected.status);}
+        try{client.uploadAvatar(new byte[4*1024*1024+1]);fail();}catch(GiverApi.Failure expected){assertEquals(400,expected.status);}
+        assertEquals(count,fake.requests.size());
+        fake.expired=true;fake.cleared=false;
+        try{client.uploadAvatar(new byte[]{1});fail();}catch(GiverApi.Failure expected){assertEquals(401,expected.status);}
         assertTrue(fake.cleared);
     }
     @Test public void reactionActorAndQuoteFailClosed() throws Exception {

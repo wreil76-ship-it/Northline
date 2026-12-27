@@ -18,11 +18,25 @@ final class GiverApi {
     interface Transport {
         JSONObject request(String method, String path, JSONObject body, String csrf) throws Exception;
         default byte[] avatar(String path) throws Exception { return null; }
+        default JSONObject uploadAvatar(byte[] photo,String csrf)throws Exception { throw new IOException("Profile photo upload unavailable."); }
         void clear();
     }
     private static final class HttpsTransport implements Transport {
         private final CookieManager cookies = new CookieManager(null, CookiePolicy.ACCEPT_ORIGINAL_SERVER);
         @Override public JSONObject request(String method, String path, JSONObject body, String csrf) throws Exception {
+            byte[] bytes=body==null?null:body.toString().getBytes(StandardCharsets.UTF_8);
+            return requestBytes(method,path,bytes,"application/json; charset=utf-8",csrf);
+        }
+        @Override public JSONObject uploadAvatar(byte[] photo,String csrf)throws Exception {
+            if(photo==null||photo.length==0||photo.length>4*1024*1024)throw new Failure(400,"Choose a photo no larger than 4 MB.");
+            String boundary="GiverAvatar"+UUID.randomUUID().toString().replace("-","");
+            ByteArrayOutputStream body=new ByteArrayOutputStream();
+            body.write(("--"+boundary+"\r\nContent-Disposition: form-data; name=\"file\"; filename=\"profile.jpg\"\r\nContent-Type: image/jpeg\r\n\r\n").getBytes(StandardCharsets.UTF_8));
+            body.write(photo);
+            body.write(("\r\n--"+boundary+"--\r\n").getBytes(StandardCharsets.UTF_8));
+            return requestBytes("POST","/api/me/avatar",body.toByteArray(),"multipart/form-data; boundary="+boundary,csrf);
+        }
+        private JSONObject requestBytes(String method,String path,byte[] bytes,String contentType,String csrf)throws Exception {
             URI uri = URI.create(ORIGIN + path);
             if (!"https".equals(uri.getScheme()) || !"joingiver.ca".equals(uri.getHost()) ||
                     uri.getPort() != -1 || !uri.getRawPath().startsWith("/api/") || uri.getFragment() != null)
@@ -35,16 +49,15 @@ final class GiverApi {
             connection.setRequestMethod(method);
             connection.setRequestProperty("Accept", "application/json");
             connection.setRequestProperty("Cache-Control", "no-store");
-            connection.setRequestProperty("User-Agent", "Giver-Android/0.1");
+            connection.setRequestProperty("User-Agent", "Giver-Android/0.3");
             for (Map.Entry<String,List<String>> e : cookies.get(uri, Collections.emptyMap()).entrySet())
                 for (String value : e.getValue()) connection.addRequestProperty(e.getKey(), value);
             try {
-                if (body != null) {
+                if (bytes != null) {
                     connection.setDoOutput(true);
-                    connection.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+                    connection.setRequestProperty("Content-Type", contentType);
                     connection.setRequestProperty("Origin", ORIGIN);
                     if (csrf != null) connection.setRequestProperty("X-CSRF-Token", csrf);
-                    byte[] bytes = body.toString().getBytes(StandardCharsets.UTF_8);
                     connection.setFixedLengthStreamingMode(bytes.length);
                     try (OutputStream out = connection.getOutputStream()) { out.write(bytes); }
                 }
@@ -122,6 +135,30 @@ final class GiverApi {
         clear();
         request("POST","/api/auth/login",json("login",handle.trim(),"password",password),false);
         return me();
+    }
+    JSONObject updateProfile(String displayName,String bio,String location) throws Exception {
+        String name=displayName.trim();
+        if(name.length()<2||name.length()>50)throw new Failure(400,"Use a display name of 2 to 50 characters.");
+        if(bio.length()>160)throw new Failure(400,"Use a bio of 160 characters or fewer.");
+        if(location.length()>40||(!location.isEmpty()&&!location.matches("[\\p{L}\\p{N}][\\p{L}\\p{N} .,'’-]{0,39}")))throw new Failure(400,"Use a short city, region, or country name.");
+        JSONObject result=request("PATCH","/api/me",json("displayName",name,"bio",bio,"location",location),true);
+        if(!result.optBoolean("ok",false))throw new IOException("Invalid profile update response.");
+        return result;
+    }
+    JSONObject uploadAvatar(byte[] photo) throws Exception {
+        if(photo==null||photo.length==0||photo.length>4*1024*1024)throw new Failure(400,"Choose a photo no larger than 4 MB.");
+        if(csrf==null)me();
+        if(csrf==null||csrf.isEmpty())throw new Failure(401,"Sign in to continue.");
+        try {
+            JSONObject result=transport.uploadAvatar(photo,csrf);
+            if(!Contract.validId(result.optString("avatarId"))||!result.optBoolean("metadataStripped",false))throw new IOException("Invalid photo response.");
+            return result;
+        }catch(Failure failure){if(failure.status==401)clear();throw failure;}
+    }
+    JSONObject removeAvatar()throws Exception {
+        JSONObject result=request("DELETE","/api/me/avatar",new JSONObject(),true);
+        if(!result.optBoolean("ok",false)||!result.has("avatarId")||!result.isNull("avatarId"))throw new IOException("Invalid photo removal response.");
+        return result;
     }
     JSONObject profile(String handle) throws Exception { return get("/api/users/"+Contract.handle(handle)+"?tab=posts"); }
     JSONObject thread(String id) throws Exception { return get("/api/posts/"+Contract.id(id)); }
