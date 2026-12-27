@@ -22,7 +22,7 @@ public class NativeFlowTest {
     private static final String VIEWER="00000000-0000-4000-8000-000000000001", ACTOR="00000000-0000-4000-8000-000000000005", POST="00000000-0000-4000-8000-000000000007", ORIGINAL="00000000-0000-4000-8000-000000000008";
     private static String multiId(int index){return String.format(java.util.Locale.ROOT,"00000000-0000-4000-8000-%012d",100+index);}
     private static final class Fixture implements GiverApi.Transport {
-        volatile JSONObject submitted,cabinSubmitted,queuedSong,privacySubmitted,reported; volatile int publishAttempts; volatile boolean piiMode,muted,blocked,hideLists,indexable=true; volatile String vis="public",mentionPolicy="everyone",replyPolicy="everyone",dmPolicy="following"; volatile boolean request1=true,request2=true,keywordMuted; final java.util.concurrent.ConcurrentHashMap<String,String> kinds=new java.util.concurrent.ConcurrentHashMap<>(); volatile boolean booksJoined,musicJoined,parityFixture; volatile int cabinReads,newsReads,jukeboxReads;
+        volatile JSONObject submitted,cabinSubmitted,queuedSong,privacySubmitted,reported; volatile boolean photoFixture,failSecondPhotoOnce; volatile int photoUploadCalls,photoSuccesses; final java.util.Set<String> photoReads=java.util.concurrent.ConcurrentHashMap.newKeySet(); final java.util.concurrent.ConcurrentHashMap<String,byte[]> photoUploads=new java.util.concurrent.ConcurrentHashMap<>(); volatile int publishAttempts; volatile boolean piiMode,muted,blocked,hideLists,indexable=true; volatile String vis="public",mentionPolicy="everyone",replyPolicy="everyone",dmPolicy="following"; volatile boolean request1=true,request2=true,keywordMuted; final java.util.concurrent.ConcurrentHashMap<String,String> kinds=new java.util.concurrent.ConcurrentHashMap<>(); volatile boolean booksJoined,musicJoined,parityFixture; volatile int cabinReads,newsReads,jukeboxReads;
         volatile boolean profileOpened, radar, pinned, followed, portraitRequested;
         volatile String postBody="Synthetic Canadian post",resolveUrl;
         volatile int resolveRequests,legacyRequests,repairPreviews,repairConfirms,feedRequests;
@@ -41,6 +41,22 @@ public class NativeFlowTest {
         JSONObject post() throws Exception {return GiverApi.json("id",POST,"body",postBody,"hidden",false,"removed",false,"author",actor(),"reaction",JSONObject.NULL,"likeCount",2,"replyCount",0,"quote",GiverApi.json("id",ORIGINAL,"body","Synthetic original","authorName","Test actor","unavailable",false,"removed",false,"hidden",false));}
         JSONArray feedPosts()throws Exception {
             JSONArray rows=new JSONArray();
+            if(photoFixture){
+                if(submitted!=null&&submitted.optJSONArray("photoIds")!=null){
+                    JSONArray photos=submitted.getJSONArray("photoIds");
+                    rows.put(GiverApi.json("id",multiId(20),"body",submitted.optString("body"),"author",viewer(),"hidden",false,"removed",false,"mediaKind","image","mediaId",photos.optString(0),"photoIds",photos));
+                }
+                rows.put(post().put("mediaKind","image").put("mediaId",multiId(30)).put("photoIds",new JSONArray().put(multiId(30)).put(multiId(31))).put("quote",GiverApi.json("id",ORIGINAL,"body","Synthetic quoted gallery","authorName","Test actor","authorHandle","testactor","unavailable",false,"removed",false,"hidden",false,"mediaKind","image","mediaId",multiId(32),"photoIds",new JSONArray().put(multiId(32)).put(multiId(33)))));
+                rows.put(GiverApi.json("id",multiId(21),"body","Synthetic other pending","author",actor(),"hidden",false,"removed",false,"mediaKind","image","mediaId",multiId(34),"mediaReviewStatus","pending"));
+                rows.put(GiverApi.json("id",multiId(22),"body","Synthetic other rejected","author",actor(),"hidden",false,"removed",false,"mediaKind","image","mediaId",multiId(35),"mediaReviewStatus","rejected"));
+                rows.put(GiverApi.json("id",multiId(23),"body","Synthetic own pending","author",viewer(),"hidden",false,"removed",false,"mediaKind","image","mediaId",multiId(36),"mediaReviewStatus","pending"));
+                rows.put(GiverApi.json("id",multiId(24),"body","Synthetic own rejected","author",viewer(),"hidden",false,"removed",false,"mediaKind","image","mediaId",multiId(37),"mediaReviewStatus","rejected"));
+                rows.put(GiverApi.json("id",multiId(25),"body","Synthetic denied image","author",actor(),"hidden",false,"removed",false,"mediaKind","image","mediaId",multiId(38)));
+                rows.put(GiverApi.json("id",multiId(26),"body","Hidden photo must not render","author",actor(),"hidden",true,"removed",false,"mediaKind","image","mediaId",multiId(39)));
+                rows.put(GiverApi.json("id",multiId(27),"body","Removed photo must not render","author",actor(),"hidden",false,"removed",true,"mediaKind","image","mediaId",multiId(40)));
+                rows.put(GiverApi.json("id",multiId(28),"body","Synthetic invalid gallery","author",actor(),"hidden",false,"removed",false,"mediaKind","image","mediaId",multiId(41),"photoIds",new JSONArray().put(multiId(41)).put("../account")));
+                return rows;
+            }
             if(!multiFeed)return blocked?rows:rows.put(post());
             for(int i=1;i<=10;i++){
                 if(dropEarlier&&i==4)continue; // server-authorized feed omission (blocked account)
@@ -104,6 +120,7 @@ public class NativeFlowTest {
                     .put(track(9,"Spotify","https://open.spotify.com.evil.invalid/track/0123456789012345678901","2026-12-26T12:08:00Z","2026-12-26T12:13:00Z",false))
                     .put(track(10,"YouTube","https://www.youtube.com/watch?v=abcdefghijk","2026-12-26T12:08:00Z","2026-12-26T12:13:00Z",true)));
             }
+            if(photoFixture&&path.equals("/api/posts/"+multiId(20))&&method.equals("DELETE")){assertEquals("fixture-token",token);submitted=null;return GiverApi.json("ok",true);}
             if(path.equals("/api/reports")&&method.equals("POST")){assertEquals("fixture-token",token);reported=payload;return GiverApi.json("ok",true);}
             if(path.equals("/api/requests")&&method.equals("GET")){
                 JSONArray rows=new JSONArray();
@@ -202,6 +219,25 @@ public class NativeFlowTest {
             assertNotNull(bitmap);assertEquals(bitmap.getWidth(),bitmap.getHeight());assertTrue(bitmap.getWidth()<=1024);bitmap.recycle();
             uploaded=image;avatarId=ORIGINAL;return GiverApi.json("avatarId",avatarId,"metadataStripped",true);
         }
+
+        @Override public JSONObject uploadPostPhoto(byte[] image,String token)throws Exception{
+            assertTrue(photoFixture);assertEquals("fixture-token",token);photoUploadCalls++;
+            if(failSecondPhotoOnce&&photoUploadCalls==2){failSecondPhotoOnce=false;throw new GiverApi.Failure(429,"Synthetic second photo retry");}
+            android.media.ExifInterface exif=new android.media.ExifInterface(new java.io.ByteArrayInputStream(image));
+            assertNull(exif.getAttribute(android.media.ExifInterface.TAG_GPS_LATITUDE));assertNull(exif.getAttribute(android.media.ExifInterface.TAG_ARTIST));
+            android.graphics.Bitmap b=android.graphics.BitmapFactory.decodeByteArray(image,0,image.length);assertNotNull(b);
+            assertTrue(b.getWidth()>b.getHeight());assertTrue(b.getWidth()<=1600);b.recycle();
+            String id=multiId(60+(++photoSuccesses));photoUploads.put(id,image);return GiverApi.json("id",id,"metadataStripped",true);
+        }
+        @Override public byte[] postPhoto(String path)throws Exception{
+            assertTrue(photoFixture);assertTrue(path.startsWith("/api/media/"));String id=path.substring("/api/media/".length());assertTrue(Contract.validId(id));photoReads.add(id);
+            if(photoUploads.containsKey(id))return photoUploads.get(id);
+            for(int bad:new int[]{34,35,39,40,41})assertNotEquals("Held, hidden or malformed reference must never reach transport",multiId(bad),id);
+            if(id.equals(multiId(38)))return null; // server refused access
+            assertTrue(java.util.Arrays.asList(multiId(30),multiId(31),multiId(32),multiId(33),multiId(36),multiId(37)).contains(id));
+            android.graphics.Bitmap b=android.graphics.Bitmap.createBitmap(60,40,android.graphics.Bitmap.Config.ARGB_8888);b.eraseColor(0xff478c9a);
+            java.io.ByteArrayOutputStream out=new java.io.ByteArrayOutputStream();b.compress(android.graphics.Bitmap.CompressFormat.PNG,100,out);b.recycle();return out.toByteArray();
+        }
         @Override public byte[] avatar(String path)throws Exception{
             if(path.equals("/api/avatars/testviewer?v="+ORIGINAL))return uploaded;
             assertEquals("/api/avatars/testactor?v="+ORIGINAL,path);portraitRequested=true;
@@ -264,7 +300,7 @@ public class NativeFlowTest {
         fail("Synthetic profile portrait never rendered");
     }
     private void screenshot(String name)throws Exception{
-        assertTrue(java.util.Arrays.asList("giver-feed","giver-alerts","giver-discovery-home","giver-cabins-directory","giver-trending-news","giver-jukebox").contains(name));
+        assertTrue(java.util.Arrays.asList("giver-feed","giver-alerts","giver-discovery-home","giver-cabins-directory","giver-trending-news","giver-jukebox","giver-photo-draft","giver-photo-gallery").contains(name));
         android.app.Instrumentation instrumentation=InstrumentationRegistry.getInstrumentation();
         instrumentation.waitForIdleSync();
         // Shell-owned temporary file on this isolated, synthetic emulator survives test APK uninstall.
@@ -710,6 +746,72 @@ public class NativeFlowTest {
             }
             clickPostControl(scenario,anchor,"Reactions ▾");clickDialogText("🙌 Cheer · 1 (selected)");awaitPostControl(scenario,anchor,"👍 0");awaitStableAnchor(scenario,anchor,expected.get());assertNull(fixture.kinds.get(anchor));
         }
+    }
+
+    private void deliverPostPickerResult(ActivityScenario<MainActivity> scenario,java.util.List<android.net.Uri> uris){
+        scenario.onActivity(a->{try{
+            Field drafts=MainActivity.class.getDeclaredField("photoDrafts");drafts.setAccessible(true);
+            java.util.List<?> all=(java.util.List<?>)drafts.get(a);assertFalse(all.isEmpty());
+            Field f=MainActivity.class.getDeclaredField("postPhotoPickerTarget");f.setAccessible(true);f.set(a,all.get(0));
+            java.lang.reflect.Method callback=MainActivity.class.getDeclaredMethod("onPostPhotosPicked",java.util.List.class);callback.setAccessible(true);callback.invoke(a,uris);
+        }catch(Exception e){throw new AssertionError(e);}});
+    }
+    private void scrollPostIntoView(ActivityScenario<MainActivity> scenario,String id){
+        scenario.onActivity(a->{android.widget.ScrollView scroll=scrollOf(a);View v=postView(a,id);assertNotNull(id,v);scroll.scrollTo(0,Math.max(0,scroll.getScrollY()+postOffset(a,id)));});
+    }
+    private boolean photoDrawable(View root,String description){
+        if(root instanceof android.widget.ImageView&&description.contentEquals(root.getContentDescription()==null?"":root.getContentDescription())&&((android.widget.ImageView)root).getDrawable()!=null)return true;
+        if(root instanceof ViewGroup){ViewGroup g=(ViewGroup)root;for(int i=0;i<g.getChildCount();i++)if(photoDrawable(g.getChildAt(i),description))return true;}
+        return false;
+    }
+    private void awaitPhotoDrawable(ActivityScenario<MainActivity> scenario,String postId,String description)throws Exception{
+        for(int i=0;i<60;i++){AtomicBoolean found=new AtomicBoolean();scenario.onActivity(a->{View v=postView(a,postId);found.set(v!=null&&photoDrawable(v,description));});if(found.get())return;Thread.sleep(100);}
+        fail("Visible photo did not render: "+description);
+    }
+    private void awaitPhotoRead(Fixture fixture,String id)throws Exception{
+        for(int i=0;i<60;i++){if(fixture.photoReads.contains(id))return;Thread.sleep(100);}fail("Photo was not requested: "+id);
+    }
+    @Test public void postPhotosAreExplicitMetadataFreeBoundedAndVisibilityScoped()throws Exception{
+        Fixture fixture=new Fixture();fixture.photoFixture=true;fixture.failSecondPhotoOnce=true;
+        android.content.Context context=InstrumentationRegistry.getInstrumentation().getTargetContext();
+        java.util.ArrayList<android.net.Uri> selected=new java.util.ArrayList<>();
+        try(ActivityScenario<MainActivity> scenario=ActivityScenario.launch(MainActivity.class)){
+            for(int i=0;i<4;i++){
+                java.io.File original=java.io.File.createTempFile("synthetic-post-photo-",".jpg",context.getCacheDir());
+                try{
+                    android.graphics.Bitmap source=android.graphics.Bitmap.createBitmap(1800,1000,android.graphics.Bitmap.Config.ARGB_8888);source.eraseColor(0xff123456+i);
+                    try(java.io.FileOutputStream out=new java.io.FileOutputStream(original)){assertTrue(source.compress(android.graphics.Bitmap.CompressFormat.JPEG,96,out));}finally{source.recycle();}
+                    android.media.ExifInterface exif=new android.media.ExifInterface(original.getAbsolutePath());exif.setAttribute(android.media.ExifInterface.TAG_GPS_LATITUDE,"12/1,0/1,0/1");exif.setAttribute(android.media.ExifInterface.TAG_GPS_LATITUDE_REF,"N");exif.setAttribute(android.media.ExifInterface.TAG_ARTIST,"Synthetic private tag");exif.saveAttributes();
+                    android.content.ContentValues values=new android.content.ContentValues();values.put(android.provider.MediaStore.Images.Media.DISPLAY_NAME,"giver-post-photo-"+i+"-"+System.nanoTime()+".jpg");values.put(android.provider.MediaStore.Images.Media.MIME_TYPE,"image/jpeg");
+                    android.net.Uri uri=context.getContentResolver().insert(android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI,values);assertNotNull(uri);selected.add(uri);
+                    try(java.io.InputStream in=new java.io.FileInputStream(original);java.io.OutputStream out=context.getContentResolver().openOutputStream(uri)){assertNotNull(out);byte[] buffer=new byte[8192];int n;while((n=in.read(buffer))!=-1)out.write(buffer,0,n);}
+                }finally{original.delete();}
+            }
+            scenario.onActivity(a->{try{Field f=MainActivity.class.getDeclaredField("api");f.setAccessible(true);f.set(a,new GiverApi(fixture));}catch(Exception e){throw new AssertionError(e);}});
+            edit(scenario,"Handle or email","testviewer");edit(scenario,"Password","synthetic password");click(scenario,"Sign in");awaitText(scenario,"Synthetic Canadian post");
+            java.util.ArrayList<android.net.Uri> tooMany=new java.util.ArrayList<>(selected);tooMany.add(selected.get(0));
+            deliverPostPickerResult(scenario,tooMany);awaitText(scenario,"Choose up to 4 more photos.");assertEquals(0,fixture.photoUploadCalls);
+            deliverPostPickerResult(scenario,selected);awaitText(scenario,"4 of 4 photos selected");assertEquals(0,fixture.photoUploadCalls);screenshot("giver-photo-draft");
+            click(scenario,"Remove photo 2");awaitText(scenario,"3 of 4 photos selected");assertEquals(0,fixture.photoUploadCalls);
+            scrollPostIntoView(scenario,POST);int priorReads=fixture.feedRequests;clickPostControl(scenario,POST,"👍 2");awaitText(scenario,"3 of 4 photos selected");assertTrue(fixture.feedRequests>priorReads);assertEquals(0,fixture.photoUploadCalls);
+            clickInDraft(scenario,"What’s the word, eh?","Full Send");awaitText(scenario,"Synthetic second photo retry");assertNull(fixture.submitted);assertEquals(1,fixture.photoSuccesses);
+            clickInDraft(scenario,"What’s the word, eh?","Full Send");awaitText(scenario,"Synthetic Canadian post");assertNotNull(fixture.submitted);assertEquals("",fixture.submitted.getString("body"));
+            JSONArray ids=fixture.submitted.getJSONArray("photoIds");assertEquals(3,ids.length());assertEquals(3,fixture.photoSuccesses);assertEquals(4,fixture.photoUploadCalls);
+            // The exact uploaded photo references are displayed via same-origin authorized media only.
+            scrollPostIntoView(scenario,multiId(20));awaitPhotoRead(fixture,ids.getString(0));awaitPhotoDrawable(scenario,multiId(20),"Post photo 1 of 3");
+            scrollPostIntoView(scenario,POST);awaitPhotoRead(fixture,multiId(30));awaitPhotoRead(fixture,multiId(31));awaitPhotoDrawable(scenario,POST,"Post photo 1 of 2");
+            scenario.onActivity(a->{android.widget.ScrollView scroll=scrollOf(a);scroll.smoothScrollBy(0,Math.round(320*a.getResources().getDisplayMetrics().density));});
+            awaitPhotoRead(fixture,multiId(32));awaitPhotoRead(fixture,multiId(33));awaitPhotoDrawable(scenario,POST,"Quoted photo 1 of 2");screenshot("giver-photo-gallery");
+            scrollPostIntoView(scenario,multiId(21));awaitText(scenario,"Attachment awaiting safety review.");
+            scrollPostIntoView(scenario,multiId(22));awaitText(scenario,"Attachment not approved for sharing.");
+            scrollPostIntoView(scenario,multiId(23));awaitPhotoRead(fixture,multiId(36));
+            scrollPostIntoView(scenario,multiId(24));awaitPhotoRead(fixture,multiId(37));
+            scrollPostIntoView(scenario,multiId(25));awaitPhotoRead(fixture,multiId(38));awaitText(scenario,"Photo unavailable");
+            scenario.onActivity(a->{assertNull(postView(a,multiId(26)));assertNull(postView(a,multiId(27)));});
+            for(int bad:new int[]{34,35,39,40,41,42})assertFalse(fixture.photoReads.contains(multiId(bad)));
+            scrollPostIntoView(scenario,multiId(20));clickPostControl(scenario,multiId(20),"Delete");clickDialogText("Confirm");awaitText(scenario,"Synthetic Canadian post");assertNull(fixture.submitted);
+            scenario.onActivity(a->assertNull(postView(a,multiId(20))));
+        }finally{for(android.net.Uri uri:selected)context.getContentResolver().delete(uri,null,null);}
     }
     @Test public void existingAccountPostsAndOpensAuthorizedReactionActor()throws Exception{
         Fixture fixture=new Fixture();
