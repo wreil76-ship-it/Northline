@@ -86,7 +86,7 @@ let log="",browser;app.stdout.on("data",x=>log+=x);app.stderr.on("data",x=>log+=
 try{
   let healthy=false;for(let n=0;n<150;n++){try{healthy=(await fetch(base+"/api/health")).ok;if(healthy)break;}catch{}await new Promise(r=>setTimeout(r,200));}assert.ok(healthy);
   const driver=createRequire(resolve(process.env.PLAYWRIGHT_DRIVER_PATH??".","package.json"));const {chromium}=driver("playwright");
-  browser=await chromium.launch({headless:true,args:["--no-sandbox"]});
+  browser=await chromium.launch({headless:true,args:["--no-sandbox","--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1, EXCLUDE localhost"]});
   const context=await browser.newContext({viewport:{width:390,height:844},isMobile:true,hasTouch:true,deviceScaleFactor:1});
   await context.addCookies([{name:"nl_session",value:tokens.reader,url:base}]);
   const external=[];const resolves=[];
@@ -97,7 +97,10 @@ try{
     if(url.hostname==="www.facebook.com"&&url.pathname==="/plugins/post.php"&&url.searchParams.get("href")===mobileCanonical){
       // Reproduce Meta's real mobile redirect: official /post.php -> mobile /video.php.
       const destination="https://m.facebook.com/plugins/video.php?"+new URLSearchParams({href:"https://www.facebook.com/reel/123456789012345/",show_text:"1"});
-      return route.fulfill({status:301,headers:{location:destination}});
+      // Playwright routing does not intercept each hop of an HTTP redirect. Use
+      // an explicit in-frame navigation to the same destination instead, and
+      // disable DNS for any non-local request not covered by the fixture routes.
+      return route.fulfill({status:200,contentType:"text/html",body:"<!doctype html><meta http-equiv=\"refresh\" content=\"0;url="+destination.replaceAll("&","&amp;")+"\">"});
     }
     if(url.hostname==="www.facebook.com"&&url.searchParams.get("href")===blankVideo)return route.fulfill({status:200,contentType:"text/html",body:"<!doctype html><html><body></body></html>"});
     if(url.hostname==="m.facebook.com"&&url.pathname==="/plugins/video.php")return route.fulfill({status:200,contentType:"text/html",body:"<!doctype html><html><body>Mobile redirect succeeded (no remote video)</body></html>"});
