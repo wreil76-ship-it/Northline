@@ -9,11 +9,12 @@ public class GiverApiTest {
     static final String ACTOR="00000000-0000-4000-8000-000000000005";
     static class Synthetic implements GiverApi.Transport {
         final ArrayList<String> requests=new ArrayList<>();
-        JSONObject lastBody; String lastCsrf; byte[] uploaded; boolean expired, cleared; 
+        JSONObject lastBody; String lastCsrf,convertedUrl; byte[] uploaded; boolean expired, cleared; 
         public JSONObject request(String method,String path,JSONObject payload,String token)throws Exception {
             requests.add(method+" "+path); lastBody=payload;lastCsrf=token;
             if(expired)throw new GiverApi.Failure(401,"Expired");
             if(path.equals("/api/me")&&method.equals("GET"))return new JSONObject("{\"user\":{\"id\":\""+ACTOR+"\",\"handle\":\"testactor\",\"agePolicy\":{\"access\":\"normal\"}},\"csrf\":\"synthetic-token\"}");
+            if(path.equals("/api/share/convert"))return GiverApi.json("url",convertedUrl==null?JSONObject.NULL:convertedUrl);
             return new JSONObject("{\"ok\":true}");
         }
         @Override public JSONObject uploadAvatar(byte[] photo,String token)throws Exception { requests.add("POST /api/me/avatar");lastCsrf=token;if(expired)throw new GiverApi.Failure(401,"Expired");uploaded=photo;return GiverApi.json("avatarId",ID,"metadataStripped",true);}
@@ -66,6 +67,26 @@ public class GiverApiTest {
         fake.expired=true;fake.cleared=false;
         try{client.uploadAvatar(new byte[]{1});fail();}catch(GiverApi.Failure expected){assertEquals(401,expected.status);}
         assertTrue(fake.cleared);
+    }
+    @Test public void draftConversionRequiresConsentAndPublicWritesNeverCarryOpaqueLinks() throws Exception {
+        Synthetic fake=new Synthetic();GiverApi client=new GiverApi(fake);client.login("tester","synthetic");
+        String raw="https://www.facebook.com/share/r/Synthetic123/?mibextid=private";
+        SocialVideo candidate=ComposeShareLinks.inspect(raw).candidate.video;
+        int count=fake.requests.size();
+        try{client.convertShare(candidate,false);fail();}catch(GiverApi.Failure expected){assertEquals(400,expected.status);}
+        try{client.publish(raw,null,null);fail();}catch(GiverApi.Failure expected){assertEquals(422,expected.status);}
+        try{client.publish(raw,null,ID);fail();}catch(GiverApi.Failure expected){assertEquals(422,expected.status);}
+        try{client.publish(raw,ID,null);fail();}catch(GiverApi.Failure expected){assertEquals(422,expected.status);}
+        try{client.editPost(ID,raw,null,false);fail();}catch(GiverApi.Failure expected){assertEquals(422,expected.status);}
+        assertEquals(count,fake.requests.size());
+        fake.convertedUrl="https://www.facebook.com/reel/123456789012345/?rdid=secret";
+        assertNull(client.convertShare(candidate,true));assertEquals("POST /api/share/convert",fake.requests.get(count));
+        assertEquals("synthetic-token",fake.lastCsrf);assertEquals(2,fake.lastBody.length());assertTrue(fake.lastBody.getBoolean("consent"));
+        assertEquals("https://www.facebook.com/share/r/Synthetic123/",fake.lastBody.getString("url"));
+        fake.convertedUrl="https://www.facebook.com/reel/123456789012345/";
+        assertEquals(fake.convertedUrl,client.convertShare(candidate,true));
+        client.publish(fake.convertedUrl+"?rdid=secret",null,null);
+        assertEquals(fake.convertedUrl,fake.lastBody.getString("body"));
     }
     @Test public void reactionActorAndQuoteFailClosed() throws Exception {
         JSONObject actor=GiverApi.json("id",ACTOR,"handle","testactor");

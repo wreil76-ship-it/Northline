@@ -109,7 +109,7 @@ public final class MainActivity extends ComponentActivity {
     }
     private void addVideoCard(LinearLayout parent,String body){
         if(viewer==null||!Contract.normalAccess(viewer)||!Contract.validId(viewer.optString("id")))return;
-        SocialVideo video=SocialVideo.first(body);if(video==null)return;
+        SocialVideo video=SocialVideo.first(body);if(video==null||video.shortLink)return;
         VideoCard card=new VideoCard(parent,video,viewer.optString("id"));videoCards.add(card);card.holder.post(this::scheduleVideoScan);
     }
     private void setVideoEditing(LinearLayout parent,boolean editing){
@@ -120,6 +120,7 @@ public final class MainActivity extends ComponentActivity {
         }
     }
     private void openExternalVideo(SocialVideo video){
+        if(video.shortLink)return; // Only the author's compose converter may handle opaque links.
         // The canonical, tracking-free public link is the only URL handed off on a tap.
         try{startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse(video.url)));}
         catch(ActivityNotFoundException e){status.setText("No browser or app can open this link.");}
@@ -130,10 +131,9 @@ public final class MainActivity extends ComponentActivity {
         final LinearLayout screen,holder,playerBox;
         final TextView disclosure,progress;
         final Button loadButton,alwaysButton,closeButton,retryButton;
-        SocialVideo resolved;
         InlinePlayer player;
         volatile int generation;
-        boolean active,automatic,closed,resolving;
+        boolean active,automatic,closed;
         String error="";
         VideoCard(LinearLayout parent,SocialVideo video,String owner){
             this.video=video;this.owner=owner;this.screen=root;
@@ -144,7 +144,7 @@ public final class MainActivity extends ComponentActivity {
                 if(current())openExternalVideo(video);
             }));
             disclosure=label("Loading connects your device to "+video.provider+", which may receive your IP address, device and request details, and viewing activity under its own privacy policy. "+
-                (video.shortLink?"Giv’er first checks this shortened public link with "+video.provider+". ":"")+"Giv’er doesn’t send your account details.",13,MUTED);
+                "Giv’er doesn’t send your account details.",13,MUTED);
             add(holder,disclosure);
             loadButton=button("Load "+video.provider+" "+video.kind(),()->start(false),true);
             add(holder,loadButton);
@@ -173,9 +173,9 @@ public final class MainActivity extends ComponentActivity {
             alwaysButton.setVisibility(active||videoPreference(owner,video.isTikTok())?View.GONE:View.VISIBLE);
             playerBox.setVisibility(active&&player!=null?View.VISIBLE:View.GONE);
             progress.setVisibility(active?View.VISIBLE:View.GONE);
-            if(active)progress.setText(resolving?"Checking the public link with "+video.provider+"…":error.isEmpty()?
+            if(active)progress.setText(error.isEmpty()?
                 "If this player is blank, private, restricted or unavailable, retry or open the original.":error);
-            retryButton.setVisibility(active&&!resolving?View.VISIBLE:View.GONE);
+            retryButton.setVisibility(active?View.VISIBLE:View.GONE);
             closeButton.setVisibility(active?View.VISIBLE:View.GONE);
         }
         void start(boolean auto){
@@ -185,34 +185,7 @@ public final class MainActivity extends ComponentActivity {
                 for(VideoCard other:new java.util.ArrayList<>(videoCards))if(other!=this&&other.active)other.stop(true);
             }else if(activeVideos()>=2)return;
             automatic=auto;active=true;closed=false;error="";int ticket=++generation;
-            if(video.shortLink&&resolved==null){
-                resolving=true;update();
-                GiverApi client=api;
-                executor.execute(()->{
-                    if(ticket!=generation)return;
-                    SocialVideo result=null;boolean expired=false;
-                    try{
-                        JSONObject member=client.me();
-                        if(ticket!=generation)return;
-                        if(!owner.equals(member.optString("id"))||!Contract.normalAccess(member)){
-                            runOnUiThread(()->{if(ticket==generation&&client==api&&current()){
-                                if(owner.equals(member.optString("id"))){viewer=member;restrictedScreen();}
-                                else{viewer=null;loginScreen();status.setText("Please sign in again.");}
-                            }});
-                            return;
-                        }
-                        result=client.resolveExternalShare(video);
-                    }catch(GiverApi.Failure e){expired=e.status==401;}catch(Exception ignored){}
-                    SocialVideo answer=result;boolean signedOut=expired;
-                    runOnUiThread(()->{
-                        if(ticket!=generation||client!=api||!current()||!active)return;
-                        if(signedOut){viewer=null;loginScreen();status.setText("Please sign in again.");return;}
-                        resolving=false;resolved=answer;
-                        if(answer==null){error=video.provider+" did not provide a public embed for this link. Retry or open the original.";update();}
-                        else showPlayer(answer,ticket);
-                    });
-                });
-            }else showPlayer(video.shortLink?resolved:video,ticket);
+            showPlayer(video,ticket);
         }
         void showPlayer(SocialVideo chosen,int ticket){
             if(!current()||!active||ticket!=generation)return;
@@ -234,8 +207,95 @@ public final class MainActivity extends ComponentActivity {
         }
         void releasePlayer(){if(player!=null){InlinePlayer old=player;player=null;try{old.release();}catch(RuntimeException ignored){}}playerBox.removeAllViews();}
         void stop(boolean userClosed){
-            generation++;active=false;automatic=false;resolving=false;closed=closed||userClosed;error="";
+            generation++;active=false;automatic=false;closed=closed||userClosed;error="";
             releasePlayer();update();
+        }
+    }
+
+    /** Draft-only consent UI shared by posts, replies, quotes and edits. No viewer-side short-link resolution. */
+    private final class DraftLinkGuard {
+        final EditText draft;
+        final Button submit,convert;
+        final TextView warning,disclosure,notice;
+        final LinearLayout screen;
+        final String owner;
+        boolean converting,expired;
+        String outcome="";
+        DraftLinkGuard(LinearLayout parent,EditText draft,Button submit){
+            this.draft=draft;this.submit=submit;this.screen=root;this.owner=viewer==null?"":viewer.optString("id");
+            // A copied private share token must not be saved as view state or learned by the keyboard.
+            draft.setSaveEnabled(false);
+            draft.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
+            draft.setImeOptions(draft.getImeOptions()|android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
+            warning=label(ComposeShareLinks.WARNING,13,ACCENT);warning.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);add(parent,warning);
+            disclosure=label(ComposeShareLinks.CONSENT,13,MUTED);add(parent,disclosure);
+            convert=button("Convert link privately",this::convert,false);add(parent,convert);
+            notice=label("",13,MUTED);notice.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);add(parent,notice);
+            draft.addTextChangedListener(new android.text.TextWatcher(){
+                public void beforeTextChanged(CharSequence value,int start,int count,int after){}
+                public void onTextChanged(CharSequence value,int start,int before,int count){}
+                public void afterTextChanged(android.text.Editable value){outcome="";update();}
+            });
+            update();
+        }
+        boolean current(){
+            return !destroyed&&root==screen&&draft.isAttachedToWindow()&&viewer!=null&&Contract.normalAccess(viewer)&&owner.equals(viewer.optString("id"));
+        }
+        void expire(){expired=true;update();}
+        void update(){
+            String body=draft.getText().toString();boolean tooLong=body.length()>2000;
+            ComposeShareLinks.Inspection links=tooLong?null:ComposeShareLinks.inspect(body);
+            boolean blocked=tooLong||links.blocked;
+            ComposeShareLinks.Candidate candidate=tooLong?null:links.candidate;
+            warning.setText(tooLong?"Posts can be up to 2,000 characters.":ComposeShareLinks.WARNING);
+            warning.setVisibility(blocked?View.VISIBLE:View.GONE);
+            disclosure.setVisibility(candidate!=null&&!expired?View.VISIBLE:View.GONE);
+            convert.setText(converting?"Checking public link…":candidate==null?"Convert link privately":"Convert "+candidate.video.provider+" link privately");
+            convert.setVisibility(candidate!=null&&!expired?View.VISIBLE:View.GONE);
+            convert.setEnabled(candidate!=null&&!converting&&!expired);
+            submit.setEnabled(!blocked&&!converting&&!expired);
+            if(draft.isEnabled()==(converting||expired))draft.setEnabled(!converting&&!expired);
+            notice.setText(outcome);notice.setVisibility(outcome.isEmpty()?View.GONE:View.VISIBLE);
+        }
+        void convert(){
+            if(busy||converting||expired||!current())return;
+            final String snapshot=draft.getText().toString();
+            if(snapshot.length()>2000)return;
+            ComposeShareLinks.Inspection links=ComposeShareLinks.inspect(snapshot);
+            final ComposeShareLinks.Candidate candidate=links.candidate;
+            if(!links.blocked||candidate==null)return;
+            // Only this explicit disclosure/button action sends the normalized short URL to Giv'er.
+            // Never publish automatically, pass post contents or store these links anywhere.
+            GiverApi client=api;busy=true;converting=true;outcome="";update();status.setText("Checking public link…");
+            executor.execute(()->{
+                JSONObject refreshed=null;String result=null;boolean signedOut=false;
+                try{
+                    refreshed=client.me();
+                    if(owner.equals(refreshed.optString("id"))&&Contract.normalAccess(refreshed))
+                        result=client.convertShare(candidate.video,true);
+                }catch(GiverApi.Failure failure){signedOut=failure.status==401;}
+                catch(Exception ignored){/* Never echo the submitted short URL or provider response. */}
+                final JSONObject member=refreshed;final String converted=result;final boolean unauthorized=signedOut;
+                runOnUiThread(()->{
+                    if(destroyed)return;
+                    busy=false;status.setText("");
+                    if(client!=api||root!=screen||!draft.isAttachedToWindow())return;
+                    if(unauthorized||(member!=null&&!owner.equals(member.optString("id")))){
+                        viewer=null;loginScreen();status.setText("Please sign in again.");return;
+                    }
+                    if(member!=null){viewer=member;if(!Contract.normalAccess(member)){restrictedScreen();return;}}
+                    if(!current())return;
+                    converting=false;
+                    if(expired){update();return;}
+                    String replacement=snapshot.equals(draft.getText().toString())?candidate.converted(snapshot,converted):null;
+                    if(replacement==null){
+                        outcome=ComposeShareLinks.FAILURE;update();return;
+                    }
+                    // Update only the originating occurrence, preserving the rest of the unsent draft.
+                    draft.setText(replacement);draft.setSelection(Math.min(replacement.length(),candidate.index+converted.length()));
+                    outcome=ComposeShareLinks.READY;update();
+                });
+            });
         }
     }
 
@@ -466,11 +526,16 @@ public final class MainActivity extends ComponentActivity {
     private void composer(LinearLayout parent,String hint,String reply,String quote,Runnable after){
         LinearLayout box=card(parent);EditText draft=field(hint,3,false);add(box,draft);space(box,8);
         LinearLayout composeActions=horizontal();composeActions.setGravity(Gravity.END|Gravity.CENTER_VERTICAL);
-        composeActions.addView(button("Full Send",()->{
+        Button publish=button("Full Send",()->{
             String body=draft.getText().toString().trim();
             if(body.isEmpty()){status.setText("Write something first.");return;}
-            mutate(()->api.publish(body,reply,quote),()->{draft.setText("");after.run();});
-        },true),new LinearLayout.LayoutParams(-2,-2));add(box,composeActions);
+            if(body.length()>2000){status.setText("Posts can be up to 2,000 characters.");return;}
+            ComposeShareLinks.Inspection safe=ComposeShareLinks.inspect(body);
+            if(safe.blocked){status.setText(ComposeShareLinks.WARNING);return;}
+            mutate(()->api.publish(safe.text,reply,quote),()->{draft.setText("");after.run();});
+        },true);
+        new DraftLinkGuard(box,draft,publish);
+        composeActions.addView(publish,new LinearLayout.LayoutParams(-2,-2));add(box,composeActions);
     }
     private void renderPosts(LinearLayout parent,JSONArray posts,Runnable after){
         if(posts==null||posts.length()==0){add(parent,label("No posts here yet.",16,MUTED));return;}
@@ -504,16 +569,17 @@ public final class MainActivity extends ComponentActivity {
         try{long created=java.time.Instant.parse(p.optString("createdAt")).toEpochMilli();posted=android.text.format.DateUtils.getRelativeTimeSpanString(created,System.currentTimeMillis(),android.text.format.DateUtils.MINUTE_IN_MILLIS).toString();}catch(Exception ignored){}
         if(!p.isNull("editedAt"))posted+=(posted.isEmpty()?"":" · ")+"Edited";
         if(!posted.isEmpty())add(box,label(posted,13,MUTED));
-        TextView body=label(p.optString("body"),17,TEXT);body.setLineSpacing(dp(2),1.04f);body.setTextIsSelectable(true);add(box,body);
-        addVideoCard(box,p.optString("body"));
+        String protectedBody=ComposeShareLinks.inspect(p.optString("body")).text;
+        TextView body=label(protectedBody,17,TEXT);body.setLineSpacing(dp(2),1.04f);body.setTextIsSelectable(true);add(box,body);
+        addVideoCard(box,protectedBody);
         if(!p.isNull("mediaId")||!p.isNull("giphyId")) { String review=p.optString("mediaReviewStatus","approved"); if(review.equals("approved")||review.equals("null")) add(box,label("Attachment playback is not yet supported in this Android beta.",13,MUTED)); else add(box,label("Attachment unavailable or awaiting safety review.",13,MUTED)); }
         JSONObject q=p.optJSONObject("quote");
         if(q!=null){LinearLayout quoted=card(box);quoted.setBackground(bordered(BG,10,LINE));if(Contract.visibleQuote(q)){
-            add(quoted,label("Quoted post • "+q.optString("authorName"),14,MUTED));add(quoted,label(q.optString("body"),15,TEXT));
+            add(quoted,label("Quoted post • "+q.optString("authorName"),14,MUTED));add(quoted,label(ComposeShareLinks.inspect(q.optString("body")).text,15,TEXT));
             if(!q.isNull("editedAt"))add(quoted,label("Edited",13,MUTED));
             LinearLayout quoteActions=horizontal();quoteActions.setGravity(Gravity.END);quoteActions.addView(flatButton("Open original",MUTED,()->thread(q.optString("id"))),new LinearLayout.LayoutParams(-2,-2));add(quoted,quoteActions);
         }else add(quoted,label("Original post unavailable.",14,MUTED));}
-        JSONObject note=p.optJSONObject("contextNote");if(note!=null)add(box,label("Context note: "+note.optString("body"),14,MUTED));
+        JSONObject note=p.optJSONObject("contextNote");if(note!=null)add(box,label("Context note: "+ComposeShareLinks.inspect(note.optString("body")).text,14,MUTED));
         space(box,4);LinearLayout actions=horizontal();
         compact(actions,"👍 "+p.optInt("likeCount"),p.isNull("reaction")?MUTED:ACCENT,()->mutate(()->api.react(id,"reaction",p.isNull("reaction")?"like":null),after));
         compact(actions,p.optBoolean("boosted")?"↻ Undo":"↻ Boost",p.optBoolean("boosted")?ACCENT:MUTED,()->mutate(()->api.react(id,"boost",null),after));
@@ -572,17 +638,19 @@ public final class MainActivity extends ComponentActivity {
             if(Contract.editRemaining(post,viewer)<=0){status.setText("The five-minute editing window has closed.");return;}
             String text=draft.getText().toString().trim();
             if(text.length()>2000){status.setText("Posts can be up to 2,000 characters.");return;}
+            ComposeShareLinks.Inspection safe=ComposeShareLinks.inspect(text);
+            if(safe.blocked){status.setText(ComposeShareLinks.WARNING);return;}
             boolean confirm=pii.isChecked();
             mutate(()->{
-                try{return api.editPost(post.optString("id"),text,post.isNull("editedAt")?null:post.optString("editedAt"),confirm);}
+                try{return api.editPost(post.optString("id"),safe.text,post.isNull("editedAt")?null:post.optString("editedAt"),confirm);}
                 catch(GiverApi.Failure failure){
                     if(failure.getMessage().contains("Confirm before publishing"))runOnUiThread(()->pii.setVisibility(View.VISIBLE));
                     throw failure;
                 }
             },after);
-        },true);add(form,save);
+        },true);DraftLinkGuard links=new DraftLinkGuard(form,draft,save);add(form,save);
         add(form,button("Cancel edit",()->{card.removeView(form);setVideoEditing(card,false);},false));
-        form.postDelayed(()->{save.setEnabled(false);draft.setEnabled(false);add(form,label("The five-minute editing window has closed.",13,MUTED));},remaining);
+        form.postDelayed(()->{links.expire();add(form,label("The five-minute editing window has closed.",13,MUTED));},remaining);
         draft.requestFocus();
     }
     private void inlineComposer(LinearLayout card,String hint,String reply,String quote,Runnable after){

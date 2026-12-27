@@ -49,7 +49,7 @@ final class GiverApi {
             connection.setRequestMethod(method);
             connection.setRequestProperty("Accept", "application/json");
             connection.setRequestProperty("Cache-Control", "no-store");
-            connection.setRequestProperty("User-Agent", "Giver-Android/0.4");
+            connection.setRequestProperty("User-Agent", "Giver-Android/0.5");
             for (Map.Entry<String,List<String>> e : cookies.get(uri, Collections.emptyMap()).entrySet())
                 for (String value : e.getValue()) connection.addRequestProperty(e.getKey(), value);
             try {
@@ -160,11 +160,19 @@ final class GiverApi {
         if(!result.optBoolean("ok",false)||!result.has("avatarId")||!result.isNull("avatarId"))throw new IOException("Invalid photo removal response.");
         return result;
     }
-    SocialVideo resolveExternalShare(SocialVideo video) throws Exception {
-        if(video==null||!video.shortLink||(!"Facebook".equals(video.provider)&&!video.isTikTok()))throw new Failure(400,"Invalid video share link.");
-        String path=video.isTikTok()?"/api/tiktok/resolve-share":"/api/facebook/resolve-share";
-        JSONObject result=write(path,json("url",video.url));
-        return result.isNull("url")?null:SocialVideo.resolved(video.provider,result.optString("url"));
+    String convertShare(SocialVideo video,boolean consent) throws Exception {
+        // The only converter call site is the author's explicit draft consent control.
+        if(!consent||video==null||!video.shortLink||(!"Facebook".equals(video.provider)&&!video.isTikTok()))
+            throw new Failure(400,"Explicit consent to convert this sharing link is required.");
+        JSONObject result=write("/api/share/convert",json("url",video.url,"consent",true));
+        return result.isNull("url")?null:ComposeShareLinks.validConvertedUrl(result.optString("url"),video.provider);
+    }
+    private String safePublicBody(String body)throws Failure {
+        if(body.length()>2000)throw new Failure(400,"Posts can be up to 2,000 characters.");
+        ComposeShareLinks.Inspection checked=ComposeShareLinks.inspect(body);
+        if(checked.blocked)throw new Failure(422,ComposeShareLinks.WARNING);
+        if(checked.text.length()>2000)throw new Failure(400,"Posts can be up to 2,000 characters.");
+        return checked.text;
     }
     JSONObject profile(String handle) throws Exception { return get("/api/users/"+Contract.handle(handle)+"?tab=posts"); }
     JSONObject thread(String id) throws Exception { return get("/api/posts/"+Contract.id(id)); }
@@ -173,7 +181,7 @@ final class GiverApi {
         return get("/api/feed?tab="+tab+(canada?"&scope=canada":""));
     }
     JSONObject publish(String body, String reply, String quote) throws Exception {
-        JSONObject payload = json("body",body);
+        JSONObject payload = json("body",safePublicBody(body));
         if (reply != null) payload.put("replyToId",Contract.id(reply));
         if (quote != null) payload.put("quoteOfId",Contract.id(quote));
         return write("/api/posts",payload);
@@ -182,8 +190,7 @@ final class GiverApi {
         return write("/api/posts/"+Contract.id(id)+"/react",json("action",action,"reaction",reaction==null?JSONObject.NULL:reaction));
     }
     JSONObject editPost(String id,String body,String expectedEditedAt,boolean confirmPii) throws Exception {
-        if(body.length()>2000)throw new Failure(400,"Posts can be up to 2,000 characters.");
-        JSONObject response=write("/api/posts/"+Contract.id(id),json("body",body,"expectedEditedAt",expectedEditedAt==null?JSONObject.NULL:expectedEditedAt,"confirmPii",confirmPii));
+        JSONObject response=write("/api/posts/"+Contract.id(id),json("body",safePublicBody(body),"expectedEditedAt",expectedEditedAt==null?JSONObject.NULL:expectedEditedAt,"confirmPii",confirmPii));
         JSONObject updated=response.optJSONObject("post");
         if(updated==null||!id.equals(updated.optString("id")))throw new IOException("Invalid edit response.");
         return updated;
