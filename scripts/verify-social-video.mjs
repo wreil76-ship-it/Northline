@@ -258,8 +258,8 @@ try{
   const badReply=await context.request.post(base+"/api/posts",{headers,data:{body:reelShortForTest(),replyToId:posts.short}});
   assert.equal(badReply.status(),422);
   function reelShortForTest(){return "https://www.facebook.com/share/r/NewReplyToken123/";}
-  const created=await context.request.post(base+"/api/posts",{headers,data:{body:"https://www.facebook.com/reel/123456789012345/?rdid=NewTrackToken123&mibextid=share&share_url=https%3A%2F%2Ffacebook.com%2Fshare%2Fr%2FNewTrackToken123"}});
-  assert.equal(created.status(),201);const directPost=(await created.json()).post;assert.equal(directPost.body,"https://www.facebook.com/reel/123456789012345/");
+  const created=await context.request.post(base+"/api/posts",{headers,data:{body:"https://www.facebook.com/reel/123456789012345/?rdid=NewTrackToken123&mibextid=share&share_url=https%3A%2F%2Ffacebook.com%2Fshare%2Fr%2FNewTrackToken123",confirmPii:true}});
+  assert.equal(created.status(),201,await created.text());const directPost=(await created.json()).post;assert.equal(directPost.body,"https://www.facebook.com/reel/123456789012345/");
   const editBad=await context.request.patch(base+"/api/posts/"+directPost.id,{headers,data:{body:reelShortForTest(),expectedEditedAt:null}});
   assert.equal(editBad.status(),422);
   const editGood=await context.request.patch(base+"/api/posts/"+directPost.id,{headers,data:{body:"https://youtu.be/abcdefghijk?si=NewTrackToken123&t=30",expectedEditedAt:null}});
