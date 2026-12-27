@@ -145,4 +145,28 @@ public class GiverApiTest {
         try{api.queueSong("Title","Artist","https://evil.invalid/track/1","");fail("Expected unsupported music rejection");}catch(GiverApi.Failure expected){}
         assertEquals(count,fake.requests.size());
     }
+
+    @Test public void privacyPiiAndReactionContractsNeverBypassSafety()throws Exception{
+        Synthetic fake=new Synthetic();GiverApi api=new GiverApi(fake);api.login("@testactor","synthetic");
+        api.updatePrivacy("approved",true,false,"mentioned","following","off");
+        assertEquals("PATCH /api/me",fake.requests.get(fake.requests.size()-1));assertEquals("synthetic-token",fake.lastCsrf);
+        assertEquals(6,fake.lastBody.length());assertEquals("approved",fake.lastBody.getString("visibility"));assertTrue(fake.lastBody.getBoolean("hideFollowLists"));assertFalse(fake.lastBody.getBoolean("searchIndexable"));
+        api.decideFollowRequest("testactor",true);assertEquals("approve",fake.lastBody.getString("action"));
+        api.decideFollowRequest("testactor",false);assertEquals("deny",fake.lastBody.getString("action"));
+        api.muteKeyword("synthetic phrase");assertEquals("POST /api/keywords",fake.requests.get(fake.requests.size()-1));
+        api.unmuteKeyword(ID);assertEquals("DELETE /api/keywords?id="+ID,fake.requests.get(fake.requests.size()-1));
+        api.publish("synthetic text",null,null);assertFalse(fake.lastBody.getBoolean("confirmPii"));
+        api.publish("synthetic text",ID,null,true);assertTrue(fake.lastBody.getBoolean("confirmPii"));assertEquals(ID,fake.lastBody.getString("replyToId"));
+        api.publishCabin("books","synthetic text",true);assertEquals("POST /api/cabins/books/posts",fake.requests.get(fake.requests.size()-1));assertTrue(fake.lastBody.getBoolean("confirmPii"));
+        GiverApi.Failure structured=new GiverApi.Failure(409,"warning",new org.json.JSONArray().put("phone").put("arbitrary").put("phone").put("address"));
+        assertEquals(java.util.Arrays.asList("phone","address"),structured.piiFlags);
+        assertTrue(new GiverApi.Failure(422,"not confirmable",new org.json.JSONArray().put("phone")).piiFlags.isEmpty());
+        for(String reaction:new String[]{"like","love","laugh","wow","sad","cheer"}){api.react(ID,"reaction",reaction);assertEquals(reaction,fake.lastBody.getString("reaction"));}
+        int count=fake.requests.size();
+        try{api.updatePrivacy("invalid",false,true,"everyone","everyone","off");fail();}catch(GiverApi.Failure expected){}
+        try{api.unmuteKeyword("../private");fail();}catch(IllegalArgumentException expected){}
+        try{api.react(ID,"reaction","unknown");fail();}catch(GiverApi.Failure expected){}
+        try{api.publish("https://www.facebook.com/share/r/Synthetic123/",null,null,true);fail();}catch(GiverApi.Failure expected){assertEquals(422,expected.status);}
+        assertEquals(count,fake.requests.size());
+    }
 }

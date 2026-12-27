@@ -13,7 +13,17 @@ final class GiverApi {
     static final String ORIGIN = "https://joingiver.ca";
     static final class Failure extends IOException {
         final int status;
-        Failure(int status, String message) { super(message); this.status = status; }
+        final java.util.List<String> piiFlags;
+        Failure(int status,String message){this(status,message,null);}
+        Failure(int status,String message,org.json.JSONArray flags){
+            super(message);this.status=status;
+            java.util.ArrayList<String> safe=new java.util.ArrayList<>();
+            if(status==409&&flags!=null)for(int i=0;i<flags.length();i++){
+                String flag=flags.optString(i);
+                if(java.util.Arrays.asList("phone","sin","address").contains(flag)&&!safe.contains(flag))safe.add(flag);
+            }
+            piiFlags=java.util.Collections.unmodifiableList(safe);
+        }
     }
     interface Transport {
         JSONObject request(String method, String path, JSONObject body, String csrf) throws Exception;
@@ -49,7 +59,7 @@ final class GiverApi {
             connection.setRequestMethod(method);
             connection.setRequestProperty("Accept", "application/json");
             connection.setRequestProperty("Cache-Control", "no-store");
-            connection.setRequestProperty("User-Agent", "Giver-Android/0.7");
+            connection.setRequestProperty("User-Agent", "Giver-Android/0.8");
             for (Map.Entry<String,List<String>> e : cookies.get(uri, Collections.emptyMap()).entrySet())
                 for (String value : e.getValue()) connection.addRequestProperty(e.getKey(), value);
             try {
@@ -81,7 +91,7 @@ final class GiverApi {
                     value = new JSONObject();
                 }
                 if (status < 200 || status >= 300)
-                    throw new Failure(status, value.optString("error", "Giv’er couldn’t complete this request."));
+                    throw new Failure(status, value.optString("error", "Giv’er couldn’t complete this request."),value.optJSONArray("piiFlags"));
                 if (raw.isEmpty() || !raw.trim().startsWith("{")) throw new IOException("Invalid response");
                 return value;
             } finally { connection.disconnect(); }
@@ -145,6 +155,21 @@ final class GiverApi {
         if(!result.optBoolean("ok",false))throw new IOException("Invalid profile update response.");
         return result;
     }
+    static boolean policy(String value){return "everyone".equals(value)||"following".equals(value)||"mentioned".equals(value);}
+    static boolean dmPolicy(String value){return "everyone".equals(value)||"following".equals(value)||"off".equals(value);}
+    JSONObject updatePrivacy(String visibility,boolean hideLists,boolean indexable,String mention,String reply,String dm)throws Exception{
+        if(!("public".equals(visibility)||"approved".equals(visibility))||!policy(mention)||!policy(reply)||!dmPolicy(dm))throw new Failure(400,"Invalid privacy settings.");
+        JSONObject result=request("PATCH","/api/me",json("visibility",visibility,"hideFollowLists",hideLists,"searchIndexable",indexable,"mentionPolicy",mention,"replyPolicy",reply,"dmPolicy",dm),true);
+        if(!result.optBoolean("ok"))throw new IOException("Invalid privacy response.");return result;
+    }
+    JSONObject followRequests()throws Exception{return get("/api/requests");}
+    JSONObject decideFollowRequest(String handle,boolean approve)throws Exception{return write("/api/users/"+Contract.handle(handle)+"/relate",json("action",approve?"approve":"deny"));}
+    JSONObject keywords()throws Exception{return get("/api/keywords");}
+    JSONObject muteKeyword(String phrase)throws Exception{
+        if(phrase==null||phrase.trim().length()<2||phrase.length()>40)throw new Failure(400,"Enter a word or phrase of 2 to 40 characters.");
+        return write("/api/keywords",json("phrase",phrase.trim()));
+    }
+    JSONObject unmuteKeyword(String id)throws Exception{return request("DELETE","/api/keywords?id="+Contract.id(id),new JSONObject(),true);}
     JSONObject uploadAvatar(byte[] photo) throws Exception {
         if(photo==null||photo.length==0||photo.length>4*1024*1024)throw new Failure(400,"Choose a photo no larger than 4 MB.");
         if(csrf==null)me();
@@ -202,7 +227,10 @@ final class GiverApi {
         return get("/api/feed?tab="+tab+(canada?"&scope=canada":""));
     }
     JSONObject publish(String body, String reply, String quote) throws Exception {
-        JSONObject payload = json("body",safePublicBody(body));
+        return publish(body,reply,quote,false);
+    }
+    JSONObject publish(String body,String reply,String quote,boolean confirmPii)throws Exception{
+        JSONObject payload=json("body",safePublicBody(body),"confirmPii",confirmPii);
         if (reply != null) payload.put("replyToId",Contract.id(reply));
         if (quote != null) payload.put("quoteOfId",Contract.id(quote));
         return write("/api/posts",payload);
@@ -216,8 +244,9 @@ final class GiverApi {
     JSONObject membership(String cabin,boolean join)throws Exception{
         return request(join?"POST":"DELETE",cabinPath(cabin),new JSONObject(),true);
     }
-    JSONObject publishCabin(String cabin,String body)throws Exception{
-        return write(cabinPath(cabin)+"/posts",json("body",safePublicBody(body)));
+    JSONObject publishCabin(String cabin,String body)throws Exception{return publishCabin(cabin,body,false);}
+    JSONObject publishCabin(String cabin,String body,boolean confirmPii)throws Exception{
+        return write(cabinPath(cabin)+"/posts",json("body",safePublicBody(body),"confirmPii",confirmPii));
     }
     JSONObject news(String region)throws Exception{
         if(!"canada".equals(region)&&!"world".equals(region))throw new IllegalArgumentException("Invalid news region.");
@@ -233,6 +262,7 @@ final class GiverApi {
         return write("/api/jukebox",json("title",safePublicBody(title),"artist",safePublicBody(artist),"link",music.url,"comment",safePublicBody(comment)));
     }
     JSONObject react(String id, String action, String reaction) throws Exception {
+        if(!java.util.Arrays.asList("reaction","boost","bookmark").contains(action)||("reaction".equals(action)&&reaction!=null&&!java.util.Arrays.asList("like","love","laugh","wow","sad","cheer").contains(reaction)))throw new Failure(400,"Unknown reaction.");
         return write("/api/posts/"+Contract.id(id)+"/react",json("action",action,"reaction",reaction==null?JSONObject.NULL:reaction));
     }
     JSONObject editPost(String id,String body,String expectedEditedAt,boolean confirmPii) throws Exception {
