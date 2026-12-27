@@ -1,0 +1,108 @@
+name: Giv’er external-eligible TestFlight gallery-privacy-jukebox upload
+on:
+  push:
+    tags:
+      - 'giver-external-v1.0-rc10-gallery-privacy-jukebox'
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: giver-owner-profile-testflight
+  cancel-in-progress: false
+
+jobs:
+  external-gallery-privacy-jukebox-testflight:
+    if: github.repository == 'wreil76-ship-it/Northline' && github.ref == 'refs/tags/giver-external-v1.0-rc10-gallery-privacy-jukebox'
+    environment: giver-testflight
+    runs-on: macos-26-intel
+    timeout-minutes: 35
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Require the approved gallery-privacy-jukebox source
+        run: |
+          set -eu
+          approved="1bb6ae48fee97c6de300ca2ac97609a871a9c4bc"
+          test "$(git rev-parse HEAD^)" = "$approved"
+          set -- $(git rev-list --parents -n 1 HEAD)
+          test "$#" = 2
+          expected="$(printf '%s\n' '.github/workflows/giver-external-gallery-privacy-jukebox-testflight.yml' 'ios/scripts/upload-external-gallery-privacy-jukebox-testflight.sh' | LC_ALL=C sort)"
+          actual="$(git diff --name-only "$approved" HEAD | LC_ALL=C sort)"
+          test "$actual" = "$expected"
+          echo "Exact approved native candidate verified: $approved"
+      - name: Verify exact approved CI evidence before any signing
+        env:
+          ACTIONS_READ_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import json, os, urllib.request
+          repository = 'wreil76-ship-it/Northline'
+          approved = '1bb6ae48fee97c6de300ca2ac97609a871a9c4bc'
+          base = 'https://api.github.com/repos/' + repository + '/actions/runs/'
+          headers = {'Authorization': 'Bearer ' + os.environ.pop('ACTIONS_READ_TOKEN'),
+                     'Accept': 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28'}
+          def read(path):
+              req = urllib.request.Request(base + path, headers=headers)
+              with urllib.request.urlopen(req, timeout=30) as response:
+                  return json.load(response)
+          def require_run(run_id, workflow_id, require_success=False):
+              run = read(str(run_id))
+              if run.get('id') != run_id or run.get('head_sha') != approved or run.get('event') != 'pull_request' or run.get('workflow_id') != workflow_id:
+                  raise SystemExit('Unexpected source or workflow in required CI evidence.')
+              if require_success and (run.get('status') != 'completed' or run.get('conclusion') != 'success'):
+                  raise SystemExit('Required core workflow has not completed successfully.')
+              return read(str(run_id) + '/jobs?filter=latest&per_page=100')['jobs']
+          def require_job(jobs, name, job_id):
+              matches = [job for job in jobs if job.get('name') == name and job.get('id') == job_id]
+              if len(matches) != 1 or matches[0].get('status') != 'completed' or matches[0].get('conclusion') != 'success':
+                  raise SystemExit('Exact required CI job has not completed successfully.')
+              return matches[0]
+          def require_steps(job, names):
+              steps = {s.get('name'):s.get('conclusion') for s in job.get('steps', [])}
+              if any(steps.get(name) != 'success' for name in names):
+                  raise SystemExit('A required approved CI step has not passed.')
+          checks = require_run(52157710117, 462663797, require_success=True)
+          require_steps(require_job(checks, 'simulator', 161283119282), [
+              'Test Swift API contracts', 'Compile for iPhone Simulator',
+              'Preflight iPhone archive without credentials'])
+          # Require exact medium XCUITest evidence; do not infer physical provider playback from synthetic evidence.
+          screenshots = require_run(52157710317, 464777094, require_success=True)
+          medium = require_job(screenshots, 'screenshots (iPhone 17 Pro, medium, 1206x2622)', 161283119698)
+          require_steps(medium, ['Build unsigned simulator app', 'Capture actual UI with synthetic demo data',
+                                 'Upload actual app screenshots for human visual verification',
+                                 'Test editing from own iPhone profile'])
+          print('Verified exact-source contracts, simulator builds, unsigned device archive and actual medium XCUITest evidence.')
+          PY
+      - name: Prepare the project
+        run: |
+          xcodebuild -version
+          sdk="$(xcrun --sdk iphoneos --show-sdk-version)"
+          test "${sdk%%.*}" -ge 26
+          HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
+          xcodegen generate --spec ios/project.yml --project ios
+      - name: Sign and upload external-eligible candidate (upload only)
+        env:
+          GIVER_SIGNING_MATERIAL: ${{ secrets.GIVER_SIGNING_MATERIAL }}
+          GIVER_ASC_PRIVATE_KEY: ${{ secrets.GIVER_ASC_PRIVATE_KEY }}
+          GIVER_ASC_KEY_ID: ${{ vars.GIVER_ASC_KEY_ID }}
+          GIVER_ASC_ISSUER_ID: ${{ vars.GIVER_ASC_ISSUER_ID }}
+        run: |
+          python3 - <<'PY'
+          import json, os, subprocess
+          try:
+              signing = json.loads(os.environ.pop("GIVER_SIGNING_MATERIAL"))
+              expected = {"team_id","certificate_p12","certificate_password","certificate_sha1","profile","profile_uuid"}
+              if set(signing) != expected or signing["team_id"] != "FF84V4LXD3":
+                  raise ValueError()
+              signing.update(private_key=os.environ.pop("GIVER_ASC_PRIVATE_KEY"),key_id=os.environ.pop("GIVER_ASC_KEY_ID"),issuer_id=os.environ.pop("GIVER_ASC_ISSUER_ID"))
+              if not all(signing[k] for k in signing):
+                  raise ValueError()
+          except (KeyError,ValueError,TypeError,AttributeError):
+              raise SystemExit("Missing or invalid protected signing configuration.")
+          os.environ["GIVER_TESTFLIGHT_AUTH"] = json.dumps(signing)
+          subprocess.run(["bash","ios/scripts/upload-external-gallery-privacy-jukebox-testflight.sh"],check=True)
+          PY
