@@ -739,7 +739,7 @@ public final class MainActivity extends ComponentActivity {
         pill(filters,"Following",tab.equals("following"),()->{tab="following";home();});pill(filters,"Trending",false,this::trending);
         space(content,5);LinearLayout region=row(content);pill(region,"Anywhere",!canada,()->{canada=false;home();});
         pill(region,"🇨🇦 Canada only",canada,()->{canada=true;home();});space(content,6);divider(content);space(content,6);
-        LinearLayout destinations=row(content);
+        LinearLayout destinations=horizontal();add(content,destinations);
         compact(destinations,"Cabins",ACCENT,this::cabins);compact(destinations,"Trending News",ACCENT,()->{newsRegion="canada";news();});compact(destinations,"Jukebox",ACCENT,this::jukebox);
         composer(content,"What’s the word, eh?",null,null,this::home);
         LinearLayout feed=column();add(content,feed);
@@ -964,7 +964,7 @@ public final class MainActivity extends ComponentActivity {
     }
     private void news(){
         final String region=newsRegion;screen("Trending News",true,false,"news:"+region);refresh=this::news;
-        LinearLayout filters=row(content);compact(filters,"🇨🇦 Canada","canada".equals(region)?ACCENT:MUTED,()->{newsRegion="canada";news();});
+        LinearLayout filters=horizontal();add(content,filters);compact(filters,"🇨🇦 Canada","canada".equals(region)?ACCENT:MUTED,()->{newsRegion="canada";news();});
         compact(filters,"🌎 World","world".equals(region)?ACCENT:MUTED,()->{newsRegion="world";news();});compact(filters,"Refresh",MUTED,this::news);
         add(content,label("Recent stories from selected "+("canada".equals(region)?"Canadian":"international")+" news outlets. Newest coverage first, with similar headlines grouped. This is a snapshot of coverage, not a fact check or a global popularity ranking.",14,MUTED));
         add(content,label("Powered by FreeNewsApi.io. Open the original publisher for the full story. Some outlets may require a subscription.",13,MUTED));
