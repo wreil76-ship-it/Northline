@@ -86,7 +86,7 @@ try {
   await queue("legacyactor","Next tune","Band","https://youtu.be/abcdefghijk",409);
   for(const who of ["viewer","publicactor","privateactor","blockedactor"]) await join(who);
   await queue("viewer","Bad","Band","https://youtube.com.evil.invalid/watch?v=abcdefghijk",400);
-  await queue("viewer","Bad","Band","https://user@www.youtube.com/watch?v=abcdefghijk",400);
+  await queue("viewer","Bad","Band","https://user@www.youtube.com/watch?v=abcdefghijk",422);
   const legacy=(await inbox("viewer")).tracks.find(t=>t.post.id===ids.legacyTrack);
   assert.ok(legacy);assert.ok(legacy.title.includes("Link hidden to protect personal information"));assert.equal(legacy.artist,"Fixture band https://youtu.be/aaaaaaaaaaa");assert.equal(legacy.link,"https://www.youtube.com/watch?v=aaaaaaaaaaa");
   assert.ok(!JSON.stringify(legacy).includes("LegacyJukeboxToken123")&&!JSON.stringify(legacy).includes("LegacyArtistTrack123")&&!JSON.stringify(legacy).includes("LegacyLinkTrack123"));
