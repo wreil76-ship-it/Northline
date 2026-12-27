@@ -120,4 +120,29 @@ public class GiverApiTest {
         assertFalse(Contract.normalAccess(GiverApi.json("agePolicy",GiverApi.json("access","declare"))));
         assertFalse(Contract.normalAccess(new JSONObject()));
     }
+
+    @Test public void discoveryRoutesAndCanonicalProviderLinksFailClosed()throws Exception{
+        assertTrue(DiscoveryLinks.cabinId("canadian-politics"));
+        assertFalse(DiscoveryLinks.cabinId("../account"));assertFalse(DiscoveryLinks.cabinId("books?junk=1"));
+        assertEquals("https://www.youtube.com/watch?v=abcdefghijk",DiscoveryLinks.music("https://youtu.be/abcdefghijk?si=tracking").url);
+        assertEquals("https://open.spotify.com/track/0123456789012345678901",DiscoveryLinks.music("https://open.spotify.com/track/0123456789012345678901?si=tracking").url);
+        assertEquals("https://music.apple.com/ca/album/synthetic/12345678?i=123456789",DiscoveryLinks.music("https://music.apple.com/ca/album/synthetic/12345678?i=123456789&tracking=1").url);
+        assertNull(DiscoveryLinks.music("https://music.apple.com/ca/album/synthetic/12345678"));
+        assertNull(DiscoveryLinks.music("https://open.spotify.com.evil.invalid/track/0123456789012345678901"));
+        assertNull(DiscoveryLinks.music("https://user@open.spotify.com/track/0123456789012345678901"));
+        assertNull(DiscoveryLinks.music("https://open.spotify.com:444/track/0123456789012345678901"));
+        assertNull(DiscoveryLinks.canonicalMusic("https://open.spotify.com/track/0123456789012345678901?si=tracking","Spotify"));
+        assertNull(DiscoveryLinks.canonicalMusic("https://open.spotify.com/track/0123456789012345678901","Apple Music"));
+        assertEquals("https://www.cbc.ca/news/synthetic-headline",DiscoveryLinks.news("https://www.cbc.ca/news/synthetic-headline","canada"));
+        assertNull(DiscoveryLinks.news("https://www.cbc.ca/news/synthetic-headline?tracking=1","canada"));
+        assertNull(DiscoveryLinks.news("https://www.cbc.ca/news/redirect/synthetic","canada"));
+        assertNull(DiscoveryLinks.news("https://www.cbc.ca.evil.invalid/news/synthetic-headline","canada"));
+        assertNull(DiscoveryLinks.news("https://www.cbc.ca/news/synthetic-headline","world"));
+        Synthetic fake=new Synthetic();GiverApi api=new GiverApi(fake);api.login("@testactor","synthetic");
+        int count=fake.requests.size();
+        try{api.cabin("../privacy");fail("Expected unsafe Cabin rejection");}catch(IllegalArgumentException expected){}
+        try{api.news("world&scope=bad");fail("Expected region rejection");}catch(IllegalArgumentException expected){}
+        try{api.queueSong("Title","Artist","https://evil.invalid/track/1","");fail("Expected unsupported music rejection");}catch(GiverApi.Failure expected){}
+        assertEquals(count,fake.requests.size());
+    }
 }

@@ -46,6 +46,29 @@ public final class MainActivity extends ComponentActivity {
     private boolean busy, destroyed, canada;
     private String tab="latest", currentTitle="";
     private Runnable refresh=()->{};
+    private String newsRegion="canada";
+    private final android.os.Handler sectionHandler=new android.os.Handler(android.os.Looper.getMainLooper());
+    private Runnable sectionTimer;
+    private EditText[] jukeboxFields;
+    private String jukeboxOwner;
+    private EditText cabinDraft;
+    private String cabinDraftOwner;
+    private void stopSectionTimer(){if(sectionTimer!=null)sectionHandler.removeCallbacks(sectionTimer);sectionTimer=null;}
+    private boolean hasActiveDraft(View view){
+        if(view instanceof EditText&&(((EditText)view).length()>0||view.hasFocus()))return true;
+        if(view instanceof ViewGroup){ViewGroup g=(ViewGroup)view;for(int i=0;i<g.getChildCount();i++)if(hasActiveDraft(g.getChildAt(i)))return true;}
+        return false;
+    }
+    private void scheduleSectionRefresh(long interval,Runnable action){
+        stopSectionTimer();
+        final LinearLayout expected=root;final String route=routeKey;
+        sectionTimer=new Runnable(){@Override public void run(){
+            if(destroyed||root!=expected||!route.equals(routeKey)||sectionTimer!=this)return;
+            if(foreground&&!busy&&!hasActiveDraft(content)&&scroll!=null&&scroll.getScrollY()==0){sectionTimer=null;action.run();}
+            else sectionHandler.postDelayed(this,interval);
+        }};
+        sectionHandler.postDelayed(sectionTimer,interval);
+    }
     private String routeKey="";
     private final java.util.ArrayList<PostMarker> postMarkers=new java.util.ArrayList<>();
     private static final class PostMarker {
@@ -511,7 +534,7 @@ public final class MainActivity extends ComponentActivity {
     @Override protected void onResume(){super.onResume();foreground=true;scheduleVideoScan();}
     @Override protected void onPause(){foreground=false;videoHandler.removeCallbacks(videoScan);for(VideoCard card:new java.util.ArrayList<>(videoCards))card.stop(false);super.onPause();}
     @Override protected void onDestroy() {
-        cancelAnchor();clearVideoCards();destroyed=true;profileEditor=null;photoPickerTarget=null; executor.shutdownNow(); avatarExecutor.shutdownNow(); super.onDestroy();
+        stopSectionTimer();cancelAnchor();clearVideoCards();destroyed=true;profileEditor=null;photoPickerTarget=null; executor.shutdownNow(); avatarExecutor.shutdownNow(); super.onDestroy();
     }
     private int dp(float n) { return Math.round(n*getResources().getDisplayMetrics().density); }
     private LinearLayout column() { LinearLayout l=new LinearLayout(this); l.setOrientation(LinearLayout.VERTICAL); return l; }
@@ -592,7 +615,7 @@ public final class MainActivity extends ComponentActivity {
     }
     private void screen(String title,boolean nav,boolean secure){screen(title,nav,secure,"screen:"+title);}
     private void screen(String title,boolean nav,boolean secure,String key) {
-        if(!preservingScreen)cancelAnchor();postMarkers.clear();routeKey=key;
+        stopSectionTimer();jukeboxFields=null;jukeboxOwner=null;cabinDraft=null;cabinDraftOwner=null;if(!preservingScreen)cancelAnchor();postMarkers.clear();routeKey=key;
         clearVideoCards();profileEditor=null;photoPickerTarget=null;currentTitle=title;avatarExecutor.getQueue().clear();
         if(secure)getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);
@@ -716,13 +739,18 @@ public final class MainActivity extends ComponentActivity {
         pill(filters,"Following",tab.equals("following"),()->{tab="following";home();});pill(filters,"Trending",false,this::trending);
         space(content,5);LinearLayout region=row(content);pill(region,"Anywhere",!canada,()->{canada=false;home();});
         pill(region,"🇨🇦 Canada only",canada,()->{canada=true;home();});space(content,6);divider(content);space(content,6);
+        LinearLayout destinations=row(content);
+        compact(destinations,"Cabins",ACCENT,this::cabins);compact(destinations,"Trending News",ACCENT,()->{newsRegion="canada";news();});compact(destinations,"Jukebox",ACCENT,this::jukebox);
         composer(content,"What’s the word, eh?",null,null,this::home);
         LinearLayout feed=column();add(content,feed);
         authenticated(()->api.feed(tab,canada),r->renderPosts(feed,r.optJSONArray("posts"),this::home));
     }
     private LinearLayout card(LinearLayout parent){LinearLayout box=column();box.setPadding(dp(12),dp(12),dp(12),dp(12));box.setBackground(bg(CARD,12));
         LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-1,-2);p.setMargins(0,dp(6),0,dp(6));parent.addView(box,p);return box;}
-    private void composer(LinearLayout parent,String hint,String reply,String quote,Runnable after){
+    private EditText composer(LinearLayout parent,String hint,String reply,String quote,Runnable after){
+        return composer(parent,hint,reply,quote,null,after);
+    }
+    private EditText composer(LinearLayout parent,String hint,String reply,String quote,String cabinId,Runnable after){
         LinearLayout box=card(parent);EditText draft=field(hint,3,false);add(box,draft);space(box,8);
         LinearLayout composeActions=horizontal();composeActions.setGravity(Gravity.END|Gravity.CENTER_VERTICAL);
         Button publish=button("Full Send",()->{
@@ -731,10 +759,10 @@ public final class MainActivity extends ComponentActivity {
             if(body.length()>2000){status.setText("Posts can be up to 2,000 characters.");return;}
             ComposeShareLinks.Inspection safe=ComposeShareLinks.inspect(body);
             if(safe.blocked){status.setText(ComposeShareLinks.WARNING);return;}
-            mutate(()->api.publish(safe.text,reply,quote),()->{draft.setText("");if(reply!=null||quote!=null)refreshPreservingPostScroll(after);else after.run();});
+            mutate(()->cabinId==null?api.publish(safe.text,reply,quote):api.publishCabin(cabinId,safe.text),()->{draft.setText("");if(reply!=null||quote!=null)refreshPreservingPostScroll(after);else after.run();});
         },true);
         new DraftLinkGuard(box,draft,publish);
-        composeActions.addView(publish,new LinearLayout.LayoutParams(-2,-2));add(box,composeActions);
+        composeActions.addView(publish,new LinearLayout.LayoutParams(-2,-2));add(box,composeActions);return draft;
     }
     private void renderPosts(LinearLayout parent,JSONArray posts,Runnable after){
         if(posts==null||posts.length()==0){add(parent,label("No posts here yet.",16,MUTED));return;}
@@ -770,7 +798,10 @@ public final class MainActivity extends ComponentActivity {
         if(!posted.isEmpty())add(box,label(posted,13,MUTED));
         String protectedBody=ComposeShareLinks.inspect(p.optString("body")).text;
         TextView body=label(protectedBody,17,TEXT);body.setLineSpacing(dp(2),1.04f);body.setTextIsSelectable(true);add(box,body);
-        addVideoCard(box,protectedBody);
+        if(!routeKey.equals("jukebox"))addVideoCard(box,protectedBody);
+        String postCabin=p.optString("cabinId"),postCabinName=p.optString("cabinName");
+        if(DiscoveryLinks.cabinId(postCabin)&&!postCabinName.isEmpty()&&!"null".equals(postCabinName)&&!routeKey.equals("cabin:"+postCabin))
+            add(box,flatButton("🛖 "+postCabinName,MUTED,()->cabin(postCabin)));
         boolean ownPost=viewer!=null&&Contract.validId(viewer.optString("id"))&&viewer.optString("id").equals(author.optString("id"));
         if(ownPost&&protectedBody.contains(ComposeShareLinks.PLACEHOLDER)&&
             (!viewer.has("visibility")||"public".equals(viewer.optString("visibility"))))
@@ -865,6 +896,151 @@ public final class MainActivity extends ComponentActivity {
         authenticated(()->api.thread(id),r->{JSONObject parent=r.optJSONObject("parent");if(Contract.visiblePost(parent))post(content,parent,refresh);
             JSONObject p=r.optJSONObject("post");if(!Contract.visiblePost(p)){add(content,label("Post unavailable.",16,MUTED));return;}post(content,p,refresh);
             add(content,heading("Replies"));renderPosts(content,r.optJSONArray("replies"),refresh);});
+    }
+
+    private String owner(){return viewer==null?"":viewer.optString("id");}
+    private void openDiscoveryLink(String url){
+        // Links are independently allowlisted in the caller, and this action runs only from a button.
+        try{startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse(url)).addCategory(Intent.CATEGORY_BROWSABLE));}
+        catch(ActivityNotFoundException e){status.setText("No browser is available to open this link.");}
+    }
+    private void cabins(){
+        screen("Cabins",true,false,"cabins");refresh=this::cabins;
+        add(content,button("The Jukebox",this::jukebox,false));
+        add(content,label("Find your people. Join the Cabins that interest you and visit their dedicated feeds. Membership is private.",15,MUTED));
+        authenticated(api::cabins,r->{
+            JSONArray list=r.optJSONArray("cabins");if(list==null){add(content,label("Cabins are temporarily unavailable.",15,MUTED));return;}
+            int count=0;
+            for(boolean joined:new boolean[]{true,false}){
+                boolean header=false;
+                for(int i=0;i<list.length();i++){
+                    JSONObject c=list.optJSONObject(i);
+                    if(c==null||!DiscoveryLinks.cabinId(c.optString("id"))||!(c.opt("joined") instanceof Boolean)||c.optBoolean("joined")!=joined)continue;
+                    String id=c.optString("id"),name=c.optString("name"),icon=c.optString("icon");
+                    if(name.isEmpty())continue;
+                    if(!header){add(content,heading(joined?"Your Cabins":"Explore Cabins"));header=true;}
+                    count++;LinearLayout box=card(content);add(box,button(icon+" "+name,()->cabin(id),false));
+                    add(box,label(c.optString("description"),14,MUTED));add(box,label(joined?"Joined":"Explore",13,MUTED));
+                }
+            }
+            if(count==0)add(content,label("No Cabins are available.",15,MUTED));
+        });
+    }
+    private void cabin(String id){
+        if(!DiscoveryLinks.cabinId(id))return;
+        String priorDraft=("cabin:"+id).equals(routeKey)&&cabinDraft!=null&&owner().equals(cabinDraftOwner)?cabinDraft.getText().toString():"";
+        screen("Cabin",true,false,"cabin:"+id);refresh=()->cabin(id);
+        add(content,button("← Cabins",this::cabins,false));
+        authenticated(()->api.cabin(id),r->{
+            JSONObject c=r.optJSONObject("cabin");
+            if(c==null||!id.equals(c.optString("id"))||!(c.opt("joined") instanceof Boolean)){add(content,label("Cabin unavailable.",15,MUTED));return;}
+            boolean joined=c.optBoolean("joined");add(content,heading(c.optString("icon")+" "+c.optString("name")));
+            add(content,label(c.optString("description"),16,TEXT));
+            add(content,label("Cabin posts stay out of Home and trending topics. They follow your Giv’er privacy settings. Membership is private; the Charter and reporting rules apply.",13,MUTED));
+            if("music".equals(id))add(content,button("The Jukebox",this::jukebox,false));
+            LinearLayout actions=row(content);
+            action(actions,joined?"Leave Cabin":"Join Cabin",()->{
+                Runnable change=()->mutate(()->api.membership(id,!joined),()->{if(cabinDraft!=null)cabinDraft.setText("");cabin(id);});
+                if(joined&&cabinDraft!=null&&cabinDraft.length()>0)confirm("Leave Cabin?","Leave this Cabin and discard your unsent draft?",change);
+                else change.run();
+            });
+            action(actions,"Refresh",()->refreshPreservingPostScroll(()->cabin(id)));
+            if(joined){
+                cabinDraft=composer(content,"Start a conversation",null,null,id,()->cabin(id));cabinDraftOwner=owner();
+                if(!priorDraft.isEmpty())cabinDraft.setText(priorDraft);
+            }else add(content,label("Join to start a post in this Cabin. You can browse before joining.",15,MUTED));
+            JSONArray posts=r.optJSONArray("posts");int count=0;
+            if(posts!=null)for(int i=0;i<posts.length();i++){
+                JSONObject p=posts.optJSONObject(i);
+                if(Contract.visiblePost(p)&&id.equals(p.optString("cabinId"))){post(content,p,()->cabin(id));count++;}
+            }
+            if(count==0)add(content,label("This Cabin is quiet. Start a conversation!",15,MUTED));
+        });
+    }
+    private static String dateTime(String raw){
+        try{return java.time.format.DateTimeFormatter.ofLocalizedDateTime(java.time.format.FormatStyle.MEDIUM).withLocale(java.util.Locale.getDefault())
+            .withZone(java.time.ZoneId.systemDefault()).format(java.time.Instant.parse(raw));}
+        catch(Exception ignored){return "";}
+    }
+    private void news(){
+        final String region=newsRegion;screen("Trending News",true,false,"news:"+region);refresh=this::news;
+        LinearLayout filters=row(content);compact(filters,"🇨🇦 Canada","canada".equals(region)?ACCENT:MUTED,()->{newsRegion="canada";news();});
+        compact(filters,"🌎 World","world".equals(region)?ACCENT:MUTED,()->{newsRegion="world";news();});compact(filters,"Refresh",MUTED,this::news);
+        add(content,label("Recent stories from selected "+("canada".equals(region)?"Canadian":"international")+" news outlets. Newest coverage first, with similar headlines grouped. This is a snapshot of coverage, not a fact check or a global popularity ranking.",14,MUTED));
+        add(content,label("Powered by FreeNewsApi.io. Open the original publisher for the full story. Some outlets may require a subscription.",13,MUTED));
+        scheduleSectionRefresh(5*60_000L,this::news);
+        authenticated(()->api.news(region),r->{
+            String checked=dateTime(r.optString("updatedAt"));if(!checked.isEmpty())add(content,label("Last checked: "+checked+(r.optBoolean("stale")?" · Showing the last available update.":""),13,MUTED));
+            if(r.optBoolean("unavailable")){add(content,label("News is temporarily unavailable. Please check back.",15,MUTED));return;}
+            JSONArray stories=r.optJSONArray("stories");int count=0;
+            if(stories!=null)for(int i=0;i<stories.length();i++){
+                JSONObject story=stories.optJSONObject(i);if(story==null)continue;
+                JSONArray articles=story.optJSONArray("articles");if(articles==null)continue;
+                LinearLayout group=null;
+                for(int j=0;j<articles.length();j++){
+                    JSONObject article=articles.optJSONObject(j);if(article==null)continue;
+                    String link=DiscoveryLinks.news(article.optString("url"),region),title=article.optString("title"),source=article.optString("source"),published=dateTime(article.optString("publishedAt"));
+                    if(link==null||title.isEmpty()||source.isEmpty()||published.isEmpty())continue;
+                    if(group==null){group=card(content);add(group,label(story.optInt("outletCount")>1?"Similar coverage from "+story.optInt("outletCount")+" outlets":"Recent coverage",13,MUTED));}
+                    add(group,button(title,()->openDiscoveryLink(link),false));add(group,label(source+" · Published "+published,13,MUTED));count++;
+                }
+            }
+            if(count==0)add(content,label("No recent matching stories are available.",15,MUTED));
+        });
+    }
+    private static java.time.Instant instant(String raw){try{return java.time.Instant.parse(raw);}catch(Exception ignored){return null;}}
+    private boolean trackVisible(JSONObject t){
+        if(t==null||!Contract.visiblePost(t.optJSONObject("post")))return false;
+        JSONObject p=t.optJSONObject("post");
+        return "music".equals(p.optString("cabinId"))&&DiscoveryLinks.canonicalMusic(t.optString("link"),t.optString("provider"))!=null&&
+            instant(t.optString("startsAt"))!=null&&instant(t.optString("endsAt"))!=null&&instant(t.optString("endsAt")).isAfter(instant(t.optString("startsAt")));
+    }
+    private void jukeboxTrack(JSONObject t){
+        JSONObject p=t.optJSONObject("post");String provider=t.optString("provider");
+        DiscoveryLinks.Music music=DiscoveryLinks.canonicalMusic(t.optString("link"),provider);if(music==null)return;
+        LinearLayout box=card(content);add(box,heading(ComposeShareLinks.inspect(t.optString("title")).text));
+        add(box,label(ComposeShareLinks.inspect(t.optString("artist")).text+" · Added by @"+p.optJSONObject("author").optString("handle")+" · "+dateTime(t.optString("startsAt")),14,MUTED));
+        add(box,button("Listen on "+provider+" ↗",()->openDiscoveryLink(music.url),true));
+        post(box,p,this::jukebox);
+    }
+    private void jukebox(){
+        String[] draft={"","","",""};
+        if("jukebox".equals(routeKey)&&jukeboxFields!=null&&owner().equals(jukeboxOwner))for(int i=0;i<4;i++)draft[i]=jukeboxFields[i].getText().toString();
+        screen("The Jukebox",true,false,"jukebox");refresh=this::jukebox;
+        add(content,button("Music Cabin",()->cabin("music"),false));
+        add(content,label("Share a song, discover an artist, take turns and talk music. Each link is featured for five minutes. Songs play only when you choose to open them on their own music service. Giv’er doesn't stream or store the audio.",16,TEXT));
+        add(content,label("One pending turn per member · No consecutive turns · 3 hour song cooldown",13,MUTED));
+        scheduleSectionRefresh(30_000L,this::jukebox);
+        authenticated(api::jukebox,r->{
+            JSONObject c=r.optJSONObject("cabin");java.time.Instant now=instant(r.optString("serverTime"));
+            if(c==null||!"music".equals(c.optString("id"))||!(c.opt("joined") instanceof Boolean)||now==null){add(content,label("The Jukebox is temporarily unavailable.",15,MUTED));return;}
+            JSONArray tracks=r.optJSONArray("tracks");java.util.ArrayList<JSONObject> future=new java.util.ArrayList<>(),past=new java.util.ArrayList<>();
+            JSONObject current=null;
+            if(tracks!=null)for(int i=0;i<tracks.length();i++){
+                JSONObject t=tracks.optJSONObject(i);if(!trackVisible(t))continue;
+                java.time.Instant start=instant(t.optString("startsAt")),end=instant(t.optString("endsAt"));
+                if(!end.isAfter(now))past.add(t);else if(!start.isAfter(now)&&current==null)current=t;else if(start.isAfter(now))future.add(t);
+            }
+            future.sort((a,b)->instant(a.optString("startsAt")).compareTo(instant(b.optString("startsAt"))));
+            add(content,heading("Featured now"));if(current==null)add(content,label("The Jukebox is quiet right now.",15,MUTED));else jukeboxTrack(current);
+            add(content,heading("Up next"));if(future.isEmpty())add(content,label("No songs waiting.",15,MUTED));else for(JSONObject t:future)jukeboxTrack(t);
+            if(c.optBoolean("joined")){
+                LinearLayout form=card(content);add(form,heading("Add a song"));
+                String[] names={"Song title","Artist or band","Official music link","Why this song?"};int[] lengths={100,100,500,500};
+                EditText[] fields=new EditText[4];
+                for(int i=0;i<4;i++){fields[i]=field(names[i],i==3?3:1,false);fields[i].setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(lengths[i])});fields[i].setText(draft[i]);add(form,fields[i]);space(form,4);}
+                jukeboxFields=fields;jukeboxOwner=owner();
+                add(form,label("YouTube, Spotify, SoundCloud, Bandcamp or Apple Music track links only. Use an authorized artist or label upload.",13,MUTED));
+                add(form,button("Add to queue",()->{
+                    String title=fields[0].getText().toString(),artist=fields[1].getText().toString(),link=fields[2].getText().toString(),comment=fields[3].getText().toString();
+                    if(title.trim().isEmpty()||artist.trim().isEmpty()||DiscoveryLinks.music(link)==null){status.setText("Enter a song, artist and a supported HTTPS track link.");return;}
+                    for(String part:new String[]{title,artist,link,comment})if(ComposeShareLinks.inspect(part).blocked){status.setText(ComposeShareLinks.WARNING);return;}
+                    mutate(()->api.queueSong(title,artist,link,comment),()->{for(EditText f:fields)f.setText("");jukebox();});
+                },true));
+            }else add(content,button("Join Music Cabin to add a song",()->mutate(()->api.membership("music",true),this::jukebox),true));
+            add(content,heading("Recently featured"));if(past.isEmpty())add(content,label("No recently featured songs.",15,MUTED));else for(JSONObject t:past)jukeboxTrack(t);
+            add(content,button("Refresh Jukebox",()->refreshPreservingPostScroll(this::jukebox),false));
+        });
     }
     private void saved(){screen("Saved",true,false,"saved");refresh=this::saved;authenticated(()->api.get("/api/bookmarks"),r->renderPosts(content,r.optJSONArray("posts"),this::saved));}
     private void profile(String handle,JSONObject expected){

@@ -22,7 +22,7 @@ public class NativeFlowTest {
     private static final String VIEWER="00000000-0000-4000-8000-000000000001", ACTOR="00000000-0000-4000-8000-000000000005", POST="00000000-0000-4000-8000-000000000007", ORIGINAL="00000000-0000-4000-8000-000000000008";
     private static String multiId(int index){return String.format(java.util.Locale.ROOT,"00000000-0000-4000-8000-%012d",100+index);}
     private static final class Fixture implements GiverApi.Transport {
-        volatile JSONObject submitted;
+        volatile JSONObject submitted,cabinSubmitted,queuedSong; volatile boolean booksJoined,musicJoined,parityFixture; volatile int cabinReads,newsReads,jukeboxReads;
         volatile boolean profileOpened, radar, pinned, followed, portraitRequested;
         volatile String postBody="Synthetic Canadian post",resolveUrl;
         volatile int resolveRequests,legacyRequests,repairPreviews,repairConfirms,feedRequests;
@@ -52,7 +52,57 @@ public class NativeFlowTest {
             }
             return rows;
         }
+
+        JSONObject cabin(String id,String name,boolean joined)throws Exception{return GiverApi.json("id",id,"name",name,"description","Synthetic "+name+" discussion","icon","🛖","joined",joined);}
+        JSONObject cabinPost(String id,String cabinId,String body,boolean hidden)throws Exception{return GiverApi.json("id",id,"body",body,"hidden",hidden,"removed",false,"author",actor(),"cabinId",cabinId,"cabinName",cabinId,"reaction",JSONObject.NULL,"likeCount",0,"replyCount",0);}
+        JSONObject track(int index,String provider,String link,String start,String end,boolean hidden)throws Exception{
+            return GiverApi.json("title","Synthetic track "+index,"artist","Synthetic artist","provider",provider,"link",link,"startsAt",start,"endsAt",end,
+                "post",cabinPost(multiId(index),"music","Synthetic music discussion "+index,hidden));
+        }
         @Override public JSONObject request(String method,String path,JSONObject payload,String token)throws Exception{
+
+            if(parityFixture&&path.equals("/api/cabins")){
+                return GiverApi.json("cabins",new JSONArray().put(cabin("hockey","Hockey",false)).put(cabin("canadian-politics","Canadian Politics",false))
+                    .put(cabin("gaming","Gaming",false)).put(cabin("cooking","Cooking",false)).put(cabin("local-news","Local News",false))
+                    .put(cabin("music","Music",musicJoined)).put(cabin("cinema","Cinema",false)).put(cabin("books","Books",booksJoined))
+                    .put(cabin("../privacy","Unsafe Cabin",false)));
+            }
+            if(parityFixture&&path.equals("/api/cabins/books")){
+                if(method.equals("GET")){
+                    cabinReads++;JSONArray posts=new JSONArray().put(cabinPost(multiId(1),"books","Synthetic books discussion",false))
+                        .put(cabinPost(multiId(2),"hockey","Unrelated cabin must not appear",false))
+                        .put(cabinPost(multiId(3),"books","Hidden cabin post must not appear",true));
+                    if(cabinSubmitted!=null)posts.put(cabinPost(multiId(4),"books",cabinSubmitted.getString("body"),false));
+                    return GiverApi.json("cabin",cabin("books","Books",booksJoined),"posts",posts);
+                }
+                assertEquals("fixture-token",token);assertTrue(method.equals("POST")||method.equals("DELETE"));booksJoined=method.equals("POST");return GiverApi.json("cabin",cabin("books","Books",booksJoined));
+            }
+            if(parityFixture&&path.equals("/api/cabins/books/posts")&&method.equals("POST")){
+                assertEquals("fixture-token",token);assertTrue(booksJoined);assertFalse(payload.has("cabinId"));assertFalse(ComposeShareLinks.inspect(payload.getString("body")).blocked);
+                cabinSubmitted=payload;return GiverApi.json("ok",true);
+            }
+            if(parityFixture&&path.equals("/api/cabins/music")&&method.equals("POST")){
+                assertEquals("fixture-token",token);musicJoined=true;return GiverApi.json("cabin",cabin("music","Music",true));
+            }
+            if(parityFixture&&path.startsWith("/api/news?region=")){
+                newsReads++;boolean canada=path.endsWith("canada");
+                JSONArray articles=new JSONArray().put(GiverApi.json("title",canada?"Synthetic Canada headline":"Synthetic world headline","source",canada?"CBC News":"BBC News","publishedAt","2026-12-26T12:00:00.000Z","url",canada?"https://www.cbc.ca/news/synthetic-canada-headline":"https://www.bbc.com/news/synthetic-world-headline"))
+                    .put(GiverApi.json("title","Unsafe publisher must not appear","source","Unknown","publishedAt","2026-12-26T12:00:00.000Z","url","https://www.cbc.ca.evil.invalid/news/synthetic"));
+                return GiverApi.json("updatedAt","2026-12-26T12:01:00.000Z","stories",new JSONArray().put(GiverApi.json("outletCount",1,"articles",articles)),"unavailable",false,"stale",false);
+            }
+            if(parityFixture&&path.equals("/api/jukebox")){
+                if(method.equals("POST")){
+                    assertEquals("fixture-token",token);assertTrue(musicJoined);assertEquals("https://open.spotify.com/track/0123456789012345678901",payload.getString("link"));
+                    queuedSong=payload;return GiverApi.json("ok",true);
+                }
+                jukeboxReads++;
+                return GiverApi.json("cabin",cabin("music","Music",musicJoined),"serverTime","2026-12-26T12:00:00Z","tracks",new JSONArray()
+                    .put(track(6,"Spotify","https://open.spotify.com/track/0123456789012345678901","2026-12-26T11:58:00Z","2026-12-26T12:03:00Z",false))
+                    .put(track(7,"Apple Music","https://music.apple.com/ca/song/synthetic/123456789","2026-12-26T12:03:00Z","2026-12-26T12:08:00Z",false))
+                    .put(track(8,"Bandcamp","https://synthetic.bandcamp.com/track/synthetic","2026-12-26T11:52:00Z","2026-12-26T11:57:00Z",false))
+                    .put(track(9,"Spotify","https://open.spotify.com.evil.invalid/track/0123456789012345678901","2026-12-26T12:08:00Z","2026-12-26T12:13:00Z",false))
+                    .put(track(10,"YouTube","https://www.youtube.com/watch?v=abcdefghijk","2026-12-26T12:08:00Z","2026-12-26T12:13:00Z",true)));
+            }
             if(path.equals("/api/auth/login"))return GiverApi.json("ok",true);
             if(path.equals("/api/me")&&method.equals("PATCH")){
                 assertEquals("fixture-token",token);assertEquals(3,payload.length());
@@ -498,6 +548,47 @@ public class NativeFlowTest {
             assertEquals("Updated viewer",fixture.name);assertEquals("New bio",fixture.bio);assertEquals("Belleville, ON",fixture.province);
             assertEquals(ORIGINAL,fixture.avatarId);
         }finally{if(selected!=null)context.getContentResolver().delete(selected,null,null);if(original!=null)original.delete();}
+    }
+
+    @Test public void nativeCabinsNewsAndJukeboxUseServerRoutesWithoutMediaFetch()throws Exception{
+        Fixture fixture=new Fixture();fixture.parityFixture=true;
+        try(ActivityScenario<MainActivity> scenario=ActivityScenario.launch(MainActivity.class)){
+            scenario.onActivity(a->{try{Field f=MainActivity.class.getDeclaredField("api");f.setAccessible(true);f.set(a,new GiverApi(fixture));}catch(Exception e){throw new AssertionError(e);}});
+            edit(scenario,"Handle or email","testviewer");edit(scenario,"Password","synthetic password");click(scenario,"Sign in");awaitText(scenario,"Synthetic Canadian post");
+            click(scenario,"Cabins");awaitText(scenario,"🛖 Books");
+            scenario.onActivity(a->{
+                for(String name:new String[]{"Hockey","Canadian Politics","Gaming","Cooking","Local News","Music","Cinema","Books"})assertNotNull(findClickable(a.getWindow().getDecorView(),"🛖 "+name));
+                assertNull(findClickable(a.getWindow().getDecorView(),"🛖 Unsafe Cabin"));
+            });
+            click(scenario,"🛖 Books");awaitText(scenario,"Synthetic books discussion");
+            scenario.onActivity(a->{assertNull(find(a.getWindow().getDecorView(),"Start a conversation",true));assertNull(find(a.getWindow().getDecorView(),"Unrelated cabin must not appear",false));assertNull(find(a.getWindow().getDecorView(),"Hidden cabin post must not appear",false));});
+            click(scenario,"Join Cabin");awaitText(scenario,"Leave Cabin");assertTrue(fixture.booksJoined);
+            edit(scenario,"Start a conversation","Synthetic new Books post");clickInDraft(scenario,"Start a conversation","Full Send");awaitText(scenario,"Synthetic new Books post");
+            assertEquals("Synthetic new Books post",fixture.cabinSubmitted.getString("body"));assertNull(fixture.submitted);
+            click(scenario,"Leave Cabin");awaitText(scenario,"Join Cabin");assertFalse(fixture.booksJoined);
+            scenario.onActivity(a->assertNull(find(a.getWindow().getDecorView(),"Start a conversation",true)));
+            click(scenario,"Home");awaitText(scenario,"Synthetic Canadian post");
+            scenario.onActivity(a->assertNull(find(a.getWindow().getDecorView(),"Synthetic new Books post",false)));
+            click(scenario,"Trending News");awaitText(scenario,"Synthetic Canada headline");
+            scenario.onActivity(a->assertNull(find(a.getWindow().getDecorView(),"Unsafe publisher must not appear",false)));
+            click(scenario,"🌎 World");awaitText(scenario,"Synthetic world headline");assertEquals(2,fixture.newsReads);
+            scenario.onActivity(a->assertNull(find(a.getWindow().getDecorView(),"Synthetic Canada headline",false)));
+            click(scenario,"Home");awaitText(scenario,"Synthetic Canadian post");click(scenario,"Jukebox");awaitText(scenario,"Synthetic track 6");
+            awaitText(scenario,"Featured now");awaitText(scenario,"Up next");awaitText(scenario,"Recently featured");
+            scenario.onActivity(a->{
+                assertNotNull(findClickable(a.getWindow().getDecorView(),"Listen on Spotify ↗"));
+                assertNotNull(findClickable(a.getWindow().getDecorView(),"Listen on Apple Music ↗"));
+                assertNotNull(findClickable(a.getWindow().getDecorView(),"Listen on Bandcamp ↗"));
+                assertNull(find(a.getWindow().getDecorView(),"Synthetic track 9",false));assertNull(find(a.getWindow().getDecorView(),"Synthetic track 10",false));
+                assertNull(find(a.getWindow().getDecorView(),"Song title",true));
+            });
+            click(scenario,"Join Music Cabin to add a song");awaitText(scenario,"Add to queue");assertTrue(fixture.musicJoined);
+            edit(scenario,"Song title","Synthetic title");edit(scenario,"Artist or band","Synthetic artist");edit(scenario,"Official music link","https://open.spotify.com/track/0123456789012345678901?si=discard");
+            edit(scenario,"Why this song?","Synthetic comment");click(scenario,"Add to queue");awaitText(scenario,"Add to queue");
+            assertNotNull(fixture.queuedSong);assertEquals("Synthetic title",fixture.queuedSong.getString("title"));assertEquals("Synthetic comment",fixture.queuedSong.getString("comment"));
+            scenario.onActivity(a->assertEquals("",((EditText)find(a.getWindow().getDecorView(),"Song title",true)).getText().toString()));
+            click(scenario,"Home");awaitText(scenario,"Synthetic Canadian post");assertTrue(fixture.jukeboxReads>=3);assertEquals(0,fixture.legacyRequests);
+        }
     }
     @Test public void existingAccountPostsAndOpensAuthorizedReactionActor()throws Exception{
         Fixture fixture=new Fixture();
