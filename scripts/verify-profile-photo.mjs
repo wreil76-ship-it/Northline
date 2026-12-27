@@ -13,7 +13,7 @@ const requireBrowser=createRequire(resolve(process.env.PLAYWRIGHT_DRIVER_PATH??"
 const {chromium}=requireBrowser("playwright");
 const dir=await mkdtemp(join(tmpdir(),"giver-profile-photo-"));
 const db=new PGlite(join(dir,"db"));
-const users={},tokens={},avatars={};
+const users={},tokens={},avatars={},galleryPosts={},galleryMedia={};
 const photo=await sharp({create:{width:512,height:512,channels:3,background:{r:180,g:25,b:40}}}).webp().toBuffer();
 try{
   await db.exec("create table schema_migrations (name text primary key)");
@@ -36,6 +36,27 @@ try{
   }
   await db.query("insert into follows(follower_id,followee_id,status) values($1,$2,'accepted')",[users.viewer,users.approved]);
   await db.query("insert into blocks(blocker_id,blocked_id) values($1,$2)",[users.viewer,users.blocked]);
+  async function seedGallery(key,handle,statuses,{hidden=false,removed=false}={}){
+    const ids=[];
+    for(let i=0;i<statuses.length;i++){
+      const id=randomUUID(),pixels=await sharp({create:{width:512,height:384,channels:3,background:{r:40+i*40,g:90+i*20,b:170-i*30}}}).webp().toBuffer();
+      await db.query("insert into media(id,owner_id,mime,bytes,width,height,metadata_stripped,review_status) values($1,$2,'image/webp',decode($3,'base64'),512,384,true,$4)",[id,users[handle],pixels.toString("base64"),statuses[i]]);
+      ids.push(id);
+    }
+    const post=randomUUID();galleryPosts[key]=post;galleryMedia[key]=ids;
+    await db.query("insert into posts(id,author_id,body,media_id,hidden,removed) values($1,$2,$3,$4,$5,$6)",[post,users[handle],"Synthetic "+key+" gallery",ids[0],hidden,removed]);
+    for(let i=1;i<ids.length;i++)await db.query("insert into post_photos(post_id,media_id,position) values($1,$2,$3)",[post,ids[i],i+1]);
+  }
+  await seedGallery("four","author",["approved","approved","approved","approved"]);
+  await seedGallery("partial","author",["approved","pending","approved","rejected"]);
+  await seedGallery("single","author",["approved"]);
+  await seedGallery("hidden","author",["approved","approved"],{hidden:true});
+  await seedGallery("removed","author",["approved","approved"],{removed:true});
+  await seedGallery("blocked","blocked",["approved","approved"]);
+  await seedGallery("private","private",["approved","approved"]);
+  await seedGallery("revocation","approved",["approved","approved"]);
+  galleryPosts.quote=randomUUID();
+  await db.query("insert into posts(id,author_id,body,quote_of_id) values($1,$2,'Synthetic quote gallery',$3)",[galleryPosts.quote,users.viewer,galleryPosts.four]);
 }finally{await db.close();}
 const socket=createServer();await new Promise(done=>socket.listen(0,"127.0.0.1",done));const port=socket.address().port;await new Promise(done=>socket.close(done));
 const base="http://127.0.0.1:"+port;
@@ -50,7 +71,16 @@ try{
   browser=await chromium.launch({headless:true,args:["--no-sandbox"]});
   const context=await browser.newContext({viewport:{width:390,height:844},isMobile:true,hasTouch:true,deviceScaleFactor:1});
   await context.addCookies([{name:"nl_session",value:tokens.viewer,url:base}]);
-  await context.route("**/*",r=>new URL(r.request().url()).origin===base?r.continue():r.abort());
+  const mediaRequests=[];let failMedia=null,delayMedia=null;
+  await context.route("**/*",async r=>{
+    const u=new URL(r.request().url());if(u.origin!==base)return r.abort();
+    if(u.pathname.startsWith("/api/media/")){
+      const id=u.pathname.split("/").at(-1),kind=r.request().resourceType();mediaRequests.push({id,kind});
+      if(kind==="fetch"&&id===failMedia)return r.fulfill({status:404,contentType:"application/json",body:'{"error":"Photo unavailable."}'});
+      if(kind==="fetch"&&id===delayMedia){await delay(500);return r.continue().catch(()=>undefined);}
+    }
+    return r.continue();
+  });
   const page=await context.newPage();
   const trigger=handle=>page.getByRole("button",{name:"Enlarge "+handle.toUpperCase()+" profile picture",exact:true});
   async function open(handle){
@@ -88,6 +118,77 @@ try{
     }
     assert.equal(await trigger(handle).count(),0);
   }
+  // Four-photo viewer shares a single dialog and only fetches the selected
+  // authorized image. All content is synthetic local fixture data.
+  const galleryDialog=()=>page.getByRole("dialog",{name:"Post photo gallery",exact:true});
+  const galleryButton=(index,total=4,quoted=false)=>page.getByRole("button",{name:`Enlarge ${quoted?"quoted ":""}photo ${index} of ${total}`,exact:true});
+  const fetched=()=>mediaRequests.filter(r=>r.kind==="fetch");
+  async function slide(dialog,index,total,id){
+    await dialog.getByText(`Photo ${index} of ${total}`,{exact:true}).waitFor();
+    await dialog.locator("img").waitFor();
+    await page.waitForFunction(()=>document.querySelector("dialog[open] img")?.naturalWidth===512);
+    assert.ok((await dialog.locator("img").getAttribute("src")).startsWith("blob:"));
+    assert.equal(fetched().at(-1).id,id);
+  }
+  async function swipe(dialog,delta){
+    const rect=await dialog.locator(".gallery-photo-stage").boundingBox(),cdp=await context.newCDPSession(page);
+    const x=rect.x+rect.width/2,y=rect.y+rect.height/2;
+    await cdp.send("Input.dispatchTouchEvent",{type:"touchStart",touchPoints:[{x,y}]});
+    await cdp.send("Input.dispatchTouchEvent",{type:"touchMove",touchPoints:[{x:x+delta/2,y}]});
+    await cdp.send("Input.dispatchTouchEvent",{type:"touchMove",touchPoints:[{x:x+delta,y}]});
+    await cdp.send("Input.dispatchTouchEvent",{type:"touchEnd",touchPoints:[]});
+    await cdp.detach();
+  }
+  const four=galleryMedia.four;
+  await page.goto(base+"/p/"+galleryPosts.four);
+  const middle=galleryButton(2);await middle.waitFor();await middle.scrollIntoViewIfNeeded();
+  const beforeScroll=await page.evaluate(()=>scrollY),beforeFetch=fetched().length;
+  await middle.tap();const gallery=galleryDialog();await gallery.waitFor();
+  await slide(gallery,2,4,four[1]);assert.equal(fetched().length,beforeFetch+1,"no adjacent photo prefetch");
+  await swipe(gallery,-100);await slide(gallery,3,4,four[2]);
+  await swipe(gallery,100);await slide(gallery,2,4,four[1]);
+  await gallery.getByRole("button",{name:"Previous photo"}).tap();await slide(gallery,1,4,four[0]);
+  assert.ok(await gallery.getByRole("button",{name:"Previous photo"}).isDisabled());
+  await page.keyboard.press("ArrowRight");await slide(gallery,2,4,four[1]);
+  await page.keyboard.press("ArrowRight");await slide(gallery,3,4,four[2]);
+  failMedia=four[3];await gallery.getByRole("button",{name:"Next photo"}).tap();
+  await gallery.getByText("Photo 4 of 4",{exact:true}).waitFor();
+  await gallery.getByText("This photo couldn’t be loaded.",{exact:true}).waitFor();
+  assert.equal(await gallery.locator("img").count(),0);assert.ok(await gallery.getByRole("button",{name:"Next photo"}).isDisabled());
+  await gallery.getByRole("button",{name:"Previous photo"}).tap();await slide(gallery,3,4,four[2]);failMedia=null;
+  await page.keyboard.press("Escape");await gallery.waitFor({state:"hidden"});
+  await page.waitForTimeout(100);assert.equal(await page.evaluate(()=>scrollY),beforeScroll);
+  assert.equal(await page.evaluate(()=>document.activeElement?.getAttribute("aria-label")),"Enlarge photo 2 of 4");
+  // Close while a selected image request is in flight; no stale blob appears.
+  delayMedia=four[1];const delayedCount=fetched().length;await middle.tap();await gallery.waitFor();
+  for(let i=0;i<30&&fetched().length===delayedCount;i++)await delay(20);
+  await gallery.getByRole("button",{name:"Close photo gallery"}).tap();
+  await gallery.waitFor({state:"hidden"});await delay(600);assert.equal(await gallery.locator("img").count(),0);delayMedia=null;
+  // Quote uses the same ordered gallery, distinct from profile/single viewer.
+  await page.goto(base+"/p/"+galleryPosts.quote);await galleryButton(3,4,true).tap();
+  const quoted=page.getByRole("dialog",{name:"Quoted post photo gallery"});await quoted.waitFor();
+  await slide(quoted,3,4,four[2]);await quoted.getByRole("button",{name:"Next photo"}).tap();await slide(quoted,4,4,four[3]);await quoted.getByRole("button",{name:"Close photo gallery"}).tap();
+  await page.goto(base+"/p/"+galleryPosts.single);await page.getByRole("button",{name:"Enlarge photo",exact:true}).tap();
+  const one=page.getByRole("dialog",{name:"Post photo",exact:true});await one.waitFor();await one.locator("img").waitFor();
+  assert.equal(await one.getByRole("button",{name:"Next photo"}).count(),0);await one.getByRole("button",{name:"Close photo"}).tap();
+  // Review-filtered galleries only contain IDs the server actually authorizes.
+  const partialRequests=mediaRequests.length,partial=galleryMedia.partial;
+  await page.goto(base+"/p/"+galleryPosts.partial);await galleryButton(2,2).waitFor();
+  assert.equal(await page.locator(".photo-grid .post-photo-trigger").count(),2);
+  await galleryButton(2,2).tap();await slide(galleryDialog(),2,2,partial[2]);await galleryDialog().getByRole("button",{name:"Previous photo"}).tap();await slide(galleryDialog(),1,2,partial[0]);await galleryDialog().getByRole("button",{name:"Close photo gallery"}).tap();
+  assert.ok(!mediaRequests.slice(partialRequests).some(r=>[partial[1],partial[3]].includes(r.id)),"never request held-other images");
+  for(const kind of ["hidden","removed","blocked","private"]){
+    const n=mediaRequests.length;await page.goto(base+"/p/"+galleryPosts[kind]);await page.waitForTimeout(250);
+    assert.equal(await page.locator(".post-photo-gallery-viewer").count(),0);
+    assert.ok(!mediaRequests.slice(n).some(r=>galleryMedia[kind].includes(r.id)),"no unauthorized gallery media "+kind);
+  }
+  // Recheck permission for each selected slide: an authorized thumbnail can
+  // become inaccessible after another member is blocked.
+  await page.goto(base+"/p/"+galleryPosts.revocation);await galleryButton(1,2).tap();await slide(galleryDialog(),1,2,galleryMedia.revocation[0]);
+  const galleryCsrf=(await context.cookies(base)).find(c=>c.name==="nl_csrf")?.value;assert.ok(galleryCsrf);
+  const revoke=await context.request.post(base+"/api/users/approved/relate",{headers:{origin:base,"x-csrf-token":decodeURIComponent(galleryCsrf)},data:{action:"block"}});assert.equal(revoke.status(),200);
+  await galleryDialog().getByRole("button",{name:"Next photo"}).tap();await galleryDialog().getByText("This photo couldn’t be loaded.",{exact:true}).waitFor();assert.equal(await galleryDialog().locator("img").count(),0);await galleryDialog().getByRole("button",{name:"Close photo gallery"}).tap();
+  console.log("PASS: ordered multi-photo gallery, swipe/keyboard/buttons, focus/scroll, quote/single, no prefetch, failure/cancel, review and revoked access.");
   // Revoke access while the previously authorized thumbnail is visible.
   await page.goto(base+"/u/author");await trigger("author").waitFor();
   await page.waitForFunction(()=>!document.querySelector(".profile-avatar-trigger").disabled);

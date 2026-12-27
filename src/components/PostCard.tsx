@@ -12,6 +12,7 @@ import { usePostView } from "./usePostView";
 import type { Reaction, ReactionCounts } from "@/lib/reactions";
 import { ReactionButton } from "./ReactionButton";
 import { PostPhoto } from "./PostPhoto";
+import { PostPhotoGallery,orderedGalleryIds } from "./PostPhotoGallery";
 import { RichText, timeAgo } from "./RichText";
 import {publicLinkText,protectPublicLinks,PUBLIC_LINK_WARNING,PUBLIC_LINK_PLACEHOLDER} from "@/lib/public-link-privacy";
 import { SocialVideoCard } from "./SocialVideoCard";
@@ -400,7 +401,7 @@ export function PostCard({
         {post.giphyId ? <GiphyMedia key={post.giphyId} id={post.giphyId} /> : null}
         {post.mediaReviewStatus === "pending" && !post.removed ? <p className="small muted">Attachment awaiting safety review. Only the uploader and reviewers can see it.</p> : null}
         {post.mediaReviewStatus === "rejected" && !post.removed ? <p className="small muted">Attachment not approved for sharing.</p> : null}
-        {post.photoIds?.length ? <PostPhotoGrid ids={post.photoIds} /> : post.mediaId ? (
+        {!post.hidden&&!post.removed&&post.photoIds?.length ? <PostPhotoGrid key={(me?.id??"")+":"+post.photoIds.join(",")} ids={post.photoIds} /> : post.mediaId ? (
           <div className="media">
             <PostAttachment id={post.mediaId} kind={post.mediaKind} />
             {post.metadataStripped ? <div className="small muted" style={{ padding: "6px 10px" }}>Metadata stripped</div> : null}
@@ -437,7 +438,7 @@ export function PostCard({
               {post.quote.giphyId ? <GiphyMedia key={post.quote.giphyId} id={post.quote.giphyId} /> : null}
               {post.quote.mediaReviewStatus === "pending" ? <p className="small muted">Quoted attachment awaiting safety review.</p> : null}
               {post.quote.mediaReviewStatus === "rejected" ? <p className="small muted">Quoted attachment not approved for sharing.</p> : null}
-              {post.quote.photoIds?.length ? <PostPhotoGrid ids={post.quote.photoIds} quoted /> : post.quote.mediaId ? (
+              {post.quote.photoIds?.length ? <PostPhotoGrid key={(me?.id??"")+":"+post.quote.photoIds.join(",")} ids={post.quote.photoIds} quoted /> : post.quote.mediaId ? (
                 <div className="media">
                   <PostAttachment id={post.quote.mediaId} kind={post.quote.mediaKind} quoted />
                 </div>
@@ -517,9 +518,10 @@ export function PostCard({
 }
 
 function PostPhotoGrid({ids,quoted}:{ids:string[];quoted?:boolean}) {
-  return <div className={ids.length > 1 ? "photo-grid" : "media"}>
-    {ids.map((id,index) => <div key={id} className="photo-cell" aria-label={`Photo ${index+1} of ${ids.length}`}><PostAttachment id={id} kind="image" quoted={quoted} /></div>)}
-  </div>;
+  const visible=orderedGalleryIds(ids);
+  if(visible.length>1)return <PostPhotoGallery ids={visible} quoted={quoted}/>;
+  if(visible.length===1)return <div className="media"><PostAttachment id={visible[0]} kind="image" quoted={quoted}/></div>;
+  return null;
 }
 
 export function PostAttachment({ id, kind, quoted, reportId }: { id: string; kind?: string | null; quoted?: boolean; reportId?: string }) {

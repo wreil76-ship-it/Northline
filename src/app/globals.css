@@ -880,3 +880,13 @@ a.notification-actor:focus-visible, a.notification-description:focus-visible { o
 .jukebox-listening-scroll { flex:1 1 0; min-height:0; overflow-y:auto; overscroll-behavior:contain; -webkit-overflow-scrolling:touch; scroll-padding:8px; }
 .jukebox-listening-scroll .topbar { position:static; }
 .jukebox-discussion { padding-top:12px; }
+
+/* Separate post galleries; single photos/profile avatars keep their viewer. */
+.post-photo-gallery-viewer[open] { grid-template-rows:auto minmax(0,1fr) auto; }
+.gallery-viewer-bar { justify-content:space-between; align-items:center; font-weight:600; }
+.gallery-photo-stage { min-height:0; touch-action:pan-y pinch-zoom; user-select:none; }
+.gallery-photo-stage img { pointer-events:none; }
+.gallery-viewer-actions { display:flex; justify-content:space-between; gap:12px; padding:8px 12px; }
+.gallery-viewer-actions .ghost { color:white; border-color:#777; background:#222; min-width:96px; }
+.gallery-viewer-actions .ghost:disabled { opacity:.4; }
+.gallery-viewer-actions .ghost:focus-visible { outline:2px solid white; outline-offset:2px; }
