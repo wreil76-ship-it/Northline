@@ -5,7 +5,7 @@ import {stripTypeScriptTypes} from "node:module";
 import {pathToFileURL} from "node:url";
 import {PGlite} from "@electric-sql/pglite";
 import {randomUUID,randomBytes,createHash} from "node:crypto";
-import {mkdtemp,readdir,readFile,rm} from "node:fs/promises";
+import {mkdtemp,readdir,readFile,writeFile,rm} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {join,resolve} from "node:path";
 import {spawn} from "node:child_process";
@@ -60,6 +60,51 @@ assert.equal(await resolveFacebookShare(short,async(_url,opts)=>opts.method==="H
 assert.equal(await resolveFacebookShare(short,async(_url,opts)=>opts.method==="HEAD"
   ?new Response(null,{status:302,headers:{location:canonical}})
   :Response.json({error:{message:"not public"}},{status:400})),null);
+
+const reelShort="https://www.facebook.com/share/r/ReelFallback123/?mibextid=ignored";
+const reelCanonical="https://www.facebook.com/reel/123456789012346/";
+// Facebook Reel regression: oembed_video returns a generic HTTP 500 (OAuth
+// code 1), but oembed_post provides an official post iframe for the same reel.
+const genericError={error:{type:"OAuthException",code:1,message:"An unknown error has occurred."}};
+const reelMeta=(kind="post",href=reelCanonical,host="www.facebook.com")=>({provider_name:"Facebook",type:"rich",html:'<iframe src="https://'+host+'/plugins/'+kind+'.php?width=552&amp;height=500&amp;href='+encodeURIComponent(href)+'"></iframe>'});
+const reelCalls=[];
+const reelResult=await resolveFacebookShare(reelShort,async(u,o)=>{
+  reelCalls.push(u);assert.equal(o.redirect,"manual");assert.equal(o.credentials,"omit");assert.equal(o.referrerPolicy,"no-referrer");
+  if(o.method==="HEAD"){assert.equal(u,"https://www.facebook.com/share/r/ReelFallback123/");return new Response(null,{status:302,headers:{location:reelCanonical+"?rdid=strip-me"}});}
+  const parsed=new URL(u);assert.equal(parsed.origin,"https://graph.facebook.com");assert.equal(parsed.searchParams.get("url"),reelCanonical);
+  assert.equal(parsed.searchParams.get("omitscript"),"true");assert.equal(parsed.searchParams.get("useiframe"),"true");
+  if(parsed.pathname==="/v27.0/oembed_video")return Response.json(genericError,{status:500});
+  assert.equal(parsed.pathname,"/v27.0/oembed_post");return Response.json(reelMeta());
+});
+assert.equal(reelCalls.length,3);assert.equal(reelResult.url,reelCanonical);
+assert.equal(new URL(reelResult.frame).pathname,"/plugins/video.php");
+assert.equal(new URL(reelResult.frame).searchParams.get("href"),reelCanonical);
+assert.equal(new URL(reelResult.frame).searchParams.get("autoplay"),"false");
+assert.ok(!reelResult.post&&!reelResult.short,"the canonical URL-only native/web contract is unchanged");
+// A normal official video result remains preferred and does not trigger a second metadata request.
+let normalCalls=0;
+const normalReel=await resolveFacebookShare(reelShort,async(_u,o)=>{normalCalls++;return o.method==="HEAD"?new Response(null,{status:302,headers:{location:reelCanonical}}):Response.json(reelMeta("video"));});
+assert.equal(normalCalls,2);assert.equal(normalReel.url,reelCanonical);
+// Never try another endpoint after explicit content/auth/rate-limit responses,
+// invalid video metadata, non-generic 500, or non-reel URLs.
+for(const [status,payload] of [
+  [400,genericError],[401,genericError],[403,genericError],[404,genericError],[410,genericError],[429,genericError],[503,genericError],
+  [500,{error:{type:"OAuthException",code:1,message:"Access denied"}}],
+  [500,{error:{type:"OAuthException",code:100,message:"Invalid permissions"}}],
+  [500,{error:{...genericError.error,error_subcode:33}}],[500,{error:{...genericError.error,error_user_msg:"This content is restricted"}}],
+  [500,null],[500,{error:{type:"OAuthException",code:1,message:"x".repeat(66000)}}],
+  [200,reelMeta("video","https://www.facebook.com/reel/1/")]
+]){
+  let count=0;assert.equal(await resolveFacebookShare(reelShort,async(_u,o)=>{count++;return o.method==="HEAD"?new Response(null,{status:302,headers:{location:reelCanonical}}):Response.json(payload,{status});}),null);
+  assert.equal(count,2,"no alternate endpoint after explicit denial/invalid metadata");
+}
+let nonReelCalls=0;assert.equal(await resolveFacebookShare(short,async(_u,o)=>{nonReelCalls++;return o.method==="HEAD"?new Response(null,{status:302,headers:{location:"https://www.facebook.com/video.php?v=123"}}):Response.json(genericError,{status:500});}),null);assert.equal(nonReelCalls,2);
+// Alternate metadata still has to point to the exact verified canonical reel on the official Facebook post plugin.
+for(const bad of [reelMeta("post","https://www.facebook.com/reel/1/"),reelMeta("post",reelCanonical,"facebook.com.evil.invalid"),reelMeta("video"),{...reelMeta(),provider_name:"Other"},{...reelMeta(),type:"photo"},{provider_name:"Facebook",html:"x".repeat(66000)},null]){
+  let count=0;const value=await resolveFacebookShare(reelShort,async(u,o)=>{count++;if(o.method==="HEAD")return new Response(null,{status:302,headers:{location:reelCanonical}});return new URL(u).pathname==="/v27.0/oembed_video"?Response.json(genericError,{status:500}):Response.json(bad);});
+  assert.equal(value,null);assert.equal(count,3);
+}
+let deniedAlternate=0;assert.equal(await resolveFacebookShare(reelShort,async(u,o)=>{deniedAlternate++;if(o.method==="HEAD")return new Response(null,{status:302,headers:{location:reelCanonical}});return new URL(u).pathname==="/v27.0/oembed_video"?Response.json(genericError,{status:500}):Response.json({error:{message:"not public"}},{status:403});}),null);assert.equal(deniedAlternate,3);
 
 // TikTok's documented /player/v1/{post_id} URL, consent-independent parsing only.
 for(const u of [tt,tt+"?playlist=not-forwarded&tracking=synthetic-only",tt.replace("www.","")+"/"]){
@@ -172,7 +217,31 @@ const port=socket.address().port;await new Promise(done=>socket.close(done));
 const base="http://127.0.0.1:"+port;
 const env={...process.env,DATA_DIR:dir,PORT:String(port),NEXT_TELEMETRY_DISABLED:"1",GIVER_APNS_ENABLED:"0",GIVER_ADULT_ELIGIBILITY:"0",PASSWORD_EMAIL_RECOVERY_ENABLED:"0"};
 for(const key of ["DATABASE_URL","FLY_APP_NAME","CURSOR_APP_ID","GIVER_APNS_PRIVATE_KEY","RESEND_API_KEY","GIPHY_WEB_KEY"])delete env[key];
-const app=spawn(process.execPath,[resolve("node_modules/next/dist/bin/next"),"start","--port",String(port),"--hostname","127.0.0.1"],{env,stdio:["ignore","pipe","pipe"]});
+// Test-only preloader: intercept every server-side provider request and deny
+// unexpected remote requests. No real content, provider media or credentials.
+const fixturePath=join(dir,"provider-fixture.mjs"), countPath=join(dir,"provider-count");
+await writeFile(countPath,"");
+await writeFile(fixturePath,`
+import {appendFileSync} from "node:fs";
+const original=globalThis.fetch;
+globalThis.fetch=async(input,init)=>{
+ const u=new URL(typeof input==="string"?input:input.url??input.href);
+ if(u.hostname==="127.0.0.1"||u.hostname==="localhost")return original(input,init);
+ appendFileSync(${JSON.stringify(countPath)},"1");
+ const opts=init??{};
+ if(opts.credentials!=="omit"||opts.redirect!=="manual"||opts.referrerPolicy!=="no-referrer")throw new Error("unsafe synthetic request");
+ const canonical=${JSON.stringify(reelCanonical)},tt=${JSON.stringify(tt)};
+ if(u.origin==="https://www.facebook.com"&&u.pathname==="/share/r/ComposerFixture123/"&&!u.search&&opts.method==="HEAD")return new Response(null,{status:302,headers:{location:canonical+"?rdid=not-forwarded"}});
+ if(u.origin==="https://graph.facebook.com"&&u.searchParams.get("url")===canonical&&opts.method==="GET"){
+   if(u.pathname==="/v27.0/oembed_video")return Response.json({error:{type:"OAuthException",code:1,message:"An unknown error has occurred."}},{status:500});
+   if(u.pathname==="/v27.0/oembed_post")return Response.json({provider_name:"Facebook",type:"rich",html:'<iframe src="https://www.facebook.com/plugins/post.php?href='+encodeURIComponent(canonical)+'"></iframe>'});
+ }
+ if(u.origin==="https://vm.tiktok.com"&&u.pathname==="/ComposerTt123/"&&!u.search&&opts.method==="HEAD")return new Response(null,{status:302,headers:{location:tt+"?tracking=strip"}});
+ if(u.origin==="https://www.tiktok.com"&&u.pathname==="/oembed"&&u.searchParams.get("url")===tt&&opts.method==="GET")return Response.json({provider_name:"TikTok",type:"video",html:'<iframe src="https://www.tiktok.com/player/v1/${ttId}"></iframe>'});
+ return new Response(null,{status:403});
+};`);
+const providerCount=async()=> (await readFile(countPath,"utf8")).length;
+const app=spawn(process.execPath,["--import",fixturePath,resolve("node_modules/next/dist/bin/next"),"start","--port",String(port),"--hostname","127.0.0.1"],{env,stdio:["ignore","pipe","pipe"]});
 let log="",browser;app.stdout.on("data",x=>log+=x);app.stderr.on("data",x=>log+=x);
 try{
   let healthy=false;for(let n=0;n<150;n++){try{healthy=(await fetch(base+"/api/health")).ok;if(healthy)break;}catch{}await new Promise(r=>setTimeout(r,200));}assert.ok(healthy);
@@ -284,6 +353,42 @@ try{
   const staffEvidence=await staff.request.get(base+"/api/moderation");assert.equal(staffEvidence.status(),200);assert.ok((await staffEvidence.text()).includes("SyntheticShare123"));await staff.close();
   const owner=await browser.newContext();await owner.addCookies([{name:"nl_session",value:tokens.author,url:base}]);
   const exported=await owner.request.get(base+"/api/export");assert.equal(exported.status(),200);assert.ok((await exported.text()).includes("SyntheticShare123"));await owner.close();
+  // Compose-time flow: no consent before explicit click, no raw token persisted,
+  // unsupported/private links fail closed, exact canonical provider metadata only.
+  const conversionEndpoint=base+"/api/share/convert";
+  const requestConversion=(data,extraHeaders=headers)=>context.request.post(conversionEndpoint,{headers:extraHeaders,data});
+  const composeRaw="https://www.facebook.com/share/r/ComposerFixture123/?mibextid=do-not-forward";
+  assert.equal(await providerCount(),0,"no server provider requests before conversion consent");
+  for(const data of [{url:composeRaw},{consent:false,url:composeRaw},{consent:true,url:"https://evil.invalid/share/r/ComposerFixture123/"},{consent:true,url:"https://www.facebook.com/share/p/ComposerFixture123/"},{consent:true,url:"https://www.instagram.com/share/reel/ComposerFixture123/"}]){
+    const res=await requestConversion(data);assert.equal(res.status(),400);assert.ok(!(await res.text()).includes("ComposerFixture123"));
+  }
+  assert.equal((await requestConversion({consent:true,url:composeRaw},{origin:base})).status(),403);
+  assert.equal(await providerCount(),0);
+  await open("fb");
+  const replyInput=page.getByRole("textbox",{name:"Write a reply"});
+  await replyInput.waitFor();
+  await replyInput.fill("Synthetic reply "+composeRaw);
+  const convertButton=page.getByRole("button",{name:"Convert Facebook link privately"});
+  await convertButton.waitFor();
+  assert.equal(await providerCount(),0);
+  assert.ok(await page.getByRole("button",{name:"Reply",exact:true}).last().isDisabled());
+  await convertButton.click();
+  await page.getByText("Direct public link ready. Review it before posting.").waitFor();
+  assert.equal(await replyInput.inputValue(),"Synthetic reply "+reelCanonical);
+  assert.equal(await providerCount(),3);
+  assert.ok(!(await page.locator("body").innerText()).includes("ComposerFixture123"));
+  // API result returns canonical URL alone and makes no persistent cache.
+  const success=await requestConversion({consent:true,url:composeRaw});assert.equal(success.status(),200);
+  assert.deepEqual(await success.json(),{url:reelCanonical});assert.equal(await providerCount(),6);
+  const tick=await requestConversion({consent:true,url:"https://vm.tiktok.com/ComposerTt123/?_t=ignored"});
+  assert.deepEqual(await tick.json(),{url:tt});assert.equal(await providerCount(),8);
+  const refused=await requestConversion({consent:true,url:"https://www.facebook.com/share/r/Unavailable123/"});
+  assert.deepEqual(await refused.json(),{url:null});assert.equal(await providerCount(),9);
+  // Posting the clean draft is allowed; the original raw token cannot be written.
+  const cleanReply=await context.request.post(base+"/api/posts",{headers,data:{body:await replyInput.inputValue(),replyToId:posts.fb,confirmPii:true}});
+  assert.equal(cleanReply.status(),201,await cleanReply.text());assert.ok(!(await cleanReply.text()).includes("ComposerFixture123"));
+  for(let n=0;n<4;n++)assert.deepEqual(await (await requestConversion({consent:true,url:"https://www.facebook.com/share/r/Unavailable123/"})).json(),{url:null});
+  const limited=await requestConversion({consent:true,url:composeRaw});assert.equal(limited.status(),429);assert.ok(limited.headers()["retry-after"]);assert.equal(await providerCount(),13);
   await open("mobileRedirect");
   const redirected=page.getByRole("region",{name:"Facebook shared content"});await redirected.getByRole("button",{name:"Load Facebook video"}).tap();
   await page.frameLocator("iframe[title='Facebook embedded content']").getByText("Mobile redirect succeeded (no remote video)").waitFor();
