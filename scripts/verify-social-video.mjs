@@ -91,6 +91,7 @@ for(const [status,payload] of [
   [400,genericError],[401,genericError],[403,genericError],[404,genericError],[410,genericError],[429,genericError],[503,genericError],
   [500,{error:{type:"OAuthException",code:1,message:"Access denied"}}],
   [500,{error:{type:"OAuthException",code:100,message:"Invalid permissions"}}],
+  [500,{error:{...genericError.error,error_subcode:33}}],[500,{error:{...genericError.error,error_user_msg:"This content is restricted"}}],
   [500,null],[500,{error:{type:"OAuthException",code:1,message:"x".repeat(66000)}}],
   [200,reelMeta("video","https://www.facebook.com/reel/1/")]
 ]){
@@ -99,7 +100,7 @@ for(const [status,payload] of [
 }
 let nonReelCalls=0;assert.equal(await resolveFacebookShare(short,async(_u,o)=>{nonReelCalls++;return o.method==="HEAD"?new Response(null,{status:302,headers:{location:"https://www.facebook.com/video.php?v=123"}}):Response.json(genericError,{status:500});}),null);assert.equal(nonReelCalls,2);
 // Alternate metadata still has to point to the exact verified canonical reel on the official Facebook post plugin.
-for(const bad of [reelMeta("post","https://www.facebook.com/reel/1/"),reelMeta("post",reelCanonical,"facebook.com.evil.invalid"),reelMeta("video"),{...reelMeta(),provider_name:"Other"},{provider_name:"Facebook",html:"x".repeat(66000)},null]){
+for(const bad of [reelMeta("post","https://www.facebook.com/reel/1/"),reelMeta("post",reelCanonical,"facebook.com.evil.invalid"),reelMeta("video"),{...reelMeta(),provider_name:"Other"},{...reelMeta(),type:"photo"},{provider_name:"Facebook",html:"x".repeat(66000)},null]){
   let count=0;const value=await resolveFacebookShare(reelShort,async(u,o)=>{count++;if(o.method==="HEAD")return new Response(null,{status:302,headers:{location:reelCanonical}});return new URL(u).pathname==="/v27.0/oembed_video"?Response.json(genericError,{status:500}):Response.json(bad);});
   assert.equal(value,null);assert.equal(count,3);
 }

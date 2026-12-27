@@ -31,7 +31,8 @@ function verifiedOfficialFrame(html:unknown,expected:SocialVideo,kind:"post"|"vi
 function genericVideoUnknownError(body:Record<string,unknown>|null):boolean{
   const value=body?.error;if(!value||typeof value!=="object"||Array.isArray(value))return false;
   const error=value as Record<string,unknown>;
-  return error.type==="OAuthException"&&error.code===1&&typeof error.message==="string"&&
+  return error.type==="OAuthException"&&error.code===1&&error.error_subcode===undefined&&
+    error.error_user_title===undefined&&error.error_user_msg===undefined&&typeof error.message==="string"&&
     /^An unknown error has occurred\.?$/i.test(error.message.trim());
 }
 export async function resolveFacebookShare(raw:string,fetcher:Fetcher=fetch):Promise<SocialVideo|null>{
@@ -64,7 +65,7 @@ export async function resolveFacebookShare(raw:string,fetcher:Fetcher=fetch):Pro
     const failure=await boundedJson(result,true);
     if(!genericVideoUnknownError(failure))return null;
     const alternate=await boundedJson(await fetcher(metadataUrl("oembed_post"),requestOptions("GET")));
-    if(alternate?.provider_name!=="Facebook"||!verifiedOfficialFrame(alternate.html,candidate,"post"))return null;
+    if(alternate?.provider_name!=="Facebook"||alternate.type!=="rich"||!verifiedOfficialFrame(alternate.html,candidate,"post"))return null;
     // The confirmed official post embed points at the same public reel. Its
     // official mobile post plugin redirects to the video player; return the
     // canonical reel for the existing web/iPhone/Android video player contract.
