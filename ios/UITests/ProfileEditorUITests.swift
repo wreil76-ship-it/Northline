@@ -161,6 +161,50 @@ final class ProfileEditorUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Follow request approved."].waitForExistence(timeout:15))
         XCTAssertFalse(approve.exists)
     }
+    @MainActor func testJukeboxManualApplePlayerStaysVisibleWithDiscussionAndPresence() {
+        let app=XCUIApplication()
+        app.launchArguments=["--giver-preview","--giver-preview-jukebox-apple"]
+        app.launch()
+        let cabins=app.buttons.matching(NSPredicate(format:"label CONTAINS %@","Cabins")).firstMatch
+        XCTAssertTrue(cabins.waitForExistence(timeout:20))
+        cabins.tap()
+        let jukebox=app.buttons.matching(NSPredicate(format:"label CONTAINS %@","The Jukebox")).firstMatch
+        XCTAssertTrue(jukebox.waitForExistence(timeout:15))
+        jukebox.tap()
+        let presence=app.staticTexts["jukebox-presence-count"].firstMatch
+        XCTAssertTrue(presence.waitForExistence(timeout:15))
+        XCTAssertEqual(presence.label,"Approximately 3 active in Jukebox")
+        let load=app.buttons["load-apple-music-player"].firstMatch
+        XCTAssertTrue(load.waitForExistence(timeout:15))
+        XCTAssertFalse(app.webViews.staticTexts["Synthetic Apple Music player (no remote audio)"].exists)
+        if !load.isHittable {app.swipeUp()}
+        load.tap()
+        let player=app.webViews.staticTexts["Synthetic Apple Music player (no remote audio)"].firstMatch
+        XCTAssertTrue(player.waitForExistence(timeout:15))
+        let originalY=player.frame.minY
+        XCTAssertTrue(app.staticTexts["jukebox-discussion-title"].waitForExistence(timeout:15))
+        app.swipeUp()
+        XCTAssertTrue(player.exists && player.isHittable)
+        XCTAssertEqual(player.frame.minY,originalY,accuracy:6)
+        let direct=app.staticTexts.containing(NSPredicate(format:"label CONTAINS %@","Direct reply fixture")).firstMatch
+        if !direct.exists {app.swipeUp()}
+        XCTAssertTrue(direct.waitForExistence(timeout:8))
+        XCTAssertFalse(app.staticTexts.containing(NSPredicate(format:"label CONTAINS %@","Unrelated reply fixture")).firstMatch.exists)
+        let reply=app.textViews["Reply text"].firstMatch
+        for _ in 0..<2 where !reply.isHittable {app.swipeDown()}
+        XCTAssertTrue(reply.isHittable)
+        reply.tap();reply.typeText("A synthetic Jukebox reply")
+        let publish=app.buttons["publish-public-draft"].firstMatch
+        if !publish.isHittable {app.swipeUp()}
+        XCTAssertTrue(publish.isHittable)
+        publish.tap()
+        let posted=app.staticTexts.containing(NSPredicate(format:"label CONTAINS %@","A synthetic Jukebox reply")).firstMatch
+        if !posted.exists {app.swipeUp()}
+        XCTAssertTrue(posted.waitForExistence(timeout:15))
+        XCTAssertTrue(player.exists)
+        app.buttons["apple-music-close"].tap()
+        XCTAssertTrue(player.waitForNonExistence(timeout:10))
+    }
     @MainActor func testFourPhotoGalleryStartsAtTappedIndexAndKeepsFeedPosition() {
         let app = XCUIApplication()
         app.launchArguments = ["--giver-preview","--giver-preview-photo-gallery"]

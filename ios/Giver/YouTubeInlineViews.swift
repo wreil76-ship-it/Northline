@@ -79,6 +79,7 @@ import UIKit
                 if value != token { approvalTask?.cancel(); approvalTask = nil; approved = false; loading = false; automatic = false }
                 if value == nil { considerAutoplay() }
             }
+            .onChange(of:model.activeAppleMusicCard) { _,value in if value == nil { considerAutoplay() } }
             .onChange(of: scenePhase) { _, value in
                 if value != .active { attempted = true; close() }
             }
@@ -112,20 +113,21 @@ import UIKit
         guard YouTubeAutoplayPolicy.canStart(consented: model.youtubeAutoplayConsent,
                 permitted: model.youtubeEmbedsAvailable, onHome: automaticConsentAvailable,
                 visible: viewVisible, active: scenePhase == .active,
-                slotFree: model.activeYouTubeCard == nil && model.activeSocialVideoCard == nil, attempted: attempted, reduceMotion: reduceMotion) else { return }
+                slotFree: model.activeYouTubeCard == nil && model.activeSocialVideoCard == nil && model.activeAppleMusicCard == nil, attempted: attempted, reduceMotion: reduceMotion) else { return }
         attempted = true
         requestPlayer(autoplay: true)
     }
     private func requestPlayer(autoplay: Bool = false) {
         guard model.youtubeEmbedsAvailable, !loading, scenePhase == .active,
               let accountID = model.member?.id else { return }
-        if autoplay && (!wantsAutomatic || !viewVisible || model.activeYouTubeCard != nil || model.activeSocialVideoCard != nil) { return }
+        if autoplay && (!wantsAutomatic || !viewVisible || model.activeYouTubeCard != nil || model.activeSocialVideoCard != nil || model.activeAppleMusicCard != nil) { return }
         automatic = autoplay; attempted = true
         errorText = nil
         approved = false
         loading = true
         model.activeSocialVideoCard = nil
         model.activeYouTubeCard = token
+        model.activeAppleMusicCard = nil
         approvalTask?.cancel()
         approvalTask = Task {
             defer {

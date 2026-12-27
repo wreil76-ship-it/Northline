@@ -95,6 +95,7 @@ import UIKit
         .onChange(of: model.activeYouTubeCard) { _, value in
             if value == nil { considerAutomatic() }
         }
+        .onChange(of:model.activeAppleMusicCard) { _,value in if value == nil { considerAutomatic() } }
         .onChange(of: scenePhase) { _, value in
             if value != .active { attempted = true; close() }
         }
@@ -106,18 +107,19 @@ import UIKit
     private func considerAutomatic() {
         guard SocialVideoLoadPolicy.canAutoLoad(consented: wantsAutomatic, visible: visible,
                 active: scenePhase == .active,
-                slotFree: model.activeSocialVideoCard == nil && model.activeYouTubeCard == nil,
+                slotFree: model.activeSocialVideoCard == nil && model.activeYouTubeCard == nil && model.activeAppleMusicCard == nil,
                 attempted: attempted, reduceMotion: reduceMotion) else { return }
         requestPlayer(automatic: true)
     }
     private func requestPlayer(automatic: Bool = false) {
         guard !video.short, model.member != nil, model.member?.agePolicy?.restricted != true,
               scenePhase == .active, allowAutomatic else { return }
-        if automatic && (!wantsAutomatic || !visible || model.activeSocialVideoCard != nil || model.activeYouTubeCard != nil) { return }
+        if automatic && (!wantsAutomatic || !visible || model.activeSocialVideoCard != nil || model.activeYouTubeCard != nil || model.activeAppleMusicCard != nil) { return }
         self.automatic = automatic; attempted = true
         errorText = nil
         model.activeYouTubeCard = nil
         model.activeSocialVideoCard = token
+        model.activeAppleMusicCard = nil
     }
     private func close() {
         automatic = false
@@ -223,5 +225,112 @@ private struct SocialVideoVisibility: ViewModifier {
             if (error as NSError).code != NSURLErrorCancelled { showFailure() }
         }
         func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { showFailure() }
+    }
+}
+
+
+/// The explicitly selected individual Apple Music player stays visible in
+/// Jukebox; the queue clock does not start, switch, seek or synchronize it.
+@MainActor struct AppleMusicPinnedView:View {
+    let embed:AppleMusicEmbed
+    let title:String
+    let height:CGFloat
+    let close:()->Void
+    @State private var reloadID=UUID()
+    @State private var failed=false
+    var body:some View {
+        VStack(alignment:.leading,spacing:5) {
+            HStack(spacing:8) {
+                Text("Apple Music · " + title).font(.subheadline.bold()).lineLimit(1)
+                Spacer(minLength:0)
+                Link("Open ↗",destination:embed.source).font(.caption.bold()).frame(minHeight:44)
+                    .accessibilityLabel("Listen on Apple Music")
+                Button("Retry") { failed=false;reloadID=UUID() }.font(.caption).frame(minHeight:44)
+                    .accessibilityIdentifier("apple-music-retry")
+                Button("Close",action:close).font(.caption.bold()).frame(minHeight:44)
+                    .accessibilityIdentifier("apple-music-close")
+                    .accessibilityLabel("Close Apple Music player")
+            }
+            if failed {
+                Text("Apple’s player could not load. Use Open Apple Music instead.").font(.caption).foregroundStyle(GiverColors.muted)
+            } else {
+                OfficialAppleMusicPlayer(embed:embed,failed:{failed=true})
+                    .id(reloadID).frame(height:height)
+                    .accessibilityIdentifier("apple-music-embedded-player")
+            }
+        }.padding(8).background(GiverColors.panel)
+            .accessibilityIdentifier("pinned-apple-music-player")
+    }
+}
+
+@MainActor private struct OfficialAppleMusicPlayer:UIViewRepresentable {
+    let embed:AppleMusicEmbed
+    let failed:()->Void
+    func makeCoordinator()->Coordinator {Coordinator(embed:embed,failed:failed)}
+    func makeUIView(context:Context)->WKWebView {
+        let configuration=WKWebViewConfiguration()
+        configuration.websiteDataStore = .nonPersistent()
+        configuration.allowsInlineMediaPlayback=true
+        configuration.mediaTypesRequiringUserActionForPlayback = .all
+        configuration.allowsPictureInPictureMediaPlayback=false
+        configuration.preferences.javaScriptCanOpenWindowsAutomatically=false
+        let webView=WKWebView(frame:.zero,configuration:configuration)
+        webView.navigationDelegate=context.coordinator;webView.uiDelegate=context.coordinator
+        webView.scrollView.isScrollEnabled=false
+        let html:String
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("--giver-preview-jukebox-apple") {
+            html="<html><body>Synthetic Apple Music player (no remote audio)</body></html>"
+        } else {html=embed.playerHTML}
+        #else
+        html=embed.playerHTML
+        #endif
+        // WebKit locally supplies the shell response; no Giv'er cookie/session
+        // or request is attached to the provider iframe.
+        webView.loadSimulatedRequest(URLRequest(url:AppleMusicEmbed.shellURL),responseHTML:html)
+        return webView
+    }
+    func updateUIView(_ webView:WKWebView,context:Context) {context.coordinator.failed=failed}
+    static func dismantleUIView(_ webView:WKWebView,coordinator:Coordinator) {
+        webView.navigationDelegate=nil;webView.uiDelegate=nil
+        webView.setAllMediaPlaybackSuspended(true,completionHandler:nil)
+        webView.stopLoading();webView.loadHTMLString("",baseURL:nil)
+    }
+    @MainActor final class Coordinator:NSObject,WKNavigationDelegate,WKUIDelegate {
+        let embed:AppleMusicEmbed
+        var failed:()->Void
+        private var shellAction=false
+        private var shellCommitted=false
+        private var reported=false
+        init(embed:AppleMusicEmbed,failed:@escaping()->Void){self.embed=embed;self.failed=failed}
+        func webView(_ webView:WKWebView,decidePolicyFor navigationAction:WKNavigationAction,
+                     decisionHandler:@escaping(WKNavigationActionPolicy)->Void){
+            guard let frame=navigationAction.targetFrame,let url=navigationAction.request.url else{decisionHandler(.cancel);return}
+            if frame.isMainFrame {
+                let allowed = !shellAction && !shellCommitted && url == AppleMusicEmbed.shellURL
+                if allowed {shellAction=true}
+                decisionHandler(allowed ? .allow : .cancel)
+            } else {decisionHandler(embed.allowsChildNavigation(url) ? .allow : .cancel)}
+        }
+        func webView(_ webView:WKWebView,decidePolicyFor navigationResponse:WKNavigationResponse,
+                     decisionHandler:@escaping(WKNavigationResponsePolicy)->Void){
+            guard let url=navigationResponse.response.url else{decisionHandler(.cancel);return}
+            let allowed=navigationResponse.isForMainFrame ? (!shellCommitted && url == AppleMusicEmbed.shellURL) : embed.allowsChildNavigation(url)
+            decisionHandler(allowed ? .allow : .cancel)
+        }
+        func webView(_ webView:WKWebView,didCommit navigation:WKNavigation!){shellCommitted=true}
+        func webView(_ webView:WKWebView,createWebViewWith configuration:WKWebViewConfiguration,
+                     for navigationAction:WKNavigationAction,windowFeatures:WKWindowFeatures)->WKWebView?{nil}
+        func webView(_ webView:WKWebView,requestMediaCapturePermissionFor origin:WKSecurityOrigin,
+                     initiatedByFrame frame:WKFrameInfo,type:WKMediaCaptureType,
+                     decisionHandler:@escaping(WKPermissionDecision)->Void){decisionHandler(.deny)}
+        private func showFailure(_ error:Error?=nil){
+            if let error,(error as NSError).code == NSURLErrorCancelled{return}
+            guard !reported else{return};reported=true
+            DispatchQueue.main.async{self.failed()}
+        }
+        func webView(_ webView:WKWebView,didFailProvisionalNavigation navigation:WKNavigation!,withError error:Error){showFailure(error)}
+        func webView(_ webView:WKWebView,didFail navigation:WKNavigation!,withError error:Error){showFailure(error)}
+        func webViewWebContentProcessDidTerminate(_ webView:WKWebView){showFailure()}
     }
 }
