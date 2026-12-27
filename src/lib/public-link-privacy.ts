@@ -33,6 +33,14 @@ function trimSuffix(token:string):[string,string]{
   }
   return [token.slice(0,end),token.slice(end)];
 }
+// Share the same link boundaries with the compose-time conversion affordance.
+// This returns draft-only text spans and never follows a link.
+export function publicLinkSpans(text:string){
+  return Array.from(text.matchAll(LINK),match=>{
+    const [raw]=trimSuffix(match[0]);
+    return {index:match.index!,raw};
+  });
+}
 function belongs(host:string,root:string):boolean{return host===root||host.endsWith("."+root);}
 function directURL(raw:string):URL|null{
   try{return new URL(/^https?:\/\//i.test(raw)?raw:raw.startsWith("//")?"https:"+raw:"https://"+raw);}

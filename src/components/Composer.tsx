@@ -184,12 +184,16 @@ export function Composer({
         body={body}
         onChange={(value) => {
           setBody(value);setConversionStatus("");
-          if (pii.length) { setPii([]); setError(""); }
+          if (pii.length) setPii([]);
+          if (error) setError("");
         }}
         placeholder={replyToId ? "Write a reply" : quote ? "Add your comment" : "What’s the word, eh?"}
       />
+      {convertible?<section className="small" aria-label="Privately convert sharing link">
+        <p>{CONVERSION_CONSENT}</p>
+        <button type="button" className="primary" disabled={busy||converting} onClick={convertShare}>{converting?"Checking public link…":`Convert ${convertible.provider} link privately`}</button>
+      </section>:null}
       {blockedLink?<p className="small muted" role="alert">{PUBLIC_LINK_WARNING}</p>:null}
-      {convertible?<div className="small"><p>{CONVERSION_CONSENT}</p><button type="button" className="ghost" disabled={busy||converting} onClick={convertShare}>{converting?"Checking public link…":`Convert ${convertible.provider} link privately`}</button></div>:null}
       {conversionStatus?<p role="status" className="small muted">{conversionStatus}</p>:null}
       {gif ? <div className="media">
         <GiphyMedia key={String(gif.id)} id={String(gif.id)} selected={gif} />
