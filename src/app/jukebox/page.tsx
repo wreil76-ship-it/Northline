@@ -1,17 +1,22 @@
 "use client";
 import Link from "next/link";
-import { useEffect,useState,useRef } from "react";
+import { useEffect,useState,useRef,useCallback } from "react";
+import { AppleMusicInlinePlayer } from "@/components/AppleMusicInlinePlayer";
+import { appleMusicEmbedURL } from "@/lib/apple-music-embed";
 import { useMe } from "@/components/AppFrame";
 import { api } from "@/lib/client";
 import { PostCard, addReplyCount, updatePostList, type Post } from "@/components/PostCard";
 import type { Cabin } from "@/lib/cabins";
 type Track={title:string;artist:string;link:string;provider:string;startsAt:string;endsAt:string;post:Post};
 type Inbox={cabin:Cabin;tracks:Track[];serverTime:string};
+const appleKey=(t:Track)=>t.post.id+"|"+t.link;
 function Room() {
   const [inbox,setInbox]=useState<Inbox|null>(null),[error,setError]=useState("");
   const [busy,setBusy]=useState(false),[revision,setRevision]=useState(0);
   const [title,setTitle]=useState(""),[artist,setArtist]=useState(""),[link,setLink]=useState(""),[comment,setComment]=useState("");
   const [notice,setNotice]=useState("");
+  const [activeApple,setActiveApple]=useState<string|null>(null);
+  const closeApple=useCallback((key:string)=>setActiveApple(current=>current===key?null:current),[]);
   const mounted=useRef(true);
   useEffect(()=>{mounted.current=true;return()=>{mounted.current=false}},[]);
   useEffect(()=>{
@@ -43,6 +48,7 @@ function Room() {
     }catch(e){if(mounted.current)setError((e as Error).message)}
     finally{if(mounted.current)setBusy(false)}
   }
+  useEffect(()=>{if(activeApple&&!inbox?.tracks.some(t=>appleKey(t)===activeApple&&!t.post.hidden&&!t.post.removed))setActiveApple(null);},[inbox,activeApple]);
   const now=inbox?Date.parse(inbox.serverTime):0;
   const future=inbox?.tracks.filter(t=>Date.parse(t.endsAt)>now)??[];
   const current=future.find(t=>Date.parse(t.startsAt)<=now);
@@ -53,15 +59,18 @@ function Room() {
     setInbox(old=>old?{...old,tracks:old.tracks.map(t=>({...t,post:addReplyCount(t.post,next.replyToId??"")}))}:old)
   }
   function card(t:Track) {
+    const appleFrame=t.provider==="Apple Music"&&!t.post.hidden&&!t.post.removed?appleMusicEmbedURL(t.link):null;
+    const key=appleKey(t);
     return <div className="panel" key={t.post.id}>
       <h2>{t.title}</h2><p className="small muted">{t.artist} · Added by <Link href={`/u/${t.post.author.handle}`}>@{t.post.author.handle}</Link> · {new Date(t.startsAt).toLocaleTimeString([], {hour:"numeric",minute:"2-digit"})}</p>
       <a className="primary" href={t.link} target="_blank" rel="noopener noreferrer ugc nofollow">Listen on {t.provider} ↗</a>
+      {appleFrame?<AppleMusicInlinePlayer frame={appleFrame} trackKey={key} active={activeApple===key} select={setActiveApple} close={closeApple}/>:null}
       <PostCard post={t.post} onChange={update} onReplyPosted={reply}/>
     </div>
   }
   return <>
     <div className="topbar spread"><h1>🎵 The Jukebox</h1><Link href="/cabins/music" className="ghost">Music Cabin</Link></div>
-    <p className="panel">Share a song, discover an artist, take turns and talk music. We feature each link for five minutes; songs play only when you choose to open them on their own music service. Giv’er doesn't stream or store the audio.</p>
+    <p className="panel">Share a song, discover an artist, take turns and talk music. We feature each link for five minutes. Choose to load an individual Apple Music player here, or open songs on their own music service. Nothing plays automatically or in sync with the queue; Giv’er doesn’t stream or store the audio.</p>
     <div className="row" style={{flexWrap:"wrap"}}><span className="badge">One pending turn per member</span><span className="badge">No consecutive turns</span><span className="badge">3-hour song cooldown</span></div>
     {error?<p className="panel error" role="alert">{error}</p>:null}
     {notice?<p className="panel" role="status">{notice}</p>:null}

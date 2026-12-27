@@ -75,6 +75,15 @@ export default async function CharterPage() {
         <a href="https://www.youtube.com/t/terms" rel="noreferrer"> YouTube Terms of Service</a>.
         You can decline to load the player and open the link externally instead. Giv’er does not upload or
         modify YouTube videos or sign you into Google.</p>
+      <h2 id="apple-music">Optional Apple Music player in the Jukebox</h2>
+      <p>Apple Music tracks can be opened in Apple’s official embedded player only when you explicitly choose
+        Load Apple Music player. Giv’er sends no account credentials to Apple and does not download, store,
+        synchronize or retransmit music. Loading connects your device directly to Apple, which may receive
+        IP address, device or browser information, the selected track and playback activity, and use its own cookies/account under its
+        <a href="https://www.apple.com/legal/privacy/en-ww/" rel="noreferrer"> privacy policy</a>.
+        Apple controls the player, availability, previews, sign-in and subscription requirements.
+        Close the player or open Apple Music directly at any time. No player starts with a featured turn,
+        and leaving the visible player closes it.</p>
       <h2 id="external-videos">Optional Facebook, Instagram and TikTok embeds</h2>
       <p>On the website and supported versions of the iPhone and Android apps, public Facebook and TikTok video
         links and Instagram post links may offer an optional player provided by the external service. Players

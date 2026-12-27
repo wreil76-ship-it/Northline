@@ -57,6 +57,13 @@ export default function SupportPage() {
         use the in-app reporting controls or email <a href="mailto:wreil76@gmail.com?subject=Giv%27er%20child%20safety%20concern">Giv’er Support</a>.
         Share only the minimum necessary context; do not download, save, forward or attach suspected illegal material.
         If a child is in immediate danger, contact local emergency services.</p>
+      <h2>Apple Music in the Jukebox</h2>
+      <p>Choose Load Apple Music player on a supported track to listen individually inside the website.
+        Signed-out listeners may get a 30-second preview. Full tracks require eligible Apple Music access
+        and the player may ask you to open Apple Music to sign in. Use Listen on Apple Music if playback
+        is unavailable here. Nothing plays automatically or in sync with the featured queue.
+        Read the <Link href="/charter#apple-music">privacy details</Link> and
+        <a href="https://artists.apple.com/support/1117-apple-music-marketing-tools" rel="noreferrer"> Apple’s player information</a>.</p>
       <h2>External videos</h2>
       <p>On supported versions of Giv’er, Facebook, Instagram and TikTok links can offer optional official players.
         To watch one, choose Load. To automatically load players in view where supported, open Privacy
