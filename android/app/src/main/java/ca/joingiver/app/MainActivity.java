@@ -62,6 +62,180 @@ public final class MainActivity extends ComponentActivity {
             this.savePhoto=savePhoto;this.discardPhoto=discardPhoto;this.removePhoto=removePhoto;
         }
     }
+    interface InlinePlayer { View view(); void release(); }
+    interface InlinePlayerFactory { InlinePlayer create(SocialVideo video,boolean automatic,Runnable failure); }
+    private InlinePlayerFactory inlinePlayerFactory=(video,automatic,failure)->new ExternalVideoPlayer(this,video,automatic,failure);
+    private final java.util.ArrayList<VideoCard> videoCards=new java.util.ArrayList<>();
+    private final android.os.Handler videoHandler=new android.os.Handler(android.os.Looper.getMainLooper());
+    private final Runnable videoScan=this::scanVideoCards;
+    private boolean foreground;
+    private boolean videoPreference(String owner){
+        if(!Contract.validId(owner))return false;
+        try{return getSharedPreferences("giver-external-video",MODE_PRIVATE).getBoolean("v1:"+owner,false);}catch(ClassCastException ignored){return false;}
+    }
+    private void videoPreference(String owner,boolean enabled){
+        if(!Contract.validId(owner)||viewer==null||!owner.equals(viewer.optString("id")))return;
+        getSharedPreferences("giver-external-video",MODE_PRIVATE).edit().putBoolean("v1:"+owner,enabled).apply();
+        for(VideoCard card:new java.util.ArrayList<>(videoCards)){
+            if(!enabled&&card.active&&card.automatic)card.stop(false);
+            if(enabled)card.closed=false;
+            card.update();
+        }
+        scheduleVideoScan();
+    }
+    private boolean videoOwner(String id){return !destroyed&&foreground&&viewer!=null&&Contract.validId(id)&&id.equals(viewer.optString("id"))&&Contract.normalAccess(viewer);}
+    private void scheduleVideoScan(){
+        videoHandler.removeCallbacks(videoScan);
+        if(foreground&&!destroyed)videoHandler.post(videoScan);
+    }
+    private int activeVideos(){int count=0;for(VideoCard card:videoCards)if(card.active)count++;return count;}
+    private void scanVideoCards(){
+        if(!foreground||destroyed)return;
+        for(VideoCard card:new java.util.ArrayList<>(videoCards)){
+            if(card.active&&(!card.current()||!card.visible()))card.stop(false);
+            else if(card.active&&card.automatic&&!videoPreference(card.owner))card.stop(false);
+        }
+        for(VideoCard card:new java.util.ArrayList<>(videoCards)){
+            if(activeVideos()>=2)break;
+            if(!card.active&&!card.closed&&card.current()&&card.visible()&&videoPreference(card.owner))card.start(true);
+        }
+    }
+    private void clearVideoCards(){
+        videoHandler.removeCallbacks(videoScan);
+        for(VideoCard card:new java.util.ArrayList<>(videoCards))card.stop(false);
+        videoCards.clear();
+    }
+    private void addVideoCard(LinearLayout parent,String body){
+        if(viewer==null||!Contract.normalAccess(viewer)||!Contract.validId(viewer.optString("id")))return;
+        SocialVideo video=SocialVideo.first(body);if(video==null)return;
+        VideoCard card=new VideoCard(parent,video,viewer.optString("id"));videoCards.add(card);card.holder.post(this::scheduleVideoScan);
+    }
+    private void setVideoEditing(LinearLayout parent,boolean editing){
+        for(VideoCard card:new java.util.ArrayList<>(videoCards))if(card.holder.getParent()==parent){
+            if(editing)card.stop(false);
+            card.holder.setVisibility(editing?View.GONE:View.VISIBLE);
+            if(!editing)scheduleVideoScan();
+        }
+    }
+    private void openExternalVideo(SocialVideo video){
+        // The canonical, tracking-free public link is the only URL handed off on a tap.
+        try{startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse(video.url)));}
+        catch(ActivityNotFoundException e){status.setText("No browser or app can open this link.");}
+    }
+    private final class VideoCard {
+        final SocialVideo video;
+        final String owner;
+        final LinearLayout screen,holder,playerBox;
+        final TextView disclosure,progress;
+        final Button loadButton,alwaysButton,closeButton,retryButton;
+        SocialVideo resolved;
+        InlinePlayer player;
+        volatile int generation;
+        boolean active,automatic,closed,resolving;
+        String error="";
+        VideoCard(LinearLayout parent,SocialVideo video,String owner){
+            this.video=video;this.owner=owner;this.screen=root;
+            holder=card(parent);holder.setTag("external-video-card");holder.setBackground(bordered(BG,12,LINE));
+            holder.setContentDescription(video.provider+" shared content");
+            TextView title=label(video.provider+("Facebook".equals(video.provider)?" video":" post"),16,TEXT);title.setTypeface(null,Typeface.BOLD);
+            add(holder,title);add(holder,flatButton("Open original ↗",ACCENT,()->{
+                if(current())openExternalVideo(video);
+            }));
+            disclosure=label("Loading connects your device to "+video.provider+", which may receive your IP address and playback activity. "+
+                (video.shortLink?"Giv’er first checks this shortened public link with Facebook. ":"")+"Giv’er doesn’t send your account details.",13,MUTED);
+            add(holder,disclosure);
+            loadButton=button("Load "+video.provider+("Facebook".equals(video.provider)?" video":" post"),()->start(false),true);
+            add(holder,loadButton);
+            alwaysButton=button("Always show external videos",()->confirm("Always show external videos?",
+                "Players will load when visible, and eligible Facebook videos may play automatically. Meta may receive your IP address and playback activity. You can switch this off in Privacy.",()->{
+                    if(current())videoPreference(owner,true);
+                }),false);add(holder,alwaysButton);
+            playerBox=column();add(holder,playerBox);
+            progress=label("",13,MUTED);progress.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);add(holder,progress);
+            retryButton=button("Retry player",()->{stop(false);start(false);},false);add(holder,retryButton);
+            closeButton=button("Close player",()->stop(true),false);add(holder,closeButton);
+            holder.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener(){
+                @Override public void onViewAttachedToWindow(View view){scheduleVideoScan();}
+                @Override public void onViewDetachedFromWindow(View view){stop(false);videoCards.remove(VideoCard.this);}
+            });
+            update();
+        }
+        boolean current(){return root==screen&&holder.isAttachedToWindow()&&holder.getVisibility()==View.VISIBLE&&videoOwner(owner);}
+        boolean visible(){
+            Rect bounds=new Rect();return current()&&holder.getHeight()>0&&holder.getGlobalVisibleRect(bounds)&&bounds.height()>=Math.max(dp(24),holder.getHeight()/10);
+        }
+        void update(){
+            disclosure.setVisibility(active?View.GONE:View.VISIBLE);
+            loadButton.setVisibility(active?View.GONE:View.VISIBLE);
+            alwaysButton.setVisibility(active||videoPreference(owner)?View.GONE:View.VISIBLE);
+            playerBox.setVisibility(active&&player!=null?View.VISIBLE:View.GONE);
+            progress.setVisibility(active?View.VISIBLE:View.GONE);
+            if(active)progress.setText(resolving?"Checking the public link with Facebook…":error.isEmpty()?
+                "If this player is blank, private, restricted or unavailable, retry or open the original.":error);
+            retryButton.setVisibility(active&&!resolving?View.VISIBLE:View.GONE);
+            closeButton.setVisibility(active?View.VISIBLE:View.GONE);
+        }
+        void start(boolean auto){
+            if(!current()||active||(auto&&(!videoPreference(owner)||!visible()||closed)))return;
+            if(!auto){
+                // A deliberate tap takes priority over automatic players and bounds WebView use.
+                for(VideoCard other:new java.util.ArrayList<>(videoCards))if(other!=this&&other.active)other.stop(true);
+            }else if(activeVideos()>=2)return;
+            automatic=auto;active=true;closed=false;error="";int ticket=++generation;
+            if(video.shortLink&&resolved==null){
+                resolving=true;update();
+                GiverApi client=api;
+                executor.execute(()->{
+                    if(ticket!=generation)return;
+                    SocialVideo result=null;boolean expired=false;
+                    try{
+                        JSONObject member=client.me();
+                        if(ticket!=generation)return;
+                        if(!owner.equals(member.optString("id"))||!Contract.normalAccess(member)){
+                            runOnUiThread(()->{if(ticket==generation&&client==api&&current()){
+                                if(owner.equals(member.optString("id"))){viewer=member;restrictedScreen();}
+                                else{viewer=null;loginScreen();status.setText("Please sign in again.");}
+                            }});
+                            return;
+                        }
+                        result=client.resolveFacebookShare(video);
+                    }catch(GiverApi.Failure e){expired=e.status==401;}catch(Exception ignored){}
+                    SocialVideo answer=result;boolean signedOut=expired;
+                    runOnUiThread(()->{
+                        if(ticket!=generation||client!=api||!current()||!active)return;
+                        if(signedOut){viewer=null;loginScreen();status.setText("Please sign in again.");return;}
+                        resolving=false;resolved=answer;
+                        if(answer==null){error="Facebook did not provide a public embed for this link. Retry or open the original.";update();}
+                        else showPlayer(answer,ticket);
+                    });
+                });
+            }else showPlayer(video.shortLink?resolved:video,ticket);
+        }
+        void showPlayer(SocialVideo chosen,int ticket){
+            if(!current()||!active||ticket!=generation)return;
+            if(!visible()){stop(false);return;}
+            try{
+                player=inlinePlayerFactory.create(chosen,automatic,()->{
+                    if(ticket==generation&&active){
+                        releasePlayer();error="This player could not be loaded. Retry or open the original.";update();
+                    }
+                });
+                // Keep the feed usable even if the cross-origin provider returns a blank page.
+                int maxHeight=chosen.vertical?420:260;
+                int boundedHeight=Math.min(maxHeight,Math.max(160,(int)(getResources().getDisplayMetrics().heightPixels/(2f*getResources().getDisplayMetrics().density))));
+                playerBox.addView(player.view(),new LinearLayout.LayoutParams(-1,dp(boundedHeight)));
+            }catch(RuntimeException unavailable){
+                releasePlayer();error="This player could not be loaded. Retry or open the original.";
+            }
+            update();
+        }
+        void releasePlayer(){if(player!=null){InlinePlayer old=player;player=null;try{old.release();}catch(RuntimeException ignored){}}playerBox.removeAllViews();}
+        void stop(boolean userClosed){
+            generation++;active=false;automatic=false;resolving=false;closed=closed||userClosed;error="";
+            releasePlayer();update();
+        }
+    }
+
     private interface Task { JSONObject run() throws Exception; }
     private interface Render { void show(JSONObject data); }
 
@@ -79,8 +253,10 @@ public final class MainActivity extends ComponentActivity {
         });
         loginScreen();
     }
+    @Override protected void onResume(){super.onResume();foreground=true;scheduleVideoScan();}
+    @Override protected void onPause(){foreground=false;videoHandler.removeCallbacks(videoScan);for(VideoCard card:new java.util.ArrayList<>(videoCards))card.stop(false);super.onPause();}
     @Override protected void onDestroy() {
-        destroyed=true;profileEditor=null;photoPickerTarget=null; executor.shutdownNow(); avatarExecutor.shutdownNow(); super.onDestroy();
+        clearVideoCards();destroyed=true;profileEditor=null;photoPickerTarget=null; executor.shutdownNow(); avatarExecutor.shutdownNow(); super.onDestroy();
     }
     private int dp(float n) { return Math.round(n*getResources().getDisplayMetrics().density); }
     private LinearLayout column() { LinearLayout l=new LinearLayout(this); l.setOrientation(LinearLayout.VERTICAL); return l; }
@@ -160,7 +336,7 @@ public final class MainActivity extends ComponentActivity {
         return e;
     }
     private void screen(String title,boolean nav,boolean secure) {
-        profileEditor=null;photoPickerTarget=null;currentTitle=title;avatarExecutor.getQueue().clear();
+        clearVideoCards();profileEditor=null;photoPickerTarget=null;currentTitle=title;avatarExecutor.getQueue().clear();
         if(secure)getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);
         root=column();root.setBackgroundColor(BG);
@@ -189,6 +365,8 @@ public final class MainActivity extends ComponentActivity {
             public void afterTextChanged(android.text.Editable e){}
         });add(header,status);add(root,header);divider(root);
         scroll=new ScrollView(this);scroll.setFillViewport(true);scroll.setVerticalScrollBarEnabled(false);
+        scroll.setOnScrollChangeListener((view,x,y,oldX,oldY)->scheduleVideoScan());
+        scroll.addOnLayoutChangeListener((view,l,t,r,b,ol,ot,or,ob)->scheduleVideoScan());
         content=column();content.setPadding(dp(12),dp(6),dp(12),dp(16));scroll.addView(content,new ScrollView.LayoutParams(-1,-2));
         root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
         if(nav){
@@ -324,6 +502,7 @@ public final class MainActivity extends ComponentActivity {
         if(!p.isNull("editedAt"))posted+=(posted.isEmpty()?"":" · ")+"Edited";
         if(!posted.isEmpty())add(box,label(posted,13,MUTED));
         TextView body=label(p.optString("body"),17,TEXT);body.setLineSpacing(dp(2),1.04f);body.setTextIsSelectable(true);add(box,body);
+        addVideoCard(box,p.optString("body"));
         if(!p.isNull("mediaId")||!p.isNull("giphyId")) { String review=p.optString("mediaReviewStatus","approved"); if(review.equals("approved")||review.equals("null")) add(box,label("Attachment playback is not yet supported in this Android beta.",13,MUTED)); else add(box,label("Attachment unavailable or awaiting safety review.",13,MUTED)); }
         JSONObject q=p.optJSONObject("quote");
         if(q!=null){LinearLayout quoted=card(box);quoted.setBackground(bordered(BG,10,LINE));if(Contract.visibleQuote(q)){
@@ -372,10 +551,10 @@ public final class MainActivity extends ComponentActivity {
     }
     private void inlineEdit(LinearLayout card,JSONObject post,Runnable after){
         final String tag="inline-post-edit";
-        View open=card.findViewWithTag(tag);if(open!=null){card.removeView(open);return;}
+        View open=card.findViewWithTag(tag);if(open!=null){card.removeView(open);setVideoEditing(card,false);return;}
         final long remaining=Contract.editRemaining(post,viewer);
         if(remaining<=0){status.setText("The five-minute editing window has closed.");return;}
-        LinearLayout form=column();form.setTag(tag);add(card,form);
+        setVideoEditing(card,true);LinearLayout form=column();form.setTag(tag);add(card,form);
         EditText draft=field("Edit post text",3,false);
         draft.setText(post.optString("body"));add(form,draft);
         add(form,label("Attachments stay the same.",13,MUTED));
@@ -399,7 +578,7 @@ public final class MainActivity extends ComponentActivity {
                 }
             },after);
         },true);add(form,save);
-        add(form,button("Cancel edit",()->card.removeView(form),false));
+        add(form,button("Cancel edit",()->{card.removeView(form);setVideoEditing(card,false);},false));
         form.postDelayed(()->{save.setEnabled(false);draft.setEnabled(false);add(form,label("The five-minute editing window has closed.",13,MUTED));},remaining);
         draft.requestFocus();
     }
@@ -659,7 +838,13 @@ public final class MainActivity extends ComponentActivity {
         add(content,heading("Who can message me"));
         for(String[] pair:new String[][]{{"Everyone","everyone"},{"People I follow","following"},{"No one","off"}})
             add(content,button(pair[0]+(pair[1].equals(viewer.optString("dmPolicy"))?" ✓":""),()->mutate(()->api.request("PATCH","/api/me",GiverApi.json("dmPolicy",pair[1]),true),this::privacy),false));
-        add(content,button("Account privacy settings (website)",()->site("/"),false));
+        add(content,heading("External videos"));
+        String owner=viewer.optString("id");
+        CheckBox videos=new CheckBox(this);videos.setText("Always show external videos");videos.setTextColor(TEXT);
+        videos.setChecked(videoPreference(owner));add(content,videos);
+        add(content,label("Off by default. Players load when visible and eligible Facebook videos may autoplay. Meta may receive your IP address and playback activity. This setting is for this account on this device only.",13,MUTED));
+        videos.setOnCheckedChangeListener((button,enabled)->videoPreference(owner,enabled));
+        add(content,button("Account privacy settings (website)",()->site("/settings"),false));
         add(content,button("Safety reports",()->{screen("My reports",true,false);authenticated(()->api.get("/api/reports"),r->{JSONArray a=r.optJSONArray("reports");if(a!=null)for(int i=0;i<a.length();i++){JSONObject x=a.optJSONObject(i);if(x!=null)add(content,label(x.optString("category")+" • "+x.optString("status"),16,TEXT));}});},false));
         add(content,button("Giv’er support",()->site("/support"),false));
         add(content,button("Sign out",this::logout,false));add(content,button("Delete account",this::deleteAccount,false));
@@ -671,7 +856,7 @@ public final class MainActivity extends ComponentActivity {
             .setMessage("This removes your account and posts. Moderation evidence and protected backups may remain under the privacy policy.")
             .setView(typed).setNegativeButton("Cancel",null).setPositiveButton("Delete account",(d,w)->{
                 if(!handle.equals(typed.getText().toString())){status.setText("Handle did not match.");return;}
-                load(()->{api.deleteAccount(handle);return new JSONObject();},r->{viewer=null;loginScreen();status.setText("Account deleted.");});
+                load(()->{api.deleteAccount(handle);return new JSONObject();},r->{getSharedPreferences("giver-external-video",MODE_PRIVATE).edit().remove("v1:"+viewer.optString("id")).apply();viewer=null;loginScreen();status.setText("Account deleted.");});
             }).show();
     }
     private void confirm(String title,String msg,Runnable action){

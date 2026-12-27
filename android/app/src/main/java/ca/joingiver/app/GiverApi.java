@@ -8,7 +8,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.*;
 import javax.net.ssl.HttpsURLConnection;
 
-/** No WebView, analytics, external SDK, global cookies, or persistent private cache. */
+/** Authenticated API transport has its own in-memory cookies, never shared with external players. */
 final class GiverApi {
     static final String ORIGIN = "https://joingiver.ca";
     static final class Failure extends IOException {
@@ -49,7 +49,7 @@ final class GiverApi {
             connection.setRequestMethod(method);
             connection.setRequestProperty("Accept", "application/json");
             connection.setRequestProperty("Cache-Control", "no-store");
-            connection.setRequestProperty("User-Agent", "Giver-Android/0.3");
+            connection.setRequestProperty("User-Agent", "Giver-Android/0.4");
             for (Map.Entry<String,List<String>> e : cookies.get(uri, Collections.emptyMap()).entrySet())
                 for (String value : e.getValue()) connection.addRequestProperty(e.getKey(), value);
             try {
@@ -159,6 +159,11 @@ final class GiverApi {
         JSONObject result=request("DELETE","/api/me/avatar",new JSONObject(),true);
         if(!result.optBoolean("ok",false)||!result.has("avatarId")||!result.isNull("avatarId"))throw new IOException("Invalid photo removal response.");
         return result;
+    }
+    SocialVideo resolveFacebookShare(SocialVideo video) throws Exception {
+        if(video==null||!video.shortLink||!"Facebook".equals(video.provider))throw new Failure(400,"Invalid Facebook share link.");
+        JSONObject result=write("/api/facebook/resolve-share",json("url",video.url));
+        return result.isNull("url")?null:SocialVideo.resolvedFacebook(result.optString("url"));
     }
     JSONObject profile(String handle) throws Exception { return get("/api/users/"+Contract.handle(handle)+"?tab=posts"); }
     JSONObject thread(String id) throws Exception { return get("/api/posts/"+Contract.id(id)); }
