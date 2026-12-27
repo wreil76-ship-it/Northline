@@ -221,6 +221,8 @@ try{
   await open("short");await page.frameLocator("iframe[title='Facebook embedded content']").getByText("Synthetic embed fixture (no remote video)").waitFor();
   await open("ig");await page.frameLocator("iframe[title='Instagram embedded content']").getByText("Synthetic embed fixture (no remote video)").waitFor();
   // Prior Meta consent is separate: TikTok still makes no request until chosen.
+  assert.equal(await page.evaluate(id=>localStorage.getItem("giver-external-video-v1:"+id),users.reader),"1");
+  assert.equal(await page.evaluate(id=>localStorage.getItem("giver-tiktok-video-v1:"+id),users.reader),null);
   const beforeTT=external.length;
   await open("tt");const ttCard=page.getByRole("region",{name:"TikTok shared content"});await ttCard.getByRole("button",{name:"Load TikTok video"}).waitFor();
   assert.equal(await ttCard.locator("iframe").count(),0);assert.equal(external.length,beforeTT);
@@ -270,9 +272,35 @@ try{
   assert.ok(await page.getByText("TikTok has its own separate choice",{exact:false}).isVisible());
   await page.goto(base+"/support");await page.getByRole("heading",{name:"External videos"}).waitFor();
   assert.ok(await page.locator('a[href="/charter#external-videos"]').isVisible());assert.equal(external.length,beforeDocs);
+  // The browser privacy signal overrides both saved provider choices, without
+  // taking away an individual explicit Load action.
+  const signal=await browser.newContext({viewport:{width:390,height:844},isMobile:true,hasTouch:true});
+  await signal.addCookies([{name:"nl_session",value:tokens.reader,url:base}]);
+  await signal.addInitScript(({origin,id})=>{
+    if(location.origin!==origin)return;
+    Object.defineProperty(navigator,"globalPrivacyControl",{configurable:true,value:true});
+    localStorage.setItem("giver-external-video-v1:"+id,"1");
+    localStorage.setItem("giver-tiktok-video-v1:"+id,"1");
+  },{origin:base,id:users.reader});
+  const signalExternal=[];
+  await signal.route("**/*",r=>{
+    const u=new URL(r.request().url());if(u.origin===base)return r.continue();
+    signalExternal.push(u.href);
+    if(u.origin==="https://www.tiktok.com"&&u.pathname==="/player/v1/"+ttId)return r.fulfill({contentType:"text/html",body:"<!doctype html><html><body>Manual consent fixture</body></html>"});
+    return r.abort();
+  });
+  const signalPage=await signal.newPage();
+  await signalPage.goto(base+"/p/"+posts.tt);await signalPage.getByRole("button",{name:"Load TikTok video"}).waitFor();
+  assert.ok(await signalPage.getByText("Your browser’s privacy signal keeps automatic players off.").isVisible());
+  assert.equal(await signalPage.locator("iframe").count(),0);assert.equal(signalExternal.length,0);
+  await signalPage.getByRole("button",{name:"Load TikTok video"}).tap();
+  await signalPage.frameLocator("iframe[title='TikTok embedded content']").getByText("Manual consent fixture").waitFor();assert.equal(signalExternal.length,1);
+  await signalPage.goto(base+"/p/"+posts.fb);await signalPage.getByRole("button",{name:"Load Facebook video"}).waitFor();
+  assert.equal(await signalPage.locator("iframe").count(),0);assert.equal(signalExternal.length,1);
+  await signal.close();
   const guest=await browser.newContext();await guest.route("**/*",r=>new URL(r.request().url()).origin===base?r.continue():r.abort());
   const guestPage=await guest.newPage();for(const kind of ["fb","tt"]){await guestPage.goto(base+"/p/"+posts[kind]);await guestPage.waitForTimeout(300);assert.equal(await guestPage.locator(".social-video-card").count(),0); }
   await guest.close();await context.close();
-  console.log("PASS: Facebook share and Safari mobile player redirects, bounded blank-player recovery, official story embed, strict TikTok short/parser metadata checks, independent provider consent, manual TikTok Play, strict provider parsing, tracking stripped, no requests before consent, synthetic inline frames, no Giv’er cookies/referrer, close and fallback links, private/hidden/removed safety, mobile layout.");
+  console.log("PASS: Facebook share and Safari mobile player redirects, bounded blank-player recovery, official story embed, strict TikTok short/parser metadata checks, independent provider and account consent, browser privacy signals, manual TikTok Play, strict provider parsing, tracking stripped, no requests before consent, synthetic inline frames, no Giv’er cookies/referrer, close and fallback links, private/hidden/removed safety, mobile layout.");
 }catch(e){console.error(log.slice(-6000));throw e;}
 finally{if(browser)await browser.close();app.kill("SIGTERM");await new Promise(done=>{if(app.exitCode!==null)done();else app.once("exit",done);});await rm(dir,{recursive:true,force:true});}
