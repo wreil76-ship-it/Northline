@@ -14,6 +14,7 @@ public class GiverApiTest {
             requests.add(method+" "+path); lastBody=payload;lastCsrf=token;
             if(expired)throw new GiverApi.Failure(401,"Expired");
             if(path.equals("/api/me")&&method.equals("GET"))return new JSONObject("{\"user\":{\"id\":\""+ACTOR+"\",\"handle\":\"testactor\",\"agePolicy\":{\"access\":\"normal\"}},\"csrf\":\"synthetic-token\"}");
+            if(path.equals("/api/jukebox/presence"))return GiverApi.json("activeCount",3);
             if(path.equals("/api/share/convert"))return GiverApi.json("url",convertedUrl==null?JSONObject.NULL:convertedUrl);
             if(path.endsWith("/repair-link"))return "preview".equals(payload.optString("action"))?GiverApi.json("url",repairUrl,"ticket",repairTicket):GiverApi.json("post",GiverApi.json("id",ID,"hidden",false,"removed",false,"author",GiverApi.json("id",ACTOR)));
             return new JSONObject("{\"ok\":true}");
@@ -27,6 +28,22 @@ public class GiverApiTest {
         public void clear(){cleared=true;}
     }
 
+
+    @Test public void appleMusicFrameAndPresenceStrictlyScoped()throws Exception{
+        String direct="https://music.apple.com/ca/song/synthetic/123456789";String frame="https://embed.music.apple.com/ca/song/synthetic/123456789";
+        assertEquals(frame,AppleMusicLink.frame(direct));assertEquals("https://embed.music.apple.com/ca/album/synthetic/123456789?i=987654321",AppleMusicLink.frame("https://music.apple.com/ca/album/synthetic/123456789?i=987654321"));
+        assertNotNull(AppleMusicLink.frame("https://music.apple.com/ca/song/synthetic%20artist/123456789"));
+        for(String bad:new String[]{direct+"?tracking=1",direct+"#fragment","https://music.apple.com/ca/album/synthetic/123456789","https://music.apple.com/ca/song/%2F/123456789","https://music.apple.com/ca/song/%2e%2e/123456789","https://music.apple.com/ca/song/%00/123456789","https://music.apple.com.evil.invalid/ca/song/synthetic/123456789","https://someone@music.apple.com/ca/song/synthetic/123456789","https://music.apple.com:443/ca/song/synthetic/123456789","https://open.spotify.com/track/0123456789012345678901"})assertNull(bad,AppleMusicLink.frame(bad));
+        assertTrue(AppleMusicLink.navigation(frame,frame));assertFalse(AppleMusicLink.navigation(frame+"?x=1",frame));assertFalse(AppleMusicLink.resource("https://music.apple.com.evil.invalid/"));assertFalse(AppleMusicLink.resource("https://joingiver.ca/api/me"));assertTrue(AppleMusicLink.resource("https://is1-ssl.mzstatic.com/synthetic"));
+        String html=AppleMusicLink.html(frame);assertTrue(html.contains("no-referrer"));assertTrue(html.contains("autoplay 'none'"));assertTrue(html.contains("encrypted-media"));assertFalse(html.contains("allow-popups"));assertFalse(html.contains("joingiver"));
+        Synthetic fake=new Synthetic();GiverApi client=new GiverApi(fake);client.login("testactor","synthetic");String tab="00000000-0000-4000-8000-000000000011";
+        assertEquals(3,client.jukeboxPresence(tab,1,"heartbeat"));assertEquals("POST /api/jukebox/presence",fake.requests.get(fake.requests.size()-1));assertEquals("synthetic-token",fake.lastCsrf);assertEquals(3,fake.lastBody.length());assertEquals(tab,fake.lastBody.optString("tabId"));assertEquals(1,fake.lastBody.optLong("sequence"));
+        client.jukeboxPresence(tab,2,"leave");assertEquals("leave",fake.lastBody.optString("action"));int n=fake.requests.size();
+        for(String bad:new String[]{"listening","join",""})try{client.jukeboxPresence(tab,3,bad);fail("Unexpected presence action");}catch(IllegalArgumentException expected){}
+        try{client.jukeboxPresence("not-a-uuid",1,"heartbeat");fail("Unsafe tab");}catch(IllegalArgumentException expected){}
+        try{client.jukeboxPresence(tab,0,"heartbeat");fail("Invalid sequence");}catch(IllegalArgumentException expected){}
+        assertEquals(n,fake.requests.size());
+    }
     @Test public void selectedVideoUsesAuthenticatedCanonicalUploadAndBoundedRanges()throws Exception {
         Synthetic fake=new Synthetic();GiverApi client=new GiverApi(fake);client.login("testactor","synthetic");
         byte[] synthetic={1,2,3,4,5};assertEquals(ID,client.uploadPostVideo(synthetic).optString("id"));

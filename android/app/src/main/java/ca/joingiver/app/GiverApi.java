@@ -349,6 +349,10 @@ final class GiverApi {
         return get("/api/news?region="+region);
     }
     JSONObject jukebox()throws Exception{return get("/api/jukebox");}
+    int jukeboxPresence(String tabId,long sequence,String action)throws Exception{
+        if(tabId==null||!tabId.matches("[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}")||sequence<1||sequence>9_007_199_254_740_991L||!("heartbeat".equals(action)||"leave".equals(action)))throw new IllegalArgumentException("Invalid presence signal");
+        JSONObject r=write("/api/jukebox/presence",json("tabId",tabId,"sequence",sequence,"action",action));Object count=r.opt("activeCount");if(!(count instanceof Number))throw new IOException("Room count unavailable");double n=((Number)count).doubleValue();if(n<0||n>1_000_000||n!=Math.floor(n))throw new IOException("Room count unavailable");return (int)n;
+    }
     JSONObject queueSong(String title,String artist,String link,String comment)throws Exception{
         if(title==null||title.trim().isEmpty()||title.length()>100||artist==null||artist.trim().isEmpty()||artist.length()>100||comment==null||comment.length()>500)
             throw new Failure(400,"Enter a title, artist and supported HTTPS track link.");

@@ -243,6 +243,7 @@ public final class MainActivity extends ComponentActivity {
         boolean visible(){Rect visible=new Rect();return current()&&playerBox.getGlobalVisibleRect(visible)&&visible.width()>0&&visible.height()>=Math.max(dp(40),playerBox.getHeight()/4);}
         void start(){
             if(!visible()||busy||activeClip==this)return;
+            if(musicSession!=null)musicSession.closePlayer(false);
             if(activeClip!=null)activeClip.stop("Video • Tap to play");
             activeClip=this;for(VideoCard card:new java.util.ArrayList<>(videoCards))card.stop(false);videoHandler.removeCallbacks(videoScan);
             int ticket=++generation;started=true;play.setEnabled(false);pause.setVisibility(View.GONE);close.setVisibility(View.VISIBLE);message.setText("Loading video…");message.setVisibility(View.VISIBLE);
@@ -385,7 +386,7 @@ public final class MainActivity extends ComponentActivity {
     private void dismissGallery(){if(activeGallery!=null)activeGallery.close();}
     private void openGallery(PhotoCell cell,java.util.List<String> ids,int index){
         if(busy||activeGallery!=null||!cell.visible()||index<0||index>=ids.size())return;
-        closeNativeClip();photoHandler.removeCallbacks(photoScan);for(PhotoCell other:new java.util.ArrayList<>(photoCells))other.release();
+        if(musicSession!=null)musicSession.closePlayer(false);closeNativeClip();photoHandler.removeCallbacks(photoScan);for(PhotoCell other:new java.util.ArrayList<>(photoCells))other.release();
         videoHandler.removeCallbacks(videoScan);for(VideoCard card:new java.util.ArrayList<>(videoCards))card.stop(false);
         PhotoGallery gallery=new PhotoGallery(ids,index);activeGallery=gallery;gallery.show();
     }
@@ -897,10 +898,10 @@ public final class MainActivity extends ComponentActivity {
         });
         loginScreen();
     }
-    @Override protected void onResume(){super.onResume();foreground=true;scheduleVideoScan();}
-    @Override protected void onPause(){foreground=false;closeNativeClip();pausePhotoUi();videoHandler.removeCallbacks(videoScan);for(VideoCard card:new java.util.ArrayList<>(videoCards))card.stop(false);super.onPause();}
+    @Override protected void onResume(){super.onResume();foreground=true;scheduleVideoScan();if(musicSession!=null)musicSession.startPresence();}
+    @Override protected void onPause(){foreground=false;if(musicSession!=null)musicSession.suspend();closeNativeClip();pausePhotoUi();videoHandler.removeCallbacks(videoScan);for(VideoCard card:new java.util.ArrayList<>(videoCards))card.stop(false);super.onPause();}
     @Override protected void onDestroy() {
-        stopSectionTimer();cancelAnchor();clearVideoCards();clearPhotoUi();preservedPhotoDrafts.clear();destroyed=true;clipExecutor.shutdown();photoExecutor.shutdownNow();profileEditor=null;photoPickerTarget=null; executor.shutdownNow(); avatarExecutor.shutdownNow(); super.onDestroy();
+        stopSectionTimer();leaveMusicRoom();musicExecutor.shutdown();cancelAnchor();clearVideoCards();clearPhotoUi();preservedPhotoDrafts.clear();destroyed=true;clipExecutor.shutdown();photoExecutor.shutdownNow();profileEditor=null;photoPickerTarget=null; executor.shutdownNow(); avatarExecutor.shutdownNow(); super.onDestroy();
     }
     private int dp(float n) { return Math.round(n*getResources().getDisplayMetrics().density); }
     private LinearLayout column() { LinearLayout l=new LinearLayout(this); l.setOrientation(LinearLayout.VERTICAL); return l; }
@@ -981,7 +982,7 @@ public final class MainActivity extends ComponentActivity {
     }
     private void screen(String title,boolean nav,boolean secure){screen(title,nav,secure,"screen:"+title);}
     private void screen(String title,boolean nav,boolean secure,String key) {
-        stopSectionTimer();preservePhotosForScreen(key);clearPhotoUi();jukeboxFields=null;jukeboxOwner=null;cabinDraft=null;cabinDraftOwner=null;if(!preservingScreen)cancelAnchor();postMarkers.clear();routeKey=key;
+        stopSectionTimer();leaveMusicRoom();preservePhotosForScreen(key);clearPhotoUi();jukeboxFields=null;jukeboxOwner=null;cabinDraft=null;cabinDraftOwner=null;if(!preservingScreen)cancelAnchor();postMarkers.clear();routeKey=key;
         clearVideoCards();profileEditor=null;photoPickerTarget=null;currentTitle=title;avatarExecutor.getQueue().clear();
         if(secure)getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);
@@ -1425,25 +1426,121 @@ public final class MainActivity extends ComponentActivity {
         return "music".equals(p.optString("cabinId"))&&DiscoveryLinks.canonicalMusic(t.optString("link"),t.optString("provider"))!=null&&
             instant(t.optString("startsAt"))!=null&&instant(t.optString("endsAt"))!=null&&instant(t.optString("endsAt")).isAfter(instant(t.optString("startsAt")));
     }
+
+    interface ApplePlayerFactory { InlinePlayer create(String url,Runnable failure); }
+    private ApplePlayerFactory applePlayerFactory=(url,failure)->new AppleMusicPlayer(this,url,failure);
+    private final ExecutorService musicExecutor=Executors.newSingleThreadExecutor();
+    private final android.os.Handler musicHandler=new android.os.Handler(android.os.Looper.getMainLooper());
+    private MusicSession musicSession;
+    private final class MusicSession {
+        final LinearLayout screen,queue,discussion,pinned,frameArea;final String owner,tabId;final GiverApi client;
+        final TextView presence,titleLabel;final Runnable tick=this::heartbeat;
+        String trackId,trackLink,trackTitle;InlinePlayer player;boolean sessionVisible,closed,checkPending;long sequence;int generation,previousScroll;
+        MusicSession(){
+            screen=root;owner=owner();client=api;tabId=java.util.UUID.randomUUID().toString();
+            presence=label("Room activity unavailable.",13,MUTED);add(content,presence);discussion=column();add(content,discussion);queue=column();add(content,queue);
+            pinned=column();pinned.setBackgroundColor(CARD);pinned.setPadding(dp(12),dp(4),dp(12),dp(4));
+            LinearLayout bar=horizontal();titleLabel=label("",15,TEXT);titleLabel.setMaxLines(1);titleLabel.setEllipsize(TextUtils.TruncateAt.END);
+            bar.addView(titleLabel,new LinearLayout.LayoutParams(0,-2,1));bar.addView(flatButton("Retry",ACCENT,this::retryPlayer));
+            bar.addView(flatButton("Open ↗",ACCENT,()->{String url=trackLink;if(url!=null){closePlayer(false);openDiscoveryLink(url);}}));
+            bar.addView(flatButton("Close",ACCENT,()->closePlayer(true)));add(pinned,bar);
+            frameArea=column();add(pinned,frameArea);pinned.setVisibility(View.GONE);
+            screen.addView(pinned,screen.indexOfChild(scroll),new LinearLayout.LayoutParams(-1,-2));
+            screen.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob)->{if(player!=null&&!fits())closeSmall();});
+            scroll.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob)->{if(player!=null&&!fits())closeSmall();});
+        }
+        boolean current(){return !closed&&!destroyed&&musicSession==this&&root==screen&&"jukebox".equals(routeKey)&&client==api&&viewer!=null&&Contract.normalAccess(viewer)&&owner.equals(owner());}
+        boolean visible(){return current()&&foreground&&screen.isAttachedToWindow()&&screen.isShown();}
+        boolean fits(){return visible()&&screen.getWidth()>=dp(245)&&scroll!=null&&scroll.getHeight()>=dp(120)&&frameArea.getHeight()>=dp(100);}
+        void startPresence(){if(!visible()||sessionVisible)return;sessionVisible=true;heartbeat();}
+        void sendPresence(String action){
+            long seq=++sequence;
+            musicExecutor.execute(()->{try{JSONObject member=client.me();if(!Contract.normalAccess(member)||!owner.equals(member.optString("id")))return;int n=client.jukeboxPresence(tabId,seq,action);if("heartbeat".equals(action))runOnUiThread(()->{if(visible()&&sessionVisible&&seq==sequence)presence.setText(n+" active in the Jukebox (approximate)");});}
+                catch(Exception e){if("heartbeat".equals(action))runOnUiThread(()->{if(current()&&seq==sequence)presence.setText("Room activity unavailable.");});}});
+        }
+        void heartbeat(){musicHandler.removeCallbacks(tick);if(!visible()||!sessionVisible)return;sendPresence("heartbeat");verifySelectedTrack();musicHandler.postDelayed(tick,30_000L);}
+        void suspend(){musicHandler.removeCallbacks(tick);if(sessionVisible){sessionVisible=false;sendPresence("leave");}closePlayer(false);}
+        void dispose(){suspend();closed=true;generation++;trackId=null;trackLink=null;discussion.removeAllViews();}
+        void closeSmall(){closePlayer(false);status.setText("The screen is too small to keep the player visible. Close the keyboard or rotate, then load it again.");}
+        void releasePlayer(){if(player!=null){try{player.release();}catch(RuntimeException ignored){}player=null;}frameArea.removeAllViews();}
+        void closePlayer(boolean restore){boolean was=pinned.getVisibility()==View.VISIBLE;generation++;releasePlayer();pinned.setVisibility(View.GONE);
+            if(restore&&was&&scroll!=null&&root==screen)scroll.post(()->{if(current())scroll.scrollTo(0,previousScroll);});}
+        boolean validPost(JSONObject p,String id){return Contract.visiblePost(p)&&id.equals(p.optString("id"))&&p.isNull("replyToId")&&"music".equals(p.optString("cabinId"));}
+        boolean includesTrack(JSONObject data,String id,String expectedLink){JSONArray tracks=data.optJSONArray("tracks");if(tracks==null)return false;
+            for(int i=0;i<tracks.length();i++){JSONObject t=tracks.optJSONObject(i);if(trackVisible(t)&&validPost(t.optJSONObject("post"),id)&&expectedLink.equals(t.optString("link")))return true;}return false;}
+        void unavailable(){closePlayer(false);if(trackId!=null)preservedPhotoDrafts.remove("reply:"+trackId);trackId=null;trackLink=null;trackTitle=null;discussion.removeAllViews();status.setText("This track discussion is no longer available.");}
+        void select(JSONObject t,boolean load){
+            if(!visible()||busy||!trackVisible(t))return;JSONObject p=t.optJSONObject("post");String id=p.optString("id"),link=t.optString("link");
+            if(!validPost(p,id)||load&&AppleMusicLink.frame(link)==null)return;
+            if(!id.equals(trackId)){closePlayer(false);discussion.removeAllViews();trackId=id;trackLink=link;trackTitle=ComposeShareLinks.inspect(t.optString("title")).text;}
+            if(load){if(screen.getWidth()<dp(245)||scroll.getHeight()<dp(330)){closeSmall();return;}previousScroll=scroll.getScrollY();}
+            refreshDiscussion(load);
+        }
+        void retryPlayer(){if(!visible()||pinned.getVisibility()!=View.VISIBLE||trackId==null||AppleMusicLink.frame(trackLink)==null)return;releasePlayer();refreshDiscussion(true);}
+        void showPlayer(){
+            if(!visible()||trackId==null||AppleMusicLink.frame(trackLink)==null){closePlayer(false);return;}
+            if(screen.getWidth()<dp(245)){closeSmall();return;}
+            closeNativeClip();for(VideoCard card:new java.util.ArrayList<>(videoCards))card.stop(false);
+            releasePlayer();pinned.setVisibility(View.VISIBLE);titleLabel.setText("Apple Music · "+trackTitle);int ticket=++generation;
+            try{
+                player=applePlayerFactory.create(trackLink,()->{if(current()&&ticket==generation){releasePlayer();add(frameArea,label("Apple’s player could not load. Use Open Apple Music instead.",14,MUTED));}});
+                frameArea.addView(player.view(),new LinearLayout.LayoutParams(-1,dp(160)));
+                screen.postDelayed(()->{if(current()&&player!=null&&!fits())closeSmall();},400L);
+            }catch(RuntimeException e){releasePlayer();add(frameArea,label("Apple’s player could not load. Use Open Apple Music instead.",14,MUTED));}
+        }
+        void verifySelectedTrack(){
+            if(!visible()||trackId==null||checkPending)return;String id=trackId,link=trackLink;int ticket=generation;checkPending=true;
+            musicExecutor.execute(()->{boolean valid=false;java.util.HashSet<String> authorized=new java.util.HashSet<>();
+                try{JSONObject member=client.me();if(Contract.normalAccess(member)&&owner.equals(member.optString("id"))&&includesTrack(client.jukebox(),id,link)){
+                    JSONObject thread=client.thread(id);valid=validPost(thread.optJSONObject("post"),id);authorized.add(id);JSONArray replies=thread.optJSONArray("replies");
+                    if(replies!=null)for(int i=0;i<replies.length();i++){JSONObject reply=replies.optJSONObject(i);if(Contract.visiblePost(reply)&&id.equals(reply.optString("replyToId"))&&"music".equals(reply.optString("cabinId")))authorized.add(reply.optString("id"));}
+                }}catch(Exception ignored){}
+                boolean ok=valid;runOnUiThread(()->{checkPending=false;if(!current()||ticket!=generation||!id.equals(trackId))return;if(!ok){unavailable();return;}
+                    for(int i=discussion.getChildCount()-1;i>=0;i--){View child=discussion.getChildAt(i);Object tag=child.getTag();if(tag instanceof String&&((String)tag).startsWith("post:")&&!authorized.contains(((String)tag).substring(5)))discussion.removeViewAt(i);}
+                });});
+        }
+        void refreshDiscussion(boolean load){
+            if(!visible()||busy||trackId==null)return;String id=trackId,link=trackLink;int ticket=generation;
+            authenticated(()->{try{JSONObject thread=api.thread(id);return GiverApi.json("thread",thread,"stillListed",includesTrack(api.jukebox(),id,link));}catch(Exception denied){return GiverApi.json("stillListed",false);}},r->{
+                if(!current()||ticket!=generation||!id.equals(trackId))return;
+                JSONObject data=r.optJSONObject("thread"),p=data==null?null:data.optJSONObject("post");
+                if(!r.optBoolean("stillListed")||!validPost(p,id)){unavailable();return;}
+                for(PhotoDraft d:new java.util.ArrayList<>(photoDrafts))if(d.current()&&d.key.equals("reply:"+id)&&(d.draft.length()>0||d.hasMedia()))
+                    preservedPhotoDrafts.put(d.key,new PhotoDraftSnapshot(owner,routeKey,d.draft.getText().toString(),d.snapshot(),d.video));
+                discussion.removeAllViews();add(discussion,heading("Discuss this song"));add(discussion,label(trackTitle+" · Replies stay with this track in the Music Cabin.",13,MUTED));
+                post(discussion,p,()->refreshDiscussion(false));composer(discussion,"Reply about this song",id,null,()->refreshDiscussion(false));
+                add(discussion,heading("Replies"));JSONArray replies=data.optJSONArray("replies");int count=0;
+                if(replies!=null)for(int i=0;i<replies.length();i++){JSONObject reply=replies.optJSONObject(i);if(Contract.visiblePost(reply)&&id.equals(reply.optString("replyToId"))&&"music".equals(reply.optString("cabinId"))){post(discussion,reply,()->refreshDiscussion(false));count++;}}
+                if(count==0)add(discussion,label("No replies yet. Start the conversation.",14,MUTED));
+                if(load&&visible()){showPlayer();scroll.post(()->{if(current())scroll.scrollTo(0,0);});}
+            });
+        }
+    }
+    private void leaveMusicRoom(){if(musicSession!=null){musicSession.dispose();musicSession=null;}}
     private void jukeboxTrack(JSONObject t){
         JSONObject p=t.optJSONObject("post");String provider=t.optString("provider");
         DiscoveryLinks.Music music=DiscoveryLinks.canonicalMusic(t.optString("link"),provider);if(music==null)return;
-        LinearLayout box=card(content);add(box,heading(ComposeShareLinks.inspect(t.optString("title")).text));
+        LinearLayout box=card(musicSession.queue);add(box,heading(ComposeShareLinks.inspect(t.optString("title")).text));
         add(box,label(ComposeShareLinks.inspect(t.optString("artist")).text+" · Added by @"+p.optJSONObject("author").optString("handle")+" · "+dateTime(t.optString("startsAt")),14,MUTED));
         add(box,button("Listen on "+provider+" ↗",()->openDiscoveryLink(music.url),true));
-        post(box,p,this::jukebox);
+        if(AppleMusicLink.frame(music.url)!=null&&"Apple Music".equals(provider)){add(box,label("Load Apple’s official player only if you choose. Apple may receive your IP, device details, selected track and playback activity. Giv’er sends no account credentials. Previews and full tracks depend on Apple access.",13,MUTED));add(box,button("Load Apple Music player",()->{if(musicSession!=null)musicSession.select(t,true);},false));}
+        add(box,button("Discuss song here",()->{if(musicSession!=null)musicSession.select(t,false);},false));post(box,p,this::jukebox);
     }
     private void jukebox(){
         String[] draft={"","","",""};
         if("jukebox".equals(routeKey)&&jukeboxFields!=null&&owner().equals(jukeboxOwner))for(int i=0;i<4;i++)draft[i]=jukeboxFields[i].getText().toString();
-        screen("The Jukebox",true,false,"jukebox");refresh=this::jukebox;
-        add(content,button("Music Cabin",()->cabin("music"),false));
-        add(content,label("Share a song, discover an artist, take turns and talk music. Each link is featured for five minutes. Songs play only when you choose to open them on their own music service. Giv’er doesn't stream or store the audio.",16,TEXT));
-        add(content,label("One pending turn per member · No consecutive turns · 3 hour song cooldown",13,MUTED));
-        scheduleSectionRefresh(30_000L,this::jukebox);
+        if(musicSession==null||!musicSession.current()){screen("The Jukebox",true,false,"jukebox");musicSession=new MusicSession();}
+        MusicSession room=musicSession;refresh=this::jukebox;
+        if(!room.current())return;
         authenticated(api::jukebox,r->{
+            if(!room.current())return;LinearLayout queue=room.queue;queue.removeAllViews();
+            add(queue,button("Music Cabin",()->cabin("music"),false));
+            add(queue,label("Share a song, discover an artist, take turns and talk music. Each link is featured for five minutes. Choose an individual Apple Music player or open songs on their own music service. Nothing plays automatically or in sync; Giv’er doesn’t stream or store audio.",16,TEXT));
+            add(queue,label("One pending turn per member · No consecutive turns · 3 hour song cooldown",13,MUTED));
+            if(room.trackId!=null&&!room.includesTrack(r,room.trackId,room.trackLink))room.unavailable();
             JSONObject c=r.optJSONObject("cabin");java.time.Instant now=instant(r.optString("serverTime"));
-            if(c==null||!"music".equals(c.optString("id"))||!(c.opt("joined") instanceof Boolean)||now==null){add(content,label("The Jukebox is temporarily unavailable.",15,MUTED));return;}
+            if(c==null||!"music".equals(c.optString("id"))||!(c.opt("joined") instanceof Boolean)||now==null){room.suspend();add(queue,label("The Jukebox is temporarily unavailable.",15,MUTED));return;}
+            room.startPresence();scheduleSectionRefresh(30_000L,this::jukebox);
             JSONArray tracks=r.optJSONArray("tracks");java.util.ArrayList<JSONObject> future=new java.util.ArrayList<>(),past=new java.util.ArrayList<>();
             JSONObject current=null;
             if(tracks!=null)for(int i=0;i<tracks.length();i++){
@@ -1452,10 +1549,10 @@ public final class MainActivity extends ComponentActivity {
                 if(!end.isAfter(now))past.add(t);else if(!start.isAfter(now)&&current==null)current=t;else if(start.isAfter(now))future.add(t);
             }
             future.sort((a,b)->instant(a.optString("startsAt")).compareTo(instant(b.optString("startsAt"))));
-            add(content,heading("Featured now"));if(current==null)add(content,label("The Jukebox is quiet right now.",15,MUTED));else jukeboxTrack(current);
-            add(content,heading("Up next"));if(future.isEmpty())add(content,label("No songs waiting.",15,MUTED));else for(JSONObject t:future)jukeboxTrack(t);
+            add(queue,heading("Featured now"));if(current==null)add(queue,label("The Jukebox is quiet right now.",15,MUTED));else jukeboxTrack(current);
+            add(queue,heading("Up next"));if(future.isEmpty())add(queue,label("No songs waiting.",15,MUTED));else for(JSONObject t:future)jukeboxTrack(t);
             if(c.optBoolean("joined")){
-                LinearLayout form=card(content);add(form,heading("Add a song"));
+                LinearLayout form=card(queue);add(form,heading("Add a song"));
                 String[] names={"Song title","Artist or band","Official music link","Why this song?"};int[] lengths={100,100,500,500};
                 EditText[] fields=new EditText[4];
                 for(int i=0;i<4;i++){fields[i]=field(names[i],i==3?3:1,false);fields[i].setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(lengths[i])});fields[i].setText(draft[i]);add(form,fields[i]);space(form,4);}
@@ -1467,9 +1564,9 @@ public final class MainActivity extends ComponentActivity {
                     for(String part:new String[]{title,artist,link,comment})if(ComposeShareLinks.inspect(part).blocked){status.setText(ComposeShareLinks.WARNING);return;}
                     mutate(()->api.queueSong(title,artist,link,comment),()->{for(EditText f:fields)f.setText("");jukebox();});
                 },true));
-            }else add(content,button("Join Music Cabin to add a song",()->mutate(()->api.membership("music",true),this::jukebox),true));
-            add(content,heading("Recently featured"));if(past.isEmpty())add(content,label("No recently featured songs.",15,MUTED));else for(JSONObject t:past)jukeboxTrack(t);
-            add(content,button("Refresh Jukebox",()->refreshPreservingPostScroll(this::jukebox),false));
+            }else add(queue,button("Join Music Cabin to add a song",()->mutate(()->api.membership("music",true),this::jukebox),true));
+            add(queue,heading("Recently featured"));if(past.isEmpty())add(queue,label("No recently featured songs.",15,MUTED));else for(JSONObject t:past)jukeboxTrack(t);
+            add(queue,button("Refresh Jukebox",()->refreshPreservingPostScroll(this::jukebox),false));
         });
     }
     private void saved(){screen("Saved",true,false,"saved");refresh=this::saved;authenticated(()->api.get("/api/bookmarks"),r->renderPosts(content,r.optJSONArray("posts"),this::saved));}
