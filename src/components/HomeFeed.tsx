@@ -271,7 +271,7 @@ function HomeInner({ me }: { me: Me }) {
         {moreError?<p className="error" role="alert">{moreError}</p>:null}
         <button className="ghost" type="button" disabled={loadingMore} onClick={()=>void loadMore()}>{loadingMore?"Loading more…":moreError?"Try loading more again":"Load more posts"}</button>
         {moreError?<button className="ghost" type="button" onClick={()=>{if(window.confirm("Refresh this feed? This replaces the loaded pages with the newest posts."))setFeedRevision(value=>value+1);}}>Refresh feed</button>:null}
-      </div>:null}
+      </div>:!loading&&!error&&posts.length?<p className="panel small muted">No older posts in this view right now.</p>:null}
     </>
   );
 }

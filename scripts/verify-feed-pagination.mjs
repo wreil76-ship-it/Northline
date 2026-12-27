@@ -87,6 +87,7 @@ try{
   await call(viewer,pathWith("/api/feed?tab=following",first.nextCursor),"GET",undefined,400);
   await call(viewer,pathWith("/api/feed?tab=latest&scope=canada",first.nextCursor),"GET",undefined,400);
   await call(viewer,pathWith("/api/feed?tab=latest&location=Ontario",first.nextCursor),"GET",undefined,400);
+  await call(viewer,pathWith("/api/feed?tab=latest&location=all",first.nextCursor),"GET",undefined,400);
   await call(viewer,pathWith("/api/cabins/books",first.nextCursor),"GET",undefined,400);
   await call(viewer,pathWith("/api/feed?tab=latest",first.nextCursor.slice(0,-1)+(first.nextCursor.endsWith("A")?"B":"A")),"GET",undefined,400);
   const added=await call(author,"/api/posts","POST",{body:"Synthetic newer inserted after first page"},201);

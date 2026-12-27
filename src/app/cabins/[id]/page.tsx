@@ -74,7 +74,7 @@ function CabinScreen({id,replyPolicy}:{id:string;replyPolicy:string}) {
         {moreError?<p className="error" role="alert">{moreError}</p>:null}
         <button className="ghost" type="button" disabled={loadingMore||busy} onClick={()=>void loadMore()}>{loadingMore?"Loading more…":moreError?"Try loading more again":"Load more posts"}</button>
         {moreError?<button className="ghost" type="button" disabled={draft.busy} onClick={()=>{if(window.confirm("Refresh this Cabin? This replaces the loaded pages with the newest posts."))setRevision(n=>n+1);}}>Refresh posts</button>:null}
-      </div>:null}
+      </div>:!error&&posts.length?<p className="panel small muted">No older posts in this Cabin right now.</p>:null}
     </>:null}
   </>;
 }
