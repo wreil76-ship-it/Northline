@@ -555,12 +555,16 @@ public class NativeFlowTest {
         try(ActivityScenario<MainActivity> scenario=ActivityScenario.launch(MainActivity.class)){
             scenario.onActivity(a->{try{Field f=MainActivity.class.getDeclaredField("api");f.setAccessible(true);f.set(a,new GiverApi(fixture));}catch(Exception e){throw new AssertionError(e);}});
             edit(scenario,"Handle or email","testviewer");edit(scenario,"Password","synthetic password");click(scenario,"Sign in");awaitText(scenario,"Synthetic Canadian post");
+            scenario.onActivity(a->{for(String title:new String[]{"Cabins","Trending News","Jukebox"}){
+                View v=findClickable(a.getWindow().getDecorView(),title);assertNotNull(title,v);
+                android.graphics.Rect bounds=new android.graphics.Rect();assertTrue(title+" is hidden",v.getGlobalVisibleRect(bounds));assertTrue(title+" is clipped",bounds.width()>=v.getWidth()-2&&bounds.height()>=v.getHeight()-2);
+            }});screenshot("giver-discovery-home");
             click(scenario,"Cabins");awaitText(scenario,"🛖 Books");
             scenario.onActivity(a->{
                 for(String name:new String[]{"Hockey","Canadian Politics","Gaming","Cooking","Local News","Music","Cinema","Books"})assertNotNull(findClickable(a.getWindow().getDecorView(),"🛖 "+name));
                 assertNull(findClickable(a.getWindow().getDecorView(),"🛖 Unsafe Cabin"));
             });
-            click(scenario,"🛖 Books");awaitText(scenario,"Synthetic books discussion");
+            screenshot("giver-cabins-directory");click(scenario,"🛖 Books");awaitText(scenario,"Synthetic books discussion");
             scenario.onActivity(a->{assertNull(find(a.getWindow().getDecorView(),"Start a conversation",true));assertNull(find(a.getWindow().getDecorView(),"Unrelated cabin must not appear",false));assertNull(find(a.getWindow().getDecorView(),"Hidden cabin post must not appear",false));});
             click(scenario,"Join Cabin");awaitText(scenario,"Leave Cabin");assertTrue(fixture.booksJoined);
             edit(scenario,"Start a conversation","Synthetic new Books post");clickInDraft(scenario,"Start a conversation","Full Send");awaitText(scenario,"Synthetic new Books post");
@@ -569,12 +573,12 @@ public class NativeFlowTest {
             scenario.onActivity(a->assertNull(find(a.getWindow().getDecorView(),"Start a conversation",true)));
             click(scenario,"Home");awaitText(scenario,"Synthetic Canadian post");
             scenario.onActivity(a->assertNull(find(a.getWindow().getDecorView(),"Synthetic new Books post",false)));
-            click(scenario,"Trending News");awaitText(scenario,"Synthetic Canada headline");
+            click(scenario,"Trending News");awaitText(scenario,"Synthetic Canada headline");screenshot("giver-trending-news");
             scenario.onActivity(a->assertNull(find(a.getWindow().getDecorView(),"Unsafe publisher must not appear",false)));
             click(scenario,"🌎 World");awaitText(scenario,"Synthetic world headline");assertEquals(2,fixture.newsReads);
             scenario.onActivity(a->assertNull(find(a.getWindow().getDecorView(),"Synthetic Canada headline",false)));
             click(scenario,"Home");awaitText(scenario,"Synthetic Canadian post");click(scenario,"Jukebox");awaitText(scenario,"Synthetic track 6");
-            awaitText(scenario,"Featured now");awaitText(scenario,"Up next");awaitText(scenario,"Recently featured");
+            awaitText(scenario,"Featured now");awaitText(scenario,"Up next");awaitText(scenario,"Recently featured");screenshot("giver-jukebox");
             scenario.onActivity(a->{
                 assertNotNull(findClickable(a.getWindow().getDecorView(),"Listen on Spotify ↗"));
                 assertNotNull(findClickable(a.getWindow().getDecorView(),"Listen on Apple Music ↗"));
