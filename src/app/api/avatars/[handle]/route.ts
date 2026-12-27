@@ -19,6 +19,7 @@ export async function GET(request: Request, context: { params: Promise<{ handle:
     suspended: boolean;
   }>(`select id, avatar_id, suspended from users u where handle = $1 and (${publicAgeSql("u")} or id=$2)`, [handle, session.user.id]);
   if (!user?.avatar_id) return new Response("Not found", { status: 404 });
+  const avatarId=user.avatar_id;
 
   const admin = await isAdminUser(session.user);
   if (user.suspended && session.user.role !== "moderator" && !admin) {
@@ -31,11 +32,11 @@ export async function GET(request: Request, context: { params: Promise<{ handle:
   return withTransaction(async query=>{
   const [media] = await query<{ mime: string; bytes: Buffer | Uint8Array; review_status: MediaReviewStatus }>(
     "select mime, bytes, review_status from media where id=$1 and owner_id=$2 and not safety_quarantined for share",
-    [user.avatar_id,user.id],
+    [avatarId,user.id],
   );
   if (!media || (user.id !== session.user.id && mediaHeld(media.review_status))) return new Response("Not found", { status: 404 });
 
-  const disk = await readUpload(user.avatar_id);
+  const disk = await readUpload(avatarId);
   const bytes = disk ?? (Buffer.isBuffer(media.bytes) ? media.bytes : Buffer.from(media.bytes));
   return new Response(new Uint8Array(bytes), {
     headers: {
