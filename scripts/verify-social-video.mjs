@@ -32,6 +32,8 @@ const canonical="https://www.facebook.com/story.php?story_fbid=123456789012345&i
 const mobileShort="https://www.facebook.com/share/v/MobileRedirect123/";
 const mobileCanonical="https://www.facebook.com/story.php?story_fbid=123456789012346&id=456789012345";
 const blankVideo="https://www.facebook.com/reel/987654321012345/";
+const reelShort="https://www.facebook.com/share/r/ReelFallback123/?mibextid=synthetic-only";
+const reelCanonical="https://www.facebook.com/reel/123456789098765/";
 assert.equal(parseSocialVideo(short).short,true);
 assert.ok(parseSocialVideo("https://fb.watch/SyntheticShare123/").short);
 assert.equal(parseSocialVideo(canonical+"&rdid=tracking").url,canonical);
@@ -60,6 +62,49 @@ assert.equal(await resolveFacebookShare(short,async(_url,opts)=>opts.method==="H
 assert.equal(await resolveFacebookShare(short,async(_url,opts)=>opts.method==="HEAD"
   ?new Response(null,{status:302,headers:{location:canonical}})
   :Response.json({error:{message:"not public"}},{status:400})),null);
+
+// Facebook Reel regression: oembed_video returns a generic HTTP 500 (OAuth
+// code 1), but oembed_post provides an official post iframe for the same reel.
+const genericError={error:{type:"OAuthException",code:1,message:"An unknown error has occurred."}};
+const reelMeta=(kind="post",href=reelCanonical,host="www.facebook.com")=>({provider_name:"Facebook",type:"rich",html:'<iframe src="https://'+host+'/plugins/'+kind+'.php?width=552&amp;height=500&amp;href='+encodeURIComponent(href)+'"></iframe>'});
+const reelCalls=[];
+const reelResult=await resolveFacebookShare(reelShort,async(u,o)=>{
+  reelCalls.push(u);assert.equal(o.redirect,"manual");assert.equal(o.credentials,"omit");assert.equal(o.referrerPolicy,"no-referrer");
+  if(o.method==="HEAD"){assert.equal(u,"https://www.facebook.com/share/r/ReelFallback123/");return new Response(null,{status:302,headers:{location:reelCanonical+"?rdid=strip-me"}});}
+  const parsed=new URL(u);assert.equal(parsed.origin,"https://graph.facebook.com");assert.equal(parsed.searchParams.get("url"),reelCanonical);
+  assert.equal(parsed.searchParams.get("omitscript"),"true");assert.equal(parsed.searchParams.get("useiframe"),"true");
+  if(parsed.pathname==="/v27.0/oembed_video")return Response.json(genericError,{status:500});
+  assert.equal(parsed.pathname,"/v27.0/oembed_post");return Response.json(reelMeta());
+});
+assert.equal(reelCalls.length,3);assert.equal(reelResult.url,reelCanonical);
+assert.equal(new URL(reelResult.frame).pathname,"/plugins/video.php");
+assert.equal(new URL(reelResult.frame).searchParams.get("href"),reelCanonical);
+assert.equal(new URL(reelResult.frame).searchParams.get("autoplay"),"false");
+assert.ok(!reelResult.post&&!reelResult.short,"the canonical URL-only native/web contract is unchanged");
+// A normal official video result remains preferred and does not trigger a second metadata request.
+let normalCalls=0;
+const normalReel=await resolveFacebookShare(reelShort,async(_u,o)=>{normalCalls++;return o.method==="HEAD"?new Response(null,{status:302,headers:{location:reelCanonical}}):Response.json(reelMeta("video"));});
+assert.equal(normalCalls,2);assert.equal(normalReel.url,reelCanonical);
+// Never try another endpoint after explicit content/auth/rate-limit responses,
+// invalid video metadata, non-generic 500, or non-reel URLs.
+for(const [status,payload] of [
+  [400,genericError],[401,genericError],[403,genericError],[404,genericError],[410,genericError],[429,genericError],[503,genericError],
+  [500,{error:{type:"OAuthException",code:1,message:"Access denied"}}],
+  [500,{error:{type:"OAuthException",code:100,message:"Invalid permissions"}}],
+  [500,{error:{...genericError.error,error_subcode:33}}],[500,{error:{...genericError.error,error_user_msg:"This content is restricted"}}],
+  [500,null],[500,{error:{type:"OAuthException",code:1,message:"x".repeat(66000)}}],
+  [200,reelMeta("video","https://www.facebook.com/reel/1/")]
+]){
+  let count=0;assert.equal(await resolveFacebookShare(reelShort,async(_u,o)=>{count++;return o.method==="HEAD"?new Response(null,{status:302,headers:{location:reelCanonical}}):Response.json(payload,{status});}),null);
+  assert.equal(count,2,"no alternate endpoint after explicit denial/invalid metadata");
+}
+let nonReelCalls=0;assert.equal(await resolveFacebookShare(short,async(_u,o)=>{nonReelCalls++;return o.method==="HEAD"?new Response(null,{status:302,headers:{location:"https://www.facebook.com/video.php?v=123"}}):Response.json(genericError,{status:500});}),null);assert.equal(nonReelCalls,2);
+// Alternate metadata still has to point to the exact verified canonical reel on the official Facebook post plugin.
+for(const bad of [reelMeta("post","https://www.facebook.com/reel/1/"),reelMeta("post",reelCanonical,"facebook.com.evil.invalid"),reelMeta("video"),{...reelMeta(),provider_name:"Other"},{...reelMeta(),type:"photo"},{provider_name:"Facebook",html:"x".repeat(66000)},null]){
+  let count=0;const value=await resolveFacebookShare(reelShort,async(u,o)=>{count++;if(o.method==="HEAD")return new Response(null,{status:302,headers:{location:reelCanonical}});return new URL(u).pathname==="/v27.0/oembed_video"?Response.json(genericError,{status:500}):Response.json(bad);});
+  assert.equal(value,null);assert.equal(count,3);
+}
+let deniedAlternate=0;assert.equal(await resolveFacebookShare(reelShort,async(u,o)=>{deniedAlternate++;if(o.method==="HEAD")return new Response(null,{status:302,headers:{location:reelCanonical}});return new URL(u).pathname==="/v27.0/oembed_video"?Response.json(genericError,{status:500}):Response.json({error:{message:"not public"}},{status:403});}),null);assert.equal(deniedAlternate,3);
 
 // TikTok's documented /player/v1/{post_id} URL, consent-independent parsing only.
 for(const u of [tt,tt+"?playlist=not-forwarded&tracking=synthetic-only",tt.replace("www.","")+"/"]){
@@ -112,7 +157,7 @@ try{
     await db.query("insert into sessions(user_id,token_hash) values($1,$2)",[users[h],createHash("sha256").update(tokens[h]).digest("hex")]);
   }
   for(const [kind,body,hidden,removed] of [
-    ["fb",fb,false,false],["ig",ig,false,false],["tt",tt,false,false],["ttShort",ttShort,false,false],["ttUnavailable",ttUnavailable,false,false],["ttHidden",tt,true,false],["ttRemoved",tt,false,true],["ttImpostor","https://tiktok.com.evil.invalid/@foo/video/123",false,false],["short",short,false,false],["mobileRedirect",mobileShort,false,false],["blank",blankVideo,false,false],["failedShort","https://www.facebook.com/share/v/Unavailable123/",false,false],["unsupported","https://facebook.com/share/p/Unknown123/",false,false],
+    ["fb",fb,false,false],["ig",ig,false,false],["tt",tt,false,false],["ttShort",ttShort,false,false],["ttUnavailable",ttUnavailable,false,false],["ttHidden",tt,true,false],["ttRemoved",tt,false,true],["ttImpostor","https://tiktok.com.evil.invalid/@foo/video/123",false,false],["short",short,false,false],["reelFallback",reelShort,false,false],["mobileRedirect",mobileShort,false,false],["blank",blankVideo,false,false],["failedShort","https://www.facebook.com/share/v/Unavailable123/",false,false],["unsupported","https://facebook.com/share/p/Unknown123/",false,false],
     ["impostor","https://facebook.com.evil.invalid/reel/123456789012345",false,false],
     ["hidden",fb,true,false],["removed",ig,false,true],["two",fb+" "+ig,false,false]
   ])posts[kind]=(await db.query("insert into posts(author_id,body,hidden,removed) values($1,$2,$3,$4) returning id",[users.author,body,hidden,removed])).rows[0].id;
@@ -133,7 +178,7 @@ try{
   const external=[];const resolves=[];const ttResolves=[];
   await context.route("**/*",async route=>{
     const request=route.request(),url=new URL(request.url());
-    if(url.origin===base){if(url.pathname==="/api/tiktok/resolve-share"){ttResolves.push(request.postDataJSON());return route.fulfill({json:{url:ttResolves.at(-1).url.includes("UnavailableTt")?null:tt}});}if(url.pathname==="/api/facebook/resolve-share"){resolves.push(request.postDataJSON());return route.fulfill({json:{url:resolves.at(-1).url.includes("Unavailable123")?null:resolves.at(-1).url.includes("MobileRedirect123")?mobileCanonical:canonical}});}return route.continue();}
+    if(url.origin===base){if(url.pathname==="/api/tiktok/resolve-share"){ttResolves.push(request.postDataJSON());return route.fulfill({json:{url:ttResolves.at(-1).url.includes("UnavailableTt")?null:tt}});}if(url.pathname==="/api/facebook/resolve-share"){resolves.push(request.postDataJSON());return route.fulfill({json:{url:resolves.at(-1).url.includes("Unavailable123")?null:resolves.at(-1).url.includes("MobileRedirect123")?mobileCanonical:resolves.at(-1).url.includes("ReelFallback123")?reelCanonical:canonical}});}return route.continue();}
     external.push({url:request.url(),headers:await request.allHeaders()});
     if(url.hostname==="www.facebook.com"&&url.pathname==="/plugins/post.php"&&url.searchParams.get("href")===mobileCanonical){
       // Reproduce Meta's real mobile redirect: official /post.php -> mobile /video.php.
@@ -191,6 +236,15 @@ try{
   assert.equal(resolves.length,1);assert.match(resolves[0].url,/\/share\/v\/SyntheticShare123\/$/);
   assert.match(await shortCard.locator("iframe").getAttribute("src"),/plugins\/post\.php/);
   await shortCard.getByRole("button",{name:"Close player"}).tap();
+  await open("reelFallback");const reelCard=page.getByRole("region",{name:"Facebook shared content"});
+  await reelCard.getByRole("button",{name:"Load Facebook video"}).waitFor();
+  assert.equal(resolves.length,1);assert.equal(await reelCard.locator("iframe").count(),0);
+  await reelCard.getByRole("button",{name:"Load Facebook video"}).tap();
+  await page.frameLocator("iframe[title='Facebook embedded content']").getByText("Synthetic embed fixture (no remote video)").waitFor();
+  assert.deepEqual(resolves[1],{url:"https://www.facebook.com/share/r/ReelFallback123/"});
+  const reelFrame=new URL(await reelCard.locator("iframe").getAttribute("src"));
+  assert.equal(reelFrame.pathname,"/plugins/video.php");assert.equal(reelFrame.searchParams.get("href"),reelCanonical);
+  await reelCard.getByRole("button",{name:"Close player"}).tap();assert.equal(await reelCard.locator("iframe").count(),0);
   await open("failedShort");await page.getByRole("button",{name:"Load Facebook video"}).tap();
   await page.getByText("Facebook did not provide a public embed for this link.",{exact:false}).waitFor();
   assert.equal(await page.locator("iframe").count(),0);
@@ -301,6 +355,6 @@ try{
   const guest=await browser.newContext();await guest.route("**/*",r=>new URL(r.request().url()).origin===base?r.continue():r.abort());
   const guestPage=await guest.newPage();for(const kind of ["fb","tt"]){await guestPage.goto(base+"/p/"+posts[kind]);await guestPage.waitForTimeout(300);assert.equal(await guestPage.locator(".social-video-card").count(),0); }
   await guest.close();await context.close();
-  console.log("PASS: Facebook share and Safari mobile player redirects, bounded blank-player recovery, official story embed, strict TikTok short/parser metadata checks, independent provider and account consent, browser privacy signals, manual TikTok Play, strict provider parsing, tracking stripped, no requests before consent, synthetic inline frames, no Giv’er cookies/referrer, close and fallback links, private/hidden/removed safety, mobile layout.");
+  console.log("PASS: Facebook reel generic metadata fallback with no alternate after explicit denial, Facebook share and Safari mobile player redirects, bounded blank-player recovery, official story embed, strict TikTok short/parser metadata checks, independent provider and account consent, browser privacy signals, manual TikTok Play, strict provider parsing, tracking stripped, no requests before consent, synthetic inline frames, no Giv’er cookies/referrer, close and fallback links, private/hidden/removed safety, mobile layout.");
 }catch(e){console.error(log.slice(-6000));throw e;}
 finally{if(browser)await browser.close();app.kill("SIGTERM");await new Promise(done=>{if(app.exitCode!==null)done();else app.once("exit",done);});await rm(dir,{recursive:true,force:true});}
