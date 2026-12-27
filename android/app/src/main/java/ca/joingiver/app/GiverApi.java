@@ -49,7 +49,7 @@ final class GiverApi {
             connection.setRequestMethod(method);
             connection.setRequestProperty("Accept", "application/json");
             connection.setRequestProperty("Cache-Control", "no-store");
-            connection.setRequestProperty("User-Agent", "Giver-Android/0.6");
+            connection.setRequestProperty("User-Agent", "Giver-Android/0.7");
             for (Map.Entry<String,List<String>> e : cookies.get(uri, Collections.emptyMap()).entrySet())
                 for (String value : e.getValue()) connection.addRequestProperty(e.getKey(), value);
             try {
@@ -206,6 +206,31 @@ final class GiverApi {
         if (reply != null) payload.put("replyToId",Contract.id(reply));
         if (quote != null) payload.put("quoteOfId",Contract.id(quote));
         return write("/api/posts",payload);
+    }
+    private String cabinPath(String cabin) {
+        if(!DiscoveryLinks.cabinId(cabin))throw new IllegalArgumentException("Invalid Cabin.");
+        return "/api/cabins/"+cabin;
+    }
+    JSONObject cabins()throws Exception{return get("/api/cabins");}
+    JSONObject cabin(String cabin)throws Exception{return get(cabinPath(cabin));}
+    JSONObject membership(String cabin,boolean join)throws Exception{
+        return request(join?"POST":"DELETE",cabinPath(cabin),new JSONObject(),true);
+    }
+    JSONObject publishCabin(String cabin,String body)throws Exception{
+        return write(cabinPath(cabin)+"/posts",json("body",safePublicBody(body)));
+    }
+    JSONObject news(String region)throws Exception{
+        if(!"canada".equals(region)&&!"world".equals(region))throw new IllegalArgumentException("Invalid news region.");
+        return get("/api/news?region="+region);
+    }
+    JSONObject jukebox()throws Exception{return get("/api/jukebox");}
+    JSONObject queueSong(String title,String artist,String link,String comment)throws Exception{
+        if(title==null||title.trim().isEmpty()||title.length()>100||artist==null||artist.trim().isEmpty()||artist.length()>100||comment==null||comment.length()>500)
+            throw new Failure(400,"Enter a title, artist and supported HTTPS track link.");
+        String cleanLink=safePublicBody(link);
+        DiscoveryLinks.Music music=DiscoveryLinks.music(cleanLink);
+        if(music==null)throw new Failure(400,"Enter a supported HTTPS track link.");
+        return write("/api/jukebox",json("title",safePublicBody(title),"artist",safePublicBody(artist),"link",music.url,"comment",safePublicBody(comment)));
     }
     JSONObject react(String id, String action, String reaction) throws Exception {
         return write("/api/posts/"+Contract.id(id)+"/react",json("action",action,"reaction",reaction==null?JSONObject.NULL:reaction));
