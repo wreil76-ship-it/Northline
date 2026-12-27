@@ -259,7 +259,6 @@ private struct SocialVideoVisibility: ViewModifier {
                     .accessibilityIdentifier("apple-music-embedded-player")
             }
         }.padding(8).background(GiverColors.panel)
-            .accessibilityIdentifier("pinned-apple-music-player")
     }
 }
 

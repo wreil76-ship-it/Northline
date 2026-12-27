@@ -2119,7 +2119,7 @@ struct JukeboxScreen: View {
                 } else if issue == nil { ProgressView("Loading the Jukebox…") }
                 Button("Refresh") { Task { await load() } }.disabled(busy)
             }.padding(16)
-        }.refreshable {await load()}
+        }.scrollDismissesKeyboard(.interactively).refreshable {await load()}
     }
     private var presenceBadge:some View {
         VStack(alignment:.leading,spacing:2) {
