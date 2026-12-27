@@ -52,6 +52,40 @@ final class ProfileEditorUITests: XCTestCase {
         close.tap()
         XCTAssertTrue(load.waitForExistence(timeout:15))
     }
+    @MainActor func testFacebookAlternateIsExplicitAndTimeoutKeepsFallbackControls() {
+        let app=XCUIApplication()
+        app.launchArguments=["--giver-preview","--giver-preview-social-video","--giver-preview-social-timeout"]
+        app.launch()
+        let load=app.buttons["social-video-load"].firstMatch
+        XCTAssertTrue(load.waitForExistence(timeout:20))
+        XCTAssertFalse(app.buttons["social-video-alternate"].exists)
+        XCTAssertFalse(app.webViews.staticTexts["Synthetic provider embed (no remote video)"].exists)
+        load.tap()
+        let primary=app.webViews.staticTexts["Synthetic provider embed (no remote video)"].firstMatch
+        XCTAssertTrue(primary.waitForExistence(timeout:15))
+        XCTAssertTrue(app.webViews.staticTexts["https://joingiver.ca"].exists)
+        let alternate=app.buttons["social-video-alternate"].firstMatch
+        XCTAssertTrue(alternate.waitForExistence(timeout:10))
+        XCTAssertFalse(app.webViews.staticTexts["Synthetic alternate Facebook embed (no remote video)"].exists)
+        let status=app.staticTexts["social-player-status"].firstMatch
+        let timeout=NSPredicate(format:"label CONTAINS %@","Still waiting for the provider")
+        XCTAssertEqual(XCTWaiter.wait(for:[XCTNSPredicateExpectation(predicate:timeout,object:status)],timeout:20),.completed)
+        XCTAssertTrue(app.buttons["Reload player"].exists)
+        XCTAssertTrue(app.links["Open original"].exists || app.buttons["Open original"].exists || app.staticTexts["Open original"].exists)
+        alternate.tap()
+        let alternative=app.webViews.staticTexts["Synthetic alternate Facebook embed (no remote video)"].firstMatch
+        XCTAssertTrue(alternative.waitForExistence(timeout:15))
+        XCTAssertTrue(app.webViews.staticTexts["https://joingiver.ca"].exists)
+        XCTAssertTrue(primary.waitForNonExistence(timeout:10))
+        let connected=NSPredicate(format:"label CONTAINS %@","Player connected")
+        XCTAssertEqual(XCTWaiter.wait(for:[XCTNSPredicateExpectation(predicate:connected,object:status)],timeout:10),.completed)
+        alternate.tap()
+        XCTAssertTrue(primary.waitForExistence(timeout:15))
+        XCTAssertTrue(alternative.waitForNonExistence(timeout:10))
+        app.buttons["Close player"].tap()
+        XCTAssertTrue(load.waitForExistence(timeout:15))
+        XCTAssertFalse(alternate.exists)
+    }
     @MainActor func testTikTokRemainsOffWithMetaConsentAndCanLoadManually() {
         let app = XCUIApplication()
         app.launchArguments = ["--giver-preview", "--giver-preview-social-video", "--giver-preview-tiktok", "--giver-preview-meta-consent"]
