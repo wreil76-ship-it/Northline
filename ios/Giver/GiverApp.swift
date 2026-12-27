@@ -1127,6 +1127,10 @@ struct PostTile: View {
                     let publicBody = PublicShareProtection.inspect(post.body).text
                     if !publicBody.isEmpty { MentionPostText(model: model, value: publicBody).font(.body).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }
                     if model.member?.id == member.id, model.member?.agePolicy?.restricted != true,
+                       post.canRepairPublicLink(viewerID:member.id), !editing {
+                        AuthorShareRepairPanel(model:model,post:post,viewerID:member.id,onRepair:{ post = $0 })
+                    }
+                    if model.member?.id == member.id, model.member?.agePolicy?.restricted != true,
                        post.hidden != true, (post.piiFlags ?? []).isEmpty, !editing,
                        let video = SocialVideo.first(in: publicBody), !video.short {
                         SocialVideoInlineCard(model: model, video: video,
@@ -3699,6 +3703,7 @@ final class GiverPreviewProtocol: URLProtocol, @unchecked Sendable {
         let socialVideoPreview = ProcessInfo.processInfo.arguments.contains("--giver-preview-social-video")
         let tikTokPreview = ProcessInfo.processInfo.arguments.contains("--giver-preview-tiktok")
         let opaqueViewerPreview = ProcessInfo.processInfo.arguments.contains("--giver-preview-opaque-viewer")
+        let authorRepairPreview = ProcessInfo.processInfo.arguments.contains("--giver-preview-author-repair")
         let adminPreview = ProcessInfo.processInfo.arguments.contains("--giver-preview-admin")
         let ineligiblePreview = ProcessInfo.processInfo.arguments.contains("--giver-preview-ineligible")
         let declarePreview = ProcessInfo.processInfo.arguments.contains("--giver-preview-age-declare")
@@ -3713,8 +3718,8 @@ final class GiverPreviewProtocol: URLProtocol, @unchecked Sendable {
         let maya: [String: Any] = ["id":"demo-maya","handle":"mayar","displayName":"Maya R.","founderBadge":true,"avatarColor":"#417d68","province":"Ontario"]
         let marc: [String: Any] = ["id":"demo-marc","handle":"marcqc","displayName":"Marc T.","founderBadge":false,"avatarColor":"#426e9f","province":"Québec", "followStatus": "accepted"]
         let first: [String: Any] = [
-            "id":"00000000-0000-4000-8000-000000000001","body":opaqueViewerPreview ? "Shared clip: https://www.facebook.com/share/r/PrivateViewerToken123/" : (socialVideoPreview ? (tikTokPreview ? "Shared clip: https://www.tiktok.com/@synthetic/video/1234567890123456789" : "Shared clip: https://www.facebook.com/reel/123456789/") : (youtubePreview ? "A shared video for the Campfire: https://youtu.be/dQw4w9WgXcQ" : "Good morning, Giv’er! 🇨🇦 What’s everybody up to today?")),
-            "author":maya,"likeCount":12,"replyCount":3,"viewCount":42,"boostCount":2,"createdAt":now,"province":"Ontario"
+            "id":"00000000-0000-4000-8000-000000000001","body":authorRepairPreview ? PublicShareProtection.placeholder : (opaqueViewerPreview ? "Shared clip: https://www.facebook.com/share/r/PrivateViewerToken123/" : (socialVideoPreview ? (tikTokPreview ? "Shared clip: https://www.tiktok.com/@synthetic/video/1234567890123456789" : "Shared clip: https://www.facebook.com/reel/123456789/") : (youtubePreview ? "A shared video for the Campfire: https://youtu.be/dQw4w9WgXcQ" : "Good morning, Giv’er! 🇨🇦 What’s everybody up to today?"))),
+            "author":authorRepairPreview ? owner : maya,"likeCount":12,"replyCount":3,"viewCount":42,"boostCount":2,"createdAt":now,"province":"Ontario"
         ]
         let second: [String: Any] = [
             "id":"00000000-0000-4000-8000-000000000002","body":"A little kindness goes a long way. Glad to have a Canadian place to connect.",
@@ -3750,6 +3755,17 @@ final class GiverPreviewProtocol: URLProtocol, @unchecked Sendable {
             data = ["user": signedOut ? NSNull() as Any : owner as Any, "csrf":"fixture-only"]
         case "/api/tiktok/resolve-share", "/api/facebook/resolve-share":
             data = ["url":NSNull()]
+        case "/api/posts/00000000-0000-4000-8000-000000000001/repair-link" where authorRepairPreview:
+            let input = (try? JSONSerialization.jsonObject(with:requestBytes()) as? [String:Any]) ?? [:]
+            let ticket = String(repeating:"A", count:43)
+            if input["action"] as? String == "preview", input["consent"] as? Bool == true {
+                data = ["url":"https://www.facebook.com/reel/123456789/","ticket":ticket]
+            } else if input["action"] as? String == "confirm", input["ticket"] as? String == ticket {
+                var repaired = first
+                repaired["body"] = "https://www.facebook.com/reel/123456789/"
+                repaired["editedAt"] = now
+                data = ["post":repaired]
+            } else { status = 400; data = ["error":"Invalid synthetic repair."] }
         case "/api/share/convert":
             if let input = try? JSONSerialization.jsonObject(with:requestBytes()) as? [String:Any],
                input["consent"] as? Bool == true,

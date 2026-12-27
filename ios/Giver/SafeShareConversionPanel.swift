@@ -112,3 +112,100 @@ import SwiftUI
         pending = nil; pendingAccount = nil; snapshot = nil; clean = nil; consentDialog = false; notice = nil
     }
 }
+
+
+/// Author-only recovery of older hidden links. The native client never receives
+/// or sends the hidden token; the server binds its short-lived ticket to the
+/// exact unchanged post. Separate actions authorize lookup and then repair.
+@MainActor struct AuthorShareRepairPanel: View {
+    @ObservedObject var model: AppModel
+    let post: Post
+    let viewerID: String
+    let onRepair: (Post) -> Void
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var consentDialog = false
+    @State private var preview: PublicLinkRepairPreview?
+    @State private var deadline: Date?
+    @State private var token: UUID?
+    @State private var task: Task<Void,Never>?
+    @State private var notice: String?
+    private var eligible: Bool {
+        model.member?.id == viewerID && model.member?.agePolicy?.restricted != true &&
+        scenePhase == .active && post.canRepairPublicLink(viewerID:viewerID)
+    }
+    var body: some View {
+        VStack(alignment:.leading,spacing:8) {
+            if let preview, let url = preview.verifiedURL {
+                Text("Verified direct public link").font(.caption.bold())
+                Text(url.absoluteString).font(.caption).textSelection(.enabled)
+                    .accessibilityIdentifier("repair-verified-url")
+                Button("Confirm link repair") { confirm(preview) }
+                    .buttonStyle(.borderedProminent).accessibilityIdentifier("confirm-old-share-repair")
+                    .disabled(token != nil)
+                Button("Cancel repair") { reset() }.font(.caption).buttonStyle(.bordered)
+                    .disabled(token != nil)
+                Text("This replaces the hidden link in your existing post. Review before confirming.")
+                    .font(.caption).foregroundStyle(GiverColors.muted)
+            } else if token != nil {
+                ProgressView("Checking public link…").font(.caption)
+                Button("Cancel repair") { reset() }.font(.caption).buttonStyle(.bordered)
+            } else {
+                Button("Repair hidden link") {
+                    guard eligible else { return }
+                    reset(); consentDialog = true
+                }.buttonStyle(.bordered).accessibilityIdentifier("repair-old-share")
+            }
+            if let notice { Text(notice).font(.caption).foregroundStyle(GiverColors.muted) }
+        }
+        .confirmationDialog("Repair your hidden link privately?",isPresented:$consentDialog,titleVisibility:.visible) {
+            Button("Check public destination") { begin() }.accessibilityIdentifier("confirm-old-share-preview")
+            Button("Cancel",role:.cancel) { reset() }
+        } message: {
+            Text("Only you can repair this link. Giv’er will send one shortened URL to its provider to verify the public address, not your Giv’er credentials or post text. The original creator or information in the media may still be visible.")
+        }
+        .disabled(!eligible)
+        .onChange(of:eligible) { _,value in if !value { reset() } }
+        .onChange(of:post.body) { _,_ in reset() }
+        .onChange(of:post.editedAt) { _,_ in reset() }
+        .onChange(of:post.id) { _,_ in reset() }
+        .onDisappear { reset() }
+    }
+    private func begin() {
+        guard eligible, token == nil else { reset(); return }
+        let id = UUID(); token = id
+        task = Task {
+            defer { if token == id { token = nil; task = nil } }
+            do {
+                let result = try await model.api.previewPublicLinkRepair(post:post,memberID:viewerID,consent:true)
+                guard !Task.isCancelled, token == id, eligible else { return }
+                if let result { preview = result; deadline = Date().addingTimeInterval(110) }
+                else { notice = PublicShareProtection.failure }
+            } catch {
+                guard !Task.isCancelled, token == id, eligible else { return }
+                notice = PublicShareProtection.failure
+            }
+        }
+    }
+    private func confirm(_ preview: PublicLinkRepairPreview) {
+        guard eligible, token == nil, let deadline, deadline > Date() else {
+            reset(); notice = "This link check expired. Check it again."; return
+        }
+        let id = UUID(); token = id
+        task = Task {
+            defer { if token == id { token = nil; task = nil } }
+            do {
+                let updated = try await model.api.confirmPublicLinkRepair(post:post,memberID:viewerID,preview:preview)
+                guard !Task.isCancelled, token == id, eligible else { return }
+                self.preview = nil; self.deadline = nil; onRepair(updated)
+            } catch {
+                guard !Task.isCancelled, token == id, eligible else { return }
+                self.preview = nil; self.deadline = nil
+                notice = "The link could not be repaired. Check the post and try again."
+            }
+        }
+    }
+    private func reset() {
+        task?.cancel(); task = nil; token = nil; preview = nil; deadline = nil
+        consentDialog = false; notice = nil
+    }
+}
