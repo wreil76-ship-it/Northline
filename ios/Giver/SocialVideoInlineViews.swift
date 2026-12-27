@@ -149,15 +149,25 @@ private struct SocialVideoVisibility: ViewModifier {
         let webView = WKWebView(frame: .zero, configuration: configuration)
         webView.navigationDelegate = context.coordinator
         webView.uiDelegate = context.coordinator
+        let html: String?
         #if DEBUG
         if ProcessInfo.processInfo.arguments.contains("--giver-preview-social-video") {
-            // Never contact the real provider while exercising synthetic UI.
-            webView.loadHTMLString("<html><body>Synthetic provider embed (no remote video)</body></html>", baseURL: nil)
-            return webView
-        }
+            // Synthetic shell verifies the actual WebKit origin without external resources.
+            html = "<html><body>Synthetic provider embed (no remote video)<p id='origin'></p><script>document.getElementById('origin').textContent=location.origin</script></body></html>"
+        } else { html = video.playerHTML }
+        #else
+        html = video.playerHTML
         #endif
-        if let html = video.playerHTML { webView.loadHTMLString(html, baseURL: nil) }
-        else { DispatchQueue.main.async { failed() } }
+        if let html {
+            // WebKit supplies this response locally; there is no Giv'er request,
+            // session cookie or first-party bridge. Facebook gets a normal HTTPS
+            // document origin instead of the opaque about:blank ancestor.
+            if video.provider == .facebook {
+                context.coordinator.shellNavigation = webView.loadSimulatedRequest(URLRequest(url: video.localShellURL), responseHTML: html)
+            } else {
+                context.coordinator.shellNavigation = webView.loadHTMLString(html, baseURL: nil)
+            }
+        } else { DispatchQueue.main.async { failed() } }
         return webView
     }
     func updateUIView(_ webView: WKWebView, context: Context) { context.coordinator.failed = failed }
@@ -172,6 +182,9 @@ private struct SocialVideoVisibility: ViewModifier {
         let video: SocialVideo
         var failed: () -> Void
         private var reportedFailure = false
+        var shellNavigation: WKNavigation?
+        private var shellActionAllowed = false
+        private var shellCommitted = false
         init(video: SocialVideo, failed: @escaping () -> Void) { self.video = video; self.failed = failed }
         private func showFailure() {
             guard !reportedFailure else { return }
@@ -185,7 +198,9 @@ private struct SocialVideoVisibility: ViewModifier {
             }
             if target.isMainFrame {
                 // The main document is only the app-created local shell.
-                decisionHandler(url.absoluteString == "about:blank" ? .allow : .cancel)
+                let permitted = !shellActionAllowed && !shellCommitted && url == video.localShellURL
+                if permitted { shellActionAllowed = true }
+                decisionHandler(permitted ? .allow : .cancel)
                 return
             }
             // Only verified official player child documents are permitted,
@@ -195,9 +210,10 @@ private struct SocialVideoVisibility: ViewModifier {
         func webView(_ webView: WKWebView, decidePolicyFor navigationResponse: WKNavigationResponse,
                      decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
             guard let url = navigationResponse.response.url else { decisionHandler(.cancel); return }
-            let allowed = navigationResponse.isForMainFrame ? url.absoluteString == "about:blank" : video.allowsChildNavigation(url)
+            let allowed = navigationResponse.isForMainFrame ? (!shellCommitted && url == video.localShellURL) : video.allowsChildNavigation(url)
             decisionHandler(allowed ? .allow : .cancel)
         }
+        func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) { shellCommitted = true }
         func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
                      for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? { nil }
         func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {

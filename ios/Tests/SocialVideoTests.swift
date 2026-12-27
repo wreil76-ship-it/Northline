@@ -92,6 +92,8 @@ final class SocialVideoTests: XCTestCase {
     }
     func testNavigationAndVisibilityGuards() throws {
         let video = try XCTUnwrap(parse("https://facebook.com/reel/12345"))
+        XCTAssertEqual(video.localShellURL.absoluteString,"https://joingiver.ca/native-player")
+        XCTAssertTrue(video.frame?.absoluteString.contains("href=https%3A%2F%2Fwww.facebook.com%2Freel%2F12345%2F") == true)
         XCTAssertTrue(video.allowsChildNavigation(try XCTUnwrap(video.frame)))
         XCTAssertTrue(video.allowsChildNavigation(URL(string:"https://m.facebook.com/plugins/video.php?href=https%3A%2F%2Fwww.facebook.com%2Freel%2F12345%2F")!))
         XCTAssertFalse(video.allowsChildNavigation(URL(string:"https://www.facebook.com/login.php")!))
@@ -142,6 +144,33 @@ final class SocialVideoTests: XCTestCase {
         XCTAssertEqual(SocialResolverProtocol.paths(), ["/api/me", "/api/share/convert", "/api/share/convert", "/api/share/convert"])
     }
 
+    @MainActor func testAuthorRepairRequiresExplicitConsentAndCanonicalTicket() async throws {
+        SocialResolverProtocol.reset()
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [SocialResolverProtocol.self]
+        let api = GiverAPI(base: URL(string:"https://fixture.invalid")!, configuration: config)
+        let post = try JSONDecoder().decode(Post.self,from:Data(#"{"id":"00000000-0000-4000-8000-000000000001","body":"[Link hidden to protect personal information. Ask for a direct public link.]","author":{"id":"fixture-user","handle":"testuser","displayName":"Test User"},"likeCount":12,"replyCount":3}"#.utf8))
+        XCTAssertTrue(post.canRepairPublicLink(viewerID:"fixture-user"))
+        XCTAssertFalse(post.canRepairPublicLink(viewerID:"other"))
+        let denied = try await api.previewPublicLinkRepair(post:post,memberID:"fixture-user",consent:false)
+        XCTAssertNil(denied)
+        let wrong = try await api.previewPublicLinkRepair(post:post,memberID:"other",consent:true)
+        XCTAssertNil(wrong)
+        XCTAssertTrue(SocialResolverProtocol.paths().isEmpty)
+        let result = try await api.previewPublicLinkRepair(post:post,memberID:"fixture-user",consent:true)
+        let preview = try XCTUnwrap(result)
+        XCTAssertEqual(preview.verifiedURL?.absoluteString,"https://www.facebook.com/reel/12345/")
+        XCTAssertTrue(preview.validTicket)
+        XCTAssertEqual(SocialResolverProtocol.paths(),["/api/me","/api/posts/00000000-0000-4000-8000-000000000001/repair-link"])
+        let updated = try await api.confirmPublicLinkRepair(post:post,memberID:"fixture-user",preview:preview)
+        XCTAssertEqual(updated.id,post.id)
+        XCTAssertEqual(updated.likeCount,12)
+        XCTAssertEqual(updated.replyCount,3)
+        XCTAssertFalse(updated.canRepairPublicLink(viewerID:"fixture-user"))
+        XCTAssertEqual(SocialResolverProtocol.paths().count,3)
+        XCTAssertNil(PublicLinkRepairPreview(url:"https://www.facebook.com/reel/12345/?rdid=unsafe",ticket:String(repeating:"A",count:43)).verifiedURL)
+        XCTAssertFalse(PublicLinkRepairPreview(url:"https://www.facebook.com/reel/12345/",ticket:"invalid").validTicket)
+    }
     @MainActor func testPublicApiRefusesOpaquePostsBeforeAnyNetworkAndSendsCleanDirectUrl() async throws {
         SocialResolverProtocol.reset()
         let config = URLSessionConfiguration.ephemeral
@@ -205,6 +234,19 @@ private final class SocialResolverProtocol: URLProtocol {
             default:
                 XCTFail("Unexpected normalized short URL")
                 body = #"{"url":null}"#
+            }
+        case "/api/posts/00000000-0000-4000-8000-000000000001/repair-link":
+            XCTAssertEqual(request.httpMethod,"POST")
+            XCTAssertEqual(request.value(forHTTPHeaderField:"X-CSRF-Token"),"fixture-only")
+            let payload = (try? JSONSerialization.jsonObject(with:bodyBytes()) as? [String:Any]) ?? [:]
+            if payload["action"] as? String == "preview" {
+                XCTAssertEqual(Set(payload.keys),Set(["action","consent"]))
+                XCTAssertEqual(payload["consent"] as? Bool,true)
+                body = #"{"url":"https://www.facebook.com/reel/12345/","ticket":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}"#
+            } else {
+                XCTAssertEqual(Set(payload.keys),Set(["action","ticket"]))
+                XCTAssertEqual(payload["ticket"] as? String,String(repeating:"A",count:43))
+                body = #"{"post":{"id":"00000000-0000-4000-8000-000000000001","body":"https://www.facebook.com/reel/12345/","author":{"id":"fixture-user","handle":"testuser","displayName":"Test User"},"likeCount":12,"replyCount":3}}"#
             }
         case "/api/posts":
             XCTAssertEqual(request.value(forHTTPHeaderField:"X-CSRF-Token"),"fixture-only")

@@ -42,6 +42,7 @@ final class ProfileEditorUITests: XCTestCase {
         let reload = app.buttons["Reload player"]
         XCTAssertTrue(reload.waitForExistence(timeout:15))
         XCTAssertTrue(app.webViews.staticTexts["Synthetic provider embed (no remote video)"].waitForExistence(timeout:10))
+        XCTAssertTrue(app.webViews.staticTexts["https://joingiver.ca"].waitForExistence(timeout:10), "Facebook synthetic shell must have an HTTPS origin")
         if !reload.isHittable { app.swipeUp() }
         XCTAssertTrue(app.buttons["Close player"].exists)
         XCTAssertTrue(app.staticTexts["Open original"].exists || app.buttons["Open original"].exists || app.links["Open original"].exists)
@@ -109,6 +110,31 @@ final class ProfileEditorUITests: XCTestCase {
         XCTAssertTrue(publish.isEnabled, "Conversion never auto-publishes")
     }
 
+    @MainActor func testAuthorCanRepairHiddenLinkOnlyAfterConsentAndReview() {
+        let app = XCUIApplication()
+        app.launchArguments = ["--giver-preview","--giver-preview-author-repair"]
+        app.launch()
+        let repair = app.buttons["repair-old-share"]
+        XCTAssertTrue(repair.waitForExistence(timeout:20))
+        XCTAssertFalse(app.buttons["confirm-old-share-repair"].exists)
+        repair.tap()
+        let sheet = app.sheets["Repair your hidden link privately?"].firstMatch
+        XCTAssertTrue(sheet.waitForExistence(timeout:10))
+        let matches = sheet.buttons.matching(identifier:"confirm-old-share-preview")
+        XCTAssertTrue(matches.firstMatch.waitForExistence(timeout:10))
+        let action = matches.allElementsBoundByIndex.first(where:{$0.isHittable}) ?? matches.firstMatch
+        XCTAssertTrue(action.isHittable)
+        action.tap()
+        let confirm = app.buttons["confirm-old-share-repair"].firstMatch
+        XCTAssertTrue(confirm.waitForExistence(timeout:15))
+        XCTAssertTrue(app.staticTexts["repair-verified-url"].exists)
+        XCTAssertFalse(app.buttons["social-video-load"].exists)
+        if !confirm.isHittable { app.swipeUp() }
+        confirm.tap()
+        XCTAssertTrue(app.buttons["social-video-load"].waitForExistence(timeout:15))
+        XCTAssertFalse(repair.exists)
+    }
+
     @MainActor func testOpaqueViewerNeverRendersPlayerEvenWithPriorConsent() {
         let app = XCUIApplication()
         app.launchArguments = ["--giver-preview", "--giver-preview-opaque-viewer", "--giver-preview-meta-consent"]
@@ -117,6 +143,7 @@ final class ProfileEditorUITests: XCTestCase {
         if !notice.waitForExistence(timeout:12) { app.swipeUp() }
         XCTAssertTrue(notice.waitForExistence(timeout:10))
         XCTAssertFalse(app.buttons["social-video-load"].exists)
+        XCTAssertFalse(app.buttons["repair-old-share"].exists)
         XCTAssertFalse(app.staticTexts.containing(NSPredicate(format:"label CONTAINS %@", "PrivateViewerToken123")).firstMatch.exists)
     }
 }

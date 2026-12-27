@@ -185,6 +185,10 @@ struct Post: Decodable, Identifiable {
     let likeCount, replyCount: Int
     let createdAt, mediaKind, reaction, province, replyToId: String?
     let editedAt, editUntil: String?
+    func canRepairPublicLink(viewerID: String) -> Bool {
+        viewerID == author.id && hidden != true && removed != true && UUID(uuidString:id) != nil &&
+        PublicShareProtection.inspect(body).text.contains(PublicShareProtection.placeholder)
+    }
     func canEdit(viewerID: String, now: Date = Date()) -> Bool {
         guard viewerID == author.id, hidden != true, removed != true, let deadline = parsePostDate(editUntil) else { return false }
         return deadline > now
@@ -237,6 +241,16 @@ struct QuotedPost: Decodable {
 }
 struct ContextNote: Decodable { let body, sourceUrl: String? }
 struct PostResponse: Decodable { let post: Post }
+struct PublicLinkRepairPreview: Decodable {
+    let url, ticket: String
+    var verifiedURL: URL? {
+        PublicShareProtection.verifiedCanonical(url,provider:.facebook) ??
+        PublicShareProtection.verifiedCanonical(url,provider:.tiktok)
+    }
+    var validTicket: Bool {
+        ticket.utf8.count == 43 && ticket.utf8.allSatisfy { (65...90).contains($0) || (97...122).contains($0) || (48...57).contains($0) || $0 == 45 || $0 == 95 }
+    }
+}
 struct ThreadResponse: Decodable { let post: Post; let parent: Post?; let replies: [Post] }
 struct FollowResponse: Decodable { let status: String? }
 struct MuteResponse: Decodable { let muted: Bool }
@@ -688,6 +702,39 @@ private final class NoRedirects: NSObject, URLSessionTaskDelegate, Sendable {
         let response: SocialShareResolution = try await write("/api/share/convert", Input(url:video.url.absoluteString,consent:true))
         guard generation == sessionGeneration, !Task.isCancelled else { throw CancellationError() }
         return PublicShareProtection.verifiedCanonical(response.url,provider:video.provider)
+    }
+
+    func previewPublicLinkRepair(post: Post, memberID: String, consent: Bool) async throws -> PublicLinkRepairPreview? {
+        guard consent, post.canRepairPublicLink(viewerID:memberID) else { return nil }
+        try Task.checkCancellation()
+        if csrf == nil { _ = try await viewer() }
+        guard viewerID == memberID, viewerAgeAccess != .declare, viewerAgeAccess != .ineligible else {
+            throw APIError(status:403,message:"Sign in to continue.")
+        }
+        let generation = sessionGeneration
+        struct Input: Encodable { let action: String; let consent: Bool }
+        let result: PublicLinkRepairPreview = try await write("/api/posts/\(post.id)/repair-link", Input(action:"preview",consent:true))
+        guard generation == sessionGeneration, !Task.isCancelled else { throw CancellationError() }
+        guard result.verifiedURL != nil, result.validTicket else { return nil }
+        return result
+    }
+    func confirmPublicLinkRepair(post: Post, memberID: String, preview: PublicLinkRepairPreview) async throws -> Post {
+        guard post.canRepairPublicLink(viewerID:memberID), preview.validTicket, let clean = preview.verifiedURL else {
+            throw APIError(status:400,message:"Repair unavailable.")
+        }
+        try Task.checkCancellation()
+        if csrf == nil { _ = try await viewer() }
+        guard viewerID == memberID, viewerAgeAccess != .declare, viewerAgeAccess != .ineligible else {
+            throw APIError(status:403,message:"Sign in to continue.")
+        }
+        let generation = sessionGeneration
+        struct Input: Encodable { let action: String; let ticket: String }
+        let result: PostResponse = try await write("/api/posts/\(post.id)/repair-link", Input(action:"confirm",ticket:preview.ticket))
+        guard generation == sessionGeneration, !Task.isCancelled else { throw CancellationError() }
+        guard result.post.id == post.id, result.post.author.id == memberID, result.post.hidden != true,
+              result.post.removed != true, !PublicShareProtection.inspect(result.post.body).blocked,
+              result.post.body.contains(clean.absoluteString) else { throw URLError(.cannotDecodeContentData) }
+        return result.post
     }
 
     private func protectedPublicText(_ text: String) throws -> String {

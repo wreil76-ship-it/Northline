@@ -36,7 +36,15 @@ struct SocialVideo: Equatable, Hashable, Sendable {
         return parts.url!
     }
     private static func frame(_ path: String, href: URL, items: [URLQueryItem]) -> URL {
-        https("www.facebook.com", path, [.init(name: "href", value: href.absoluteString)] + items)
+        // Match the website's URLSearchParams escaping for the nested public URL.
+        let safe = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
+        var parts = URLComponents(url: https("www.facebook.com", path), resolvingAgainstBaseURL: false)!
+        parts.percentEncodedQuery = ([URLQueryItem(name: "href", value: href.absoluteString)] + items).map {
+            let key = $0.name.addingPercentEncoding(withAllowedCharacters: safe)!
+            let value = ($0.value ?? "").addingPercentEncoding(withAllowedCharacters: safe)!
+            return key + "=" + value
+        }.joined(separator: "&")
+        return parts.url!
     }
     init?(postedURL: URL) {
         guard let parts = URLComponents(url: postedURL, resolvingAgainstBaseURL: false),
@@ -127,6 +135,7 @@ struct SocialVideo: Equatable, Hashable, Sendable {
 
     /// A fixed shell embeds only the generated provider URL. No remote scripts
     /// run in the shell; a sandbox prevents popups and top-level navigation.
+    var localShellURL: URL { provider == .facebook ? URL(string: "https://joingiver.ca/native-player")! : URL(string: "about:blank")! }
     var playerHTML: String? {
         guard let frame else { return nil }
         let source = frame.absoluteString.replacingOccurrences(of: "&", with: "&amp;")
