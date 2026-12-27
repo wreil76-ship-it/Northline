@@ -133,16 +133,34 @@ struct SocialVideo: Equatable, Hashable, Sendable {
     }
     static func resolvedFacebook(_ value: String?) -> Self? { resolved(value, provider: .facebook) }
 
+    // Meta documents an alternative official Graph embed_html iframe at
+    // www.facebook.com/video/embed?video_id=<numeric ID>. Only a canonical
+    // direct video/reel supplies that ID; a story/post ID or opaque share token
+    // is never guessed to be a video. This fallback is explicitly selected.
+    private var facebookVideoID:String? {
+        guard provider == .facebook,!short else{return nil}
+        if let reel=Self.captures(url.path,#"^/reel/([0-9]{1,24})/?$"#)?.first,Self.numeric(reel){return reel}
+        if url.path == "/video.php",
+           let id=URLComponents(url:url,resolvingAgainstBaseURL:false)?.queryItems?.first(where:{$0.name=="v"})?.value,
+           Self.numeric(id){return id}
+        return nil
+    }
+    var alternateFacebookFrame:URL? {
+        guard let id=facebookVideoID else{return nil}
+        return Self.https("www.facebook.com","/video/embed",[.init(name:"video_id",value:id)])
+    }
     /// A fixed shell embeds only the generated provider URL. No remote scripts
     /// run in the shell; a sandbox prevents popups and top-level navigation.
     var localShellURL: URL { provider == .facebook ? URL(string: "https://joingiver.ca/native-player")! : URL(string: "about:blank")! }
-    var playerHTML: String? {
-        guard let frame else { return nil }
-        let source = frame.absoluteString.replacingOccurrences(of: "&", with: "&amp;")
-        let domain: String
+    var playerHTML:String? {playerHTML(alternateFacebook:false)}
+    func playerHTML(alternateFacebook:Bool)->String? {
+        guard let frame=alternateFacebook ? alternateFacebookFrame:self.frame else{return nil}
+        let source=frame.absoluteString.replacingOccurrences(of:"&",with:"&amp;")
+        let domain:String
         switch provider {
         case .facebook:
-            domain = "https://www.facebook.com/plugins/video.php https://www.facebook.com/plugins/post.php https://m.facebook.com/plugins/video.php https://m.facebook.com/plugins/post.php"
+            let plugins="https://www.facebook.com/plugins/video.php https://www.facebook.com/plugins/post.php https://m.facebook.com/plugins/video.php https://m.facebook.com/plugins/post.php"
+            domain=alternateFacebook ? "https://www.facebook.com/video/embed " + plugins:plugins
         case .instagram:
             domain = "https://www.instagram.com/p/ https://www.instagram.com/reel/"
         case .tiktok:
@@ -159,7 +177,8 @@ struct SocialVideo: Equatable, Hashable, Sendable {
         """
     }
 
-    func allowsChildNavigation(_ url: URL) -> Bool {
+    func allowsChildNavigation(_ url:URL,alternateFacebook:Bool=false)->Bool {
+        if alternateFacebook,alternateFacebookFrame==nil{return false}
         if url.absoluteString == "about:blank" { return true }
         guard let parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
               parts.scheme == "https", parts.user == nil, parts.password == nil, parts.port == nil,
@@ -171,11 +190,22 @@ struct SocialVideo: Equatable, Hashable, Sendable {
         // pages, login prompts, app schemes or Giv'er. Subresources remain
         // controlled by the provider inside the isolated sandbox.
         if provider == .facebook {
-            guard ["www.facebook.com", "m.facebook.com"].contains(host),
-                  ["/plugins/video.php", "/plugins/post.php"].contains(parts.percentEncodedPath) else { return false }
-            let href = (parts.queryItems ?? []).filter { $0.name == "href" }
-            guard href.count == 1, let raw = href[0].value else { return false }
-            return Self.resolvedFacebook(raw) != nil
+            if alternateFacebook,host=="www.facebook.com",parts.percentEncodedPath=="/video/embed" {
+                // No extra parameters, tracking, fragment, or other video ID.
+                let query=parts.queryItems ?? []
+                return parts.fragment == nil && query.count==1 && query[0].name=="video_id" && query[0].value==facebookVideoID
+            }
+            guard ["www.facebook.com","m.facebook.com"].contains(host),
+                  ["/plugins/video.php","/plugins/post.php"].contains(parts.percentEncodedPath) else{return false}
+            let href=(parts.queryItems ?? []).filter{$0.name=="href"}
+            guard href.count==1,let raw=href[0].value,let resolved=Self.resolvedFacebook(raw) else{return false}
+            if alternateFacebook {
+                // A provider may redirect its official alternate to the
+                // approved plugin; only the originally selected numeric ID
+                // is accepted, never a different post or URL.
+                return resolved.facebookVideoID != nil && resolved.facebookVideoID==facebookVideoID
+            }
+            return true
         }
         if provider == .tiktok {
             guard host == "www.tiktok.com", let frame else { return false }
@@ -184,6 +214,15 @@ struct SocialVideo: Equatable, Hashable, Sendable {
         }
         return host == "www.instagram.com" &&
             Self.captures(parts.percentEncodedPath, #"^/(p|reel)/([A-Za-z0-9_-]{3,40})/embed/?$"#) != nil
+    }
+}
+
+enum SocialVideoFrameHTTP:Equatable {
+    case connected,providerError,ignored
+    static func from(_ status:Int)->Self {
+        if (200...299).contains(status){return .connected}
+        if (400...599).contains(status){return .providerError}
+        return .ignored
     }
 }
 

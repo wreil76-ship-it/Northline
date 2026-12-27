@@ -16,7 +16,9 @@ import UIKit
     @State private var automatic = false
     @State private var confirmPreference = false
     @State private var reloadID = UUID()
-    @State private var errorText: String?
+    @State private var alternateFacebook=false
+    @State private var connection:SocialPlayerConnection = .connecting
+    @State private var restrictedFrame=false
 
     private var selected: Bool { model.activeSocialVideoCard == token }
     private var automaticAvailable: Bool {
@@ -37,15 +39,47 @@ import UIKit
                 .font(.subheadline.bold()).foregroundStyle(GiverColors.ink)
             Link("Open original", destination: video.url).font(.caption)
             if selected {
-                OfficialSocialPlayer(video: video, failed: {
-                    errorText = "This player could not be loaded. Open the original if you want."
-                    attempted = true; close()
-                }).id(reloadID)
-                    .frame(height: video.vertical ? 420 : 220)
-                    .accessibilityIdentifier("social-video-player")
-                Text("Blank or unavailable? The provider controls whether a post can display. Try reloading or open the original.")
+                // Navigation completing is not evidence of playback. Keep
+                // controls above the fixed-height player so a blank frame
+                // never hides the available fallback actions.
+                Text(connection.message(provider:video.provider))
                     .font(.caption).foregroundStyle(GiverColors.muted)
-                Button("Reload player") { reloadID = UUID() }.font(.caption).buttonStyle(.bordered)
+                    .accessibilityIdentifier("social-player-status")
+                if video.provider == .tiktok {
+                    Text("If TikTok asks you to watch in its app, use Open original. Giv’er does not open provider app redirects automatically.")
+                        .font(.caption).foregroundStyle(GiverColors.muted)
+                        .accessibilityIdentifier("social-player-tiktok-original")
+                }
+                if restrictedFrame {
+                    Text("A provider frame was blocked by Giv’er’s privacy guard. Playback may be limited.")
+                        .font(.caption).foregroundStyle(GiverColors.muted)
+                        .accessibilityIdentifier("social-player-restricted-frame")
+                }
+                HStack(spacing:8) {
+                    Button("Reload player"){retryPlayer(alternate:alternateFacebook)}
+                        .font(.caption).buttonStyle(.bordered)
+                    Button("Close player"){attempted=true;close()}
+                        .font(.caption).buttonStyle(.bordered)
+                }
+                if video.alternateFacebookFrame != nil {
+                    Button(alternateFacebook ? "Try original Facebook player":"Try alternate Facebook player") {
+                        retryPlayer(alternate:!alternateFacebook)
+                    }.font(.caption.bold()).buttonStyle(.bordered)
+                        .accessibilityIdentifier("social-video-alternate")
+                    if alternateFacebook {
+                        Text("Alternate official Facebook player. Same privacy settings; Facebook controls availability.")
+                            .font(.caption2).foregroundStyle(GiverColors.muted)
+                    }
+                }
+                if connection != .failed {
+                    let id=reloadID
+                    OfficialSocialPlayer(video:video,alternateFacebook:alternateFacebook,event:{event in
+                        guard selected,reloadID==id else{return}
+                        receive(event)
+                    }).id(id)
+                        .frame(height:video.vertical ? 420:220)
+                        .accessibilityIdentifier("social-video-player")
+                }
             } else {
                 Text(privacyText).font(.caption).foregroundStyle(GiverColors.muted)
                 Button("Load " + video.label) { requestPlayer() }
@@ -56,10 +90,6 @@ import UIKit
                         .font(.caption).buttonStyle(.bordered)
                 }
             }
-            if selected {
-                Button("Close player") { attempted = true; close() }.font(.caption).buttonStyle(.plain)
-            }
-            if let errorText { Text(errorText).font(.caption).foregroundStyle(GiverColors.muted) }
         }
         .padding(9)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -99,6 +129,13 @@ import UIKit
         .onChange(of: scenePhase) { _, value in
             if value != .active { attempted = true; close() }
         }
+        .task(id:selected ? reloadID:nil) {
+            guard selected else{return}
+            let id=reloadID
+            do{try await Task.sleep(for:.seconds(12))}catch{return}
+            guard selected,id==reloadID,connection == .connecting else{return}
+            connection = .timedOut
+        }
     }
 
     private var privacyText: String {
@@ -115,15 +152,41 @@ import UIKit
         guard !video.short, model.member != nil, model.member?.agePolicy?.restricted != true,
               scenePhase == .active, allowAutomatic else { return }
         if automatic && (!wantsAutomatic || !visible || model.activeSocialVideoCard != nil || model.activeYouTubeCard != nil || model.activeAppleMusicCard != nil) { return }
-        self.automatic = automatic; attempted = true
-        errorText = nil
+        self.automatic=automatic;attempted=true
+        retryPlayer(alternate:false)
         model.activeYouTubeCard = nil
         model.activeSocialVideoCard = token
         model.activeAppleMusicCard = nil
     }
+    private func retryPlayer(alternate:Bool) {
+        guard model.member != nil,model.member?.agePolicy?.restricted != true,scenePhase == .active,allowAutomatic,
+              !alternate || video.alternateFacebookFrame != nil else{return}
+        alternateFacebook=alternate;connection = .connecting;restrictedFrame=false;reloadID=UUID()
+    }
+    private func receive(_ event:SocialPlayerEvent) {
+        switch event {
+        case .connected: if connection == .connecting || connection == .timedOut {connection = .connected}
+        case .failed: connection = .failed
+        case .providerError: if connection != .failed {connection = .providerError}
+        case .restrictedFrame: restrictedFrame=true
+        }
+    }
     private func close() {
         automatic = false
         if selected { model.activeSocialVideoCard = nil }
+    }
+}
+private enum SocialPlayerEvent {case connected,failed,providerError,restrictedFrame}
+private enum SocialPlayerConnection:Equatable {
+    case connecting,connected,failed,providerError,timedOut
+    func message(provider:SocialVideo.Provider)->String {
+        switch self {
+        case .connecting:return "Connecting to " + provider.rawValue + "…"
+        case .connected:return "Player connected. If it is blank or playback fails, retry or open the original."
+        case .failed:return "This player could not be loaded. Retry or open the original."
+        case .providerError:return "The provider returned an unavailable player response. Retry or open the original."
+        case .timedOut:return "Still waiting for the provider. If the player stays blank, retry or open the original."
+        }
     }
 }
 
@@ -137,9 +200,10 @@ private struct SocialVideoVisibility: ViewModifier {
 }
 
 @MainActor private struct OfficialSocialPlayer: UIViewRepresentable {
-    let video: SocialVideo
-    let failed: () -> Void
-    func makeCoordinator() -> Coordinator { Coordinator(video: video, failed: failed) }
+    let video:SocialVideo
+    let alternateFacebook:Bool
+    let event:(SocialPlayerEvent)->Void
+    func makeCoordinator()->Coordinator{Coordinator(video:video,alternateFacebook:alternateFacebook,event:event)}
     func makeUIView(context: Context) -> WKWebView {
         let configuration = WKWebViewConfiguration()
         // Never share Giv'er API cookies, persistent Safari sessions or provider logins.
@@ -151,14 +215,16 @@ private struct SocialVideoVisibility: ViewModifier {
         let webView = WKWebView(frame: .zero, configuration: configuration)
         webView.navigationDelegate = context.coordinator
         webView.uiDelegate = context.coordinator
+        if video.provider == .facebook {webView.scrollView.isScrollEnabled=false}
         let html: String?
         #if DEBUG
         if ProcessInfo.processInfo.arguments.contains("--giver-preview-social-video") {
             // Synthetic shell verifies the actual WebKit origin without external resources.
-            html = "<html><body>Synthetic provider embed (no remote video)<p id='origin'></p><script>document.getElementById('origin').textContent=location.origin</script></body></html>"
-        } else { html = video.playerHTML }
+            let title=alternateFacebook ? "Synthetic alternate Facebook embed (no remote video)":"Synthetic provider embed (no remote video)"
+            html="<html><body>"+title+"<p id='origin'></p><script>document.getElementById('origin').textContent=location.origin</script></body></html>"
+        } else {html=video.playerHTML(alternateFacebook:alternateFacebook)}
         #else
-        html = video.playerHTML
+        html=video.playerHTML(alternateFacebook:alternateFacebook)
         #endif
         if let html {
             // WebKit supplies this response locally; there is no Giv'er request,
@@ -169,10 +235,10 @@ private struct SocialVideoVisibility: ViewModifier {
             } else {
                 context.coordinator.shellNavigation = webView.loadHTMLString(html, baseURL: nil)
             }
-        } else { DispatchQueue.main.async { failed() } }
+        }else{DispatchQueue.main.async{event(.failed)}}
         return webView
     }
-    func updateUIView(_ webView: WKWebView, context: Context) { context.coordinator.failed = failed }
+    func updateUIView(_ webView:WKWebView,context:Context){context.coordinator.event=event}
     static func dismantleUIView(_ webView: WKWebView, coordinator: Coordinator) {
         webView.navigationDelegate = nil; webView.uiDelegate = nil
         webView.setAllMediaPlaybackSuspended(true, completionHandler: nil)
@@ -181,17 +247,20 @@ private struct SocialVideoVisibility: ViewModifier {
     }
 
     @MainActor final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
-        let video: SocialVideo
-        var failed: () -> Void
-        private var reportedFailure = false
-        var shellNavigation: WKNavigation?
-        private var shellActionAllowed = false
-        private var shellCommitted = false
-        init(video: SocialVideo, failed: @escaping () -> Void) { self.video = video; self.failed = failed }
-        private func showFailure() {
-            guard !reportedFailure else { return }
-            reportedFailure = true
-            DispatchQueue.main.async { self.failed() }
+        let video:SocialVideo
+        let alternateFacebook:Bool
+        var event:(SocialPlayerEvent)->Void
+        private var reportedFailure=false
+        var shellNavigation:WKNavigation?
+        private var shellActionAllowed=false
+        private var shellCommitted=false
+        init(video:SocialVideo,alternateFacebook:Bool,event:@escaping(SocialPlayerEvent)->Void){
+            self.video=video;self.alternateFacebook=alternateFacebook;self.event=event
+        }
+        private func emit(_ signal:SocialPlayerEvent){DispatchQueue.main.async{self.event(signal)}}
+        private func showFailure(){
+            guard !reportedFailure else{return}
+            reportedFailure=true;emit(.failed)
         }
         func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
                      decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
@@ -207,17 +276,41 @@ private struct SocialVideoVisibility: ViewModifier {
             }
             // Only verified official player child documents are permitted,
             // but it cannot open another app, popups or the top-level document.
-            decisionHandler(video.allowsChildNavigation(url) ? .allow : .cancel)
+            let allowed=video.allowsChildNavigation(url,alternateFacebook:alternateFacebook)
+            if !allowed{emit(.restrictedFrame)}
+            decisionHandler(allowed ? .allow:.cancel)
         }
-        func webView(_ webView: WKWebView, decidePolicyFor navigationResponse: WKNavigationResponse,
-                     decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
-            guard let url = navigationResponse.response.url else { decisionHandler(.cancel); return }
-            let allowed = navigationResponse.isForMainFrame ? (!shellCommitted && url == video.localShellURL) : video.allowsChildNavigation(url)
-            decisionHandler(allowed ? .allow : .cancel)
+        func webView(_ webView:WKWebView,decidePolicyFor navigationResponse:WKNavigationResponse,
+                     decisionHandler:@escaping(WKNavigationResponsePolicy)->Void){
+            guard let url=navigationResponse.response.url else{decisionHandler(.cancel);return}
+            let allowed=navigationResponse.isForMainFrame ? (!shellCommitted && url==video.localShellURL):video.allowsChildNavigation(url,alternateFacebook:alternateFacebook)
+            if !navigationResponse.isForMainFrame {
+                if !allowed{emit(.restrictedFrame)}
+                else if let response=navigationResponse.response as? HTTPURLResponse {
+                    switch SocialVideoFrameHTTP.from(response.statusCode) {
+                    case .connected:emit(.connected)
+                    case .providerError:emit(.providerError)
+                    case .ignored:break
+                    }
+                }
+            }
+            decisionHandler(allowed ? .allow:.cancel)
         }
-        func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) { shellCommitted = true }
-        func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
-                     for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? { nil }
+        func webView(_ webView:WKWebView,didCommit navigation:WKNavigation!){shellCommitted=true}
+        func webView(_ webView:WKWebView,didFinish navigation:WKNavigation!){
+            #if DEBUG
+            if ProcessInfo.processInfo.arguments.contains("--giver-preview-social-video"),
+               (!ProcessInfo.processInfo.arguments.contains("--giver-preview-social-timeout") || alternateFacebook) {
+                emit(.connected)
+            }
+            #endif
+            // Production main-shell completion never asserts player playback.
+        }
+        func webView(_ webView:WKWebView,createWebViewWith configuration:WKWebViewConfiguration,
+                     for navigationAction:WKNavigationAction,windowFeatures:WKWindowFeatures)->WKWebView?{nil}
+        func webView(_ webView:WKWebView,requestMediaCapturePermissionFor origin:WKSecurityOrigin,
+                     initiatedByFrame frame:WKFrameInfo,type:WKMediaCaptureType,
+                     decisionHandler:@escaping(WKPermissionDecision)->Void){decisionHandler(.deny)}
         func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
             if (error as NSError).code != NSURLErrorCancelled { showFailure() }
         }

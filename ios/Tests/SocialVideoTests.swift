@@ -39,6 +39,45 @@ final class SocialVideoTests: XCTestCase {
             }
         }
     }
+    func testAlternateFacebookEmbedIsExplicitAndSameSelectedCanonicalID() throws {
+        let reel=try XCTUnwrap(parse("https://facebook.com/reel/12345/?rdid=fixture"))
+        let direct=try XCTUnwrap(parse("https://m.facebook.com/watch/?v=12345&tracking=fixture"))
+        let alternate=try XCTUnwrap(reel.alternateFacebookFrame)
+        XCTAssertEqual(alternate.absoluteString,"https://www.facebook.com/video/embed?video_id=12345")
+        XCTAssertEqual(direct.alternateFacebookFrame,alternate)
+        XCTAssertFalse(reel.playerHTML!.contains("/video/embed"),"Primary iframe does not request alternate")
+        XCTAssertFalse(reel.allowsChildNavigation(alternate), "Alternate route is not open before explicit choice")
+        let html=try XCTUnwrap(reel.playerHTML(alternateFacebook:true))
+        XCTAssertTrue(html.contains("src=\"https://www.facebook.com/video/embed?video_id=12345\""))
+        XCTAssertTrue(html.contains("referrerpolicy=\"no-referrer\""))
+        XCTAssertTrue(html.contains("sandbox=\"allow-scripts allow-same-origin allow-presentation\""))
+        XCTAssertFalse(html.contains("allow-popups"));XCTAssertFalse(html.contains("allow-top-navigation"))
+        XCTAssertFalse(html.contains("fixture"));XCTAssertFalse(html.contains("autoplay=true"))
+        XCTAssertTrue(reel.allowsChildNavigation(alternate,alternateFacebook:true))
+        XCTAssertEqual(SocialVideoFrameHTTP.from(200),.connected)
+        XCTAssertEqual(SocialVideoFrameHTTP.from(302),.ignored)
+        XCTAssertEqual(SocialVideoFrameHTTP.from(403),.providerError)
+        XCTAssertEqual(SocialVideoFrameHTTP.from(503),.providerError)
+        XCTAssertTrue(reel.allowsChildNavigation(URL(string:"https://m.facebook.com/plugins/video.php?href=https%3A%2F%2Fwww.facebook.com%2Fvideo.php%3Fv%3D12345")!,alternateFacebook:true))
+        for raw in [
+            "https://www.facebook.com/video/embed?video_id=999",
+            "https://www.facebook.com/video/embed?video_id=12345&tracking=fixture",
+            "https://www.facebook.com/video/embed?video_id=12345&video_id=12345",
+            "https://www.facebook.com/video/embed?video_id=12345#fixture",
+            "https://m.facebook.com/video/embed?video_id=12345",
+            "https://www.facebook.com.evil.invalid/video/embed?video_id=12345",
+            "https://ignored@www.facebook.com/video/embed?video_id=12345",
+            "https://www.facebook.com/login.php",
+            "https://m.facebook.com/plugins/video.php?href=https%3A%2F%2Fwww.facebook.com%2Freel%2F999%2F",
+            "https://www.facebook.com/plugins/post.php?href=https%3A%2F%2Fwww.facebook.com%2Fstory.php%3Fstory_fbid%3D12345%26id%3D67890"
+        ] {XCTAssertFalse(reel.allowsChildNavigation(URL(string:raw)!,alternateFacebook:true),raw)}
+        for raw in ["https://facebook.com/story.php?story_fbid=12345&id=67890","https://fb.watch/Synthetic123/","https://www.tiktok.com/@synthetic/video/12345","https://instagram.com/reel/Synthetic123/"] {
+            let candidate=try XCTUnwrap(parse(raw))
+            XCTAssertNil(candidate.alternateFacebookFrame)
+            XCTAssertNil(candidate.playerHTML(alternateFacebook:true))
+            XCTAssertFalse(candidate.allowsChildNavigation(alternate,alternateFacebook:true))
+        }
+    }
     func testShortLinksOnlyResolveAfterConsentAndResponseIsRevalidated() throws {
         for raw in ["https://facebook.com/share/v/Synthetic123/?tracking=fixture", "https://www.facebook.com/share/r/Synthetic123/", "https://fb.watch/Synthetic123/?fbclid=fixture"] {
             let video = try XCTUnwrap(parse(raw))
