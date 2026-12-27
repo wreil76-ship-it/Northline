@@ -115,22 +115,50 @@ final class SocialVideoTests: XCTestCase {
             XCTAssertFalse(allowed(variant), "gate \(index)")
         }
     }
-    @MainActor func testShortResolverUsesOnlyProtectedGiverEndpoint() async throws {
+    @MainActor func testPrivateConversionRequiresConsentAndReturnsOnlyCanonicalUrl() async throws {
         SocialResolverProtocol.reset()
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [SocialResolverProtocol.self]
         let api = GiverAPI(base: URL(string:"https://fixture.invalid")!, configuration: config)
         let short = try XCTUnwrap(parse("https://www.facebook.com/share/v/Synthetic123/?tracking=fixture"))
         let direct = try XCTUnwrap(parse("https://facebook.com/reel/12345"))
-        let ignored = try await api.resolveSocialShare(direct, memberID: "fixture-user")
+        let ignored = try await api.convertPrivateShare(direct, memberID:"fixture-user", consent:true)
         XCTAssertNil(ignored)
+        let refused = try await api.convertPrivateShare(short, memberID:"fixture-user", consent:false)
+        XCTAssertNil(refused)
         XCTAssertTrue(SocialResolverProtocol.paths().isEmpty)
-        let result = try await api.resolveSocialShare(short, memberID: "fixture-user")
-        XCTAssertEqual(result?.url.absoluteString, "https://www.facebook.com/story.php?story_fbid=12345&id=67890")
+        let result = try await api.convertPrivateShare(short, memberID:"fixture-user", consent:true)
+        XCTAssertEqual(result?.absoluteString, "https://www.facebook.com/story.php?story_fbid=12345&id=67890")
         let tikTok = try XCTUnwrap(parse("https://vm.tiktok.com/Synthetic123/?tracking=fixture"))
-        let resolvedTikTok = try await api.resolveSocialShare(tikTok, memberID:"fixture-user")
-        XCTAssertEqual(resolvedTikTok?.url.absoluteString, "https://www.tiktok.com/@synthetic/video/1234567890123456789")
-        XCTAssertEqual(SocialResolverProtocol.paths(), ["/api/me", "/api/facebook/resolve-share", "/api/tiktok/resolve-share"])
+        let resolvedTikTok = try await api.convertPrivateShare(tikTok,memberID:"fixture-user",consent:true)
+        XCTAssertEqual(resolvedTikTok?.absoluteString, "https://www.tiktok.com/@synthetic/video/1234567890123456789")
+        let unverified = try XCTUnwrap(parse("https://fb.watch/Unverified123/"))
+        let invalid = try await api.convertPrivateShare(unverified,memberID:"fixture-user",consent:true)
+        XCTAssertNil(invalid, "provider result containing tracking must not be accepted")
+        do {
+            _ = try await api.convertPrivateShare(short, memberID:"other-account", consent:true)
+            XCTFail("A stale account must not initiate provider resolution")
+        } catch { XCTAssertEqual((error as? APIError)?.status,403) }
+        XCTAssertEqual(SocialResolverProtocol.paths(), ["/api/me", "/api/share/convert", "/api/share/convert", "/api/share/convert"])
+    }
+
+    @MainActor func testPublicApiRefusesOpaquePostsBeforeAnyNetworkAndSendsCleanDirectUrl() async throws {
+        SocialResolverProtocol.reset()
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [SocialResolverProtocol.self]
+        let api = GiverAPI(base: URL(string:"https://fixture.invalid")!, configuration: config)
+        let opaque = "https://facebook.com/share/r/PrivateToken123/"
+        for (body,reply,quote) in [(opaque,nil as String?,nil as String?), (opaque,"00000000-0000-4000-8000-000000000001",nil), (opaque,nil,"00000000-0000-4000-8000-000000000001")] {
+            do { try await api.publish(body,replyToId:reply,quoteOfId:quote); XCTFail("Public write must fail closed") }
+            catch { XCTAssertEqual((error as? APIError)?.status,422) }
+        }
+        do { try await api.suggestNote("00000000-0000-4000-8000-000000000001",body:"A factual note",source:opaque); XCTFail("Opaque context-note source") }
+        catch { XCTAssertEqual((error as? APIError)?.status,422) }
+        do { try await api.queueSong(title:"Song",artist:"Artist",link:"https://youtu.be/abcdefghijk",comment:opaque); XCTFail("Opaque public song comment") }
+        catch { XCTAssertEqual((error as? APIError)?.status,422) }
+        XCTAssertTrue(SocialResolverProtocol.paths().isEmpty)
+        try await api.publish("https://www.facebook.com/reel/12345/?rdid=fixture&share_url=https%3A%2F%2Ffacebook.com%2Fshare%2Fr%2FPrivateToken123")
+        XCTAssertEqual(SocialResolverProtocol.paths(), ["/api/me", "/api/posts"])
     }
 }
 
@@ -145,34 +173,51 @@ private final class SocialResolverProtocol: URLProtocol {
         guard let stream = request.httpBodyStream else { return Data() }
         stream.open(); defer { stream.close() }
         var result = Data()
-        var buffer = [UInt8](repeating: 0, count: 4096)
+        var buffer = [UInt8](repeating:0,count:4096)
         while stream.hasBytesAvailable {
-            let count = stream.read(&buffer, maxLength: buffer.count)
+            let count = stream.read(&buffer,maxLength:buffer.count)
             if count <= 0 { break }
-            result.append(contentsOf: buffer.prefix(count))
+            result.append(contentsOf:buffer.prefix(count))
         }
         return result
     }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func startLoading() {
         Self.lock.lock(); Self.observed.append(request.url?.path ?? ""); Self.lock.unlock()
-        if let path = request.url?.path, ["/api/facebook/resolve-share", "/api/tiktok/resolve-share"].contains(path) {
-            XCTAssertEqual(request.httpMethod, "POST")
-            XCTAssertEqual(request.value(forHTTPHeaderField:"X-CSRF-Token"), "fixture-only")
-            XCTAssertEqual(request.value(forHTTPHeaderField:"Origin"), "https://fixture.invalid")
-            let payload = try? JSONSerialization.jsonObject(with: bodyBytes()) as? [String:String]
-            let expected = path == "/api/facebook/resolve-share" ? "https://www.facebook.com/share/v/Synthetic123/" : "https://vm.tiktok.com/Synthetic123/"
-            XCTAssertEqual(payload, ["url":expected])
-        }
         let body: String
         switch request.url?.path {
-        case "/api/me": body = #"{"user":{"id":"fixture-user","handle":"testuser","displayName":"Test User"},"csrf":"fixture-only"}"#
-        case "/api/tiktok/resolve-share": body = #"{"url":"https://www.tiktok.com/@synthetic/video/1234567890123456789"}"#
-        default: body = #"{"url":"https://www.facebook.com/story.php?story_fbid=12345&id=67890"}"#
+        case "/api/me":
+            body = #"{"user":{"id":"fixture-user","handle":"testuser","displayName":"Test User"},"csrf":"fixture-only"}"#
+        case "/api/share/convert":
+            XCTAssertEqual(request.httpMethod,"POST")
+            XCTAssertEqual(request.value(forHTTPHeaderField:"X-CSRF-Token"),"fixture-only")
+            XCTAssertEqual(request.value(forHTTPHeaderField:"Origin"),"https://fixture.invalid")
+            let payload = try? JSONSerialization.jsonObject(with:bodyBytes()) as? [String:Any]
+            XCTAssertEqual(Set(payload?.keys.map{$0} ?? []),Set(["url","consent"]))
+            XCTAssertEqual(payload?["consent"] as? Bool,true)
+            switch payload?["url"] as? String {
+            case "https://www.facebook.com/share/v/Synthetic123/":
+                body = #"{"url":"https://www.facebook.com/story.php?story_fbid=12345&id=67890"}"#
+            case "https://vm.tiktok.com/Synthetic123/":
+                body = #"{"url":"https://www.tiktok.com/@synthetic/video/1234567890123456789"}"#
+            case "https://fb.watch/Unverified123/":
+                body = #"{"url":"https://www.facebook.com/reel/12345/?rdid=unsafe"}"#
+            default:
+                XCTFail("Unexpected normalized short URL")
+                body = #"{"url":null}"#
+            }
+        case "/api/posts":
+            XCTAssertEqual(request.value(forHTTPHeaderField:"X-CSRF-Token"),"fixture-only")
+            let payload = try? JSONSerialization.jsonObject(with:bodyBytes()) as? [String:Any]
+            XCTAssertEqual(payload?["body"] as? String,"https://www.facebook.com/reel/12345/")
+            body = #"{"ok":true}"#
+        default:
+            XCTFail("Unexpected request to provider or obsolete resolver")
+            body = #"{"error":"Synthetic failure"}"#
         }
-        let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Type":"application/json"])!
-        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-        client?.urlProtocol(self, didLoad: Data(body.utf8))
+        let response = HTTPURLResponse(url:request.url!,statusCode:200,httpVersion:"HTTP/1.1",headerFields:["Content-Type":"application/json"])!
+        client?.urlProtocol(self,didReceive:response,cacheStoragePolicy:.notAllowed)
+        client?.urlProtocol(self,didLoad:Data(body.utf8))
         client?.urlProtocolDidFinishLoading(self)
     }
     override func stopLoading() {}

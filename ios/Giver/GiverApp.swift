@@ -914,7 +914,7 @@ struct FeedScreen: View {
                             GiverPill(title: "Full Send", selected: true)
                         }
                     }.padding(16)
-                }.buttonStyle(.plain)
+                }.buttonStyle(.plain).accessibilityIdentifier("open-public-composer")
                 Divider().overlay(GiverColors.line)
                 if let warning = member.warningNote { Text("Moderator warning: " + warning).foregroundStyle(GiverColors.warning).padding(16) }
                 if loading && posts.isEmpty { ProgressView("Loading feed…").padding(24) }
@@ -997,12 +997,14 @@ private struct PostEditScreen: View {
                     .accessibilityLabel("Edit post text")
                     .disabled(saving || expired)
                     .onChange(of: text) { _, _ in confirmPii = false; message = "" }
+                SafeShareConversionPanel(model:model,draft:$text,enabled:!saving && !expired)
                 Text("\(text.utf16.count) / \(PostBodyLength.limit) · Attachments stay the same.")
                     .font(.caption).foregroundStyle(.secondary)
                 if expired { Text("The five-minute editing window has closed.").font(.caption).foregroundStyle(.secondary) }
                 if !message.isEmpty { Text(message).foregroundStyle(.red).font(.caption) }
                 Button(confirmPii ? "Confirm and save" : "Save changes") {
                     guard !saving, original.canEdit(viewerID: member.id), model.member?.id == member.id else { expired = true; return }
+                    guard !PublicShareProtection.inspect(text).blocked else { message = PublicShareProtection.warning; return }
                     saving = true
                     Task {
                         defer { saving = false }
@@ -1017,7 +1019,7 @@ private struct PostEditScreen: View {
                         }
                     }
                 }.buttonStyle(.borderedProminent)
-                    .disabled(saving || expired || PostBodyLength.problem(text) != nil)
+                    .disabled(saving || expired || PostBodyLength.problem(text) != nil || PublicShareProtection.inspect(text).blocked)
                 Spacer()
             }.padding()
                 .navigationTitle("Edit post")
@@ -1027,7 +1029,7 @@ private struct PostEditScreen: View {
         }
         .interactiveDismissDisabled(saving)
         .task {
-            text = original.body
+            text = PublicShareProtection.inspect(original.body).text
             guard original.canEdit(viewerID: member.id), let deadline = parsePostDate(original.editUntil) else { expired = true; return }
             do { try await Task.sleep(for: .seconds(max(0,deadline.timeIntervalSinceNow))) }
             catch { return }
@@ -1122,16 +1124,17 @@ struct PostTile: View {
                 }
                 if post.removed == true { Text("This post was removed.").foregroundStyle(GiverColors.muted) }
                 else {
-                    if !post.body.isEmpty { MentionPostText(model: model, value: post.body).font(.body).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }
+                    let publicBody = PublicShareProtection.inspect(post.body).text
+                    if !publicBody.isEmpty { MentionPostText(model: model, value: publicBody).font(.body).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }
                     if model.member?.id == member.id, model.member?.agePolicy?.restricted != true,
                        post.hidden != true, (post.piiFlags ?? []).isEmpty, !editing,
-                       let video = SocialVideo.first(in: post.body) {
+                       let video = SocialVideo.first(in: publicBody), !video.short {
                         SocialVideoInlineCard(model: model, video: video,
                             allowAutomatic: !quote && report == nil && !block && !suggest && !replying && !confirmDelete)
                             .id(member.id + ":" + video.url.absoluteString)
                     }
                     if model.youtubeEmbedsAvailable, post.hidden != true, (post.piiFlags ?? []).isEmpty,
-                       let video = YouTubeVideo.first(in: post.body) {
+                       let video = YouTubeVideo.first(in: publicBody) {
                         YouTubeInlineCard(model: model, video: video, autoplayOnHome: autoplayOnHome && !quote && report == nil && !block && !suggest && !replying && !confirmDelete && !editing).id(video.id)
                     }
                     if post.hidden == true { Text("Hidden by moderation").font(.caption).foregroundStyle(GiverColors.warning) }
@@ -1156,7 +1159,7 @@ struct PostTile: View {
                                     FounderBadge(earned: quoted.authorFounderBadge)
                                 }
                                 if quoted.removed == true { Text("Quoted post removed").font(.subheadline) }
-                                else if quoted.hidden == true { Text(quoted.body).font(.subheadline); Text("Hidden by moderation").font(.caption).foregroundStyle(GiverColors.warning) }
+                                else if quoted.hidden == true { Text(PublicShareProtection.inspect(quoted.body).text).font(.subheadline); Text("Hidden by moderation").font(.caption).foregroundStyle(GiverColors.warning) }
                                 else {
                                     if post.hidden != true, quoted.originalNavigationID != nil,
                                        let cabin = quoted.cabinId, Cabin.validID(cabin), let name = quoted.cabinName {
@@ -1164,11 +1167,12 @@ struct PostTile: View {
                                             Label(name, systemImage: "house").font(.caption.weight(.semibold))
                                         }.buttonStyle(.plain).foregroundStyle(GiverColors.accent)
                                     }
-                                    MentionPostText(model: model, value: quoted.body).font(.subheadline)
+                                    let publicQuote = PublicShareProtection.inspect(quoted.body).text
+                                    MentionPostText(model: model, value: publicQuote).font(.subheadline)
                                         .textSelection(.enabled)
                                     if quoted.editedAt != nil { Text("Edited").font(.caption2).foregroundStyle(GiverColors.muted) }
                                     if post.hidden != true, !quoted.body.isEmpty {
-                                        CopyVisibleTextButton(value: quoted.body, kind: "original post")
+                                        CopyVisibleTextButton(value: publicQuote, kind: "original post")
                                     }
                                     if post.hidden != true, quoted.originalNavigationID != nil {
                                         let previewID = quoted.permittedPrivatePreviewID(viewerHandle: member.handle)
@@ -1196,7 +1200,7 @@ struct PostTile: View {
                                             .accessibilityHint("Opens the original post and conversation")
                                     }
                                     if model.youtubeEmbedsAvailable, post.hidden != true, quoted.hidden == false,
-                                       let video = YouTubeVideo.first(in: quoted.body) {
+                                       let video = YouTubeVideo.first(in: publicQuote) {
                                         YouTubeInlineCard(model: model, video: video, autoplayOnHome: autoplayOnHome && !quote && report == nil && !block && !suggest && !replying && !confirmDelete && !editing).id(video.id)
                                     }
                                 }
@@ -1207,8 +1211,8 @@ struct PostTile: View {
                     if let note = post.contextNote, let body = note.body {
                         VStack(alignment: .leading, spacing: 4) {
                             Text("Context note").font(.caption.bold())
-                            Text(linkified(body)).font(.subheadline)
-                            if let source = note.sourceUrl { Text(linkified(source)).font(.caption) }
+                            Text(linkified(PublicShareProtection.inspect(body).text)).font(.subheadline)
+                            if let source = note.sourceUrl { Text(linkified(PublicShareProtection.inspect(source).text)).font(.caption) }
                         }.padding(10).frame(maxWidth: .infinity, alignment: .leading)
                             .background(GiverColors.soft, in: RoundedRectangle(cornerRadius: 10))
                     }
@@ -1244,7 +1248,7 @@ struct PostTile: View {
                     HStack {
                         Button("Quote") { quote = true }.disabled(post.removed == true)
                         if post.hidden != true, post.removed != true, !post.body.isEmpty {
-                            CopyVisibleTextButton(value: post.body, kind: "post")
+                            CopyVisibleTextButton(value: PublicShareProtection.inspect(post.body).text, kind: "post")
                         }
                         Spacer()
                         if member.id != post.author.id {
@@ -1368,6 +1372,7 @@ struct ComposeScreen: View {
     @State private var mentionPeople: [MentionSuggestion] = []
     @State private var mentionResultQuery = ""
     @State private var dismissedMention = ""
+    private var privateShareBlocked: Bool { PublicShareProtection.inspect(bodyText).blocked }
     private var mentionDraft: MentionDraft? { waiting ? nil : MentionDraft.current(in: bodyText, selection: mentionSelection) }
     private var mentionKey: String { bodyText + ":" + String(mentionSelection.location) }
     private var mentionQuery: String { mentionKey == dismissedMention ? "" : (mentionDraft?.query ?? "") }
@@ -1400,6 +1405,10 @@ struct ComposeScreen: View {
         .task {
             replyControl = model.member?.replyPolicy ?? "everyone"
             #if DEBUG
+            if ProcessInfo.processInfo.arguments.contains("--giver-preview-share-conversion"), bodyText.isEmpty {
+                bodyText = "Shared clip: https://www.facebook.com/share/r/ComposerFixture123/?mibextid=do-not-forward"
+                mentionSelection = NSRange(location:bodyText.utf16.count,length:0)
+            }
             if replyToId != nil, ProcessInfo.processInfo.arguments.contains("--giver-preview-inline-reply"),
                ProcessInfo.processInfo.arguments.contains("--giver-preview-mentions"), bodyText.isEmpty {
                 bodyText = "Hello @may"
@@ -1460,6 +1469,10 @@ struct ComposeScreen: View {
                                 Divider()
                             }
                         }.padding(8).background(GiverColors.panel, in: RoundedRectangle(cornerRadius: 12))
+                    }
+                    SafeShareConversionPanel(model:model,draft:$bodyText,enabled:!waiting) { caret in
+                        mentionSelection = caret
+                        mentionPeople = []; mentionResultQuery = ""; dismissedMention = ""; errorText = nil
                     }
                     HStack {
                         Text("\(bodyText.utf16.count) / \(PostBodyLength.limit)").font(.caption).foregroundStyle(PostBodyLength.problem(bodyText) == nil ? GiverColors.muted : Color.red)
@@ -1524,7 +1537,8 @@ struct ComposeScreen: View {
                     if let problem = PostBodyLength.problem(bodyText) { Text(problem).foregroundStyle(.red) }
                     else if let errorText { Text(errorText).foregroundStyle(.red) }
                     Button { submit() } label: { GiverPill(title: waiting ? "Posting…" : "Full Send", selected: true).frame(maxWidth: .infinity, alignment: .trailing) }
-                        .disabled(waiting || preparingMedia || (bodyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && photoData.isEmpty && videoData == nil && selectedGIF == nil && quoteOfId == nil))
+                        .accessibilityIdentifier("publish-public-draft")
+                        .disabled(waiting || preparingMedia || privateShareBlocked || (bodyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && photoData.isEmpty && videoData == nil && selectedGIF == nil && quoteOfId == nil))
         }.padding(inlineCancel == nil ? 18 : 10).disabled(waiting)
             .background(GiverColors.bg, in: RoundedRectangle(cornerRadius: 12))
     }
@@ -1565,6 +1579,7 @@ struct ComposeScreen: View {
     }
     private func submit() {
         guard !waiting else { return }
+        guard !privateShareBlocked else { errorText = PublicShareProtection.warning; return }
         guard PostBodyLength.problem(bodyText) == nil else { return }
         errorText = nil
         waiting = true
@@ -1601,16 +1616,19 @@ struct SuggestNoteScreen: View {
             Form {
                 Text("Add useful factual context with a public source. Don’t include private information or personal attacks.")
                 TextField("Your note", text: $note, axis: .vertical).lineLimit(3...8)
+                SafeShareConversionPanel(model:model,draft:$note,enabled:!waiting)
                 TextField("https://", text: $source).keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
+                SafeShareConversionPanel(model:model,draft:$source,enabled:!waiting)
                 if let errorText { Text(errorText).foregroundStyle(.red) }
                 Button(waiting ? "Sending…" : "Send for review") {
+                    guard !PublicShareProtection.inspect(note).blocked, !PublicShareProtection.inspect(source).blocked else { errorText = PublicShareProtection.warning; return }
                     waiting = true
                     Task {
                         defer { waiting = false }
                         do { try await model.api.suggestNote(postId, body: note, source: source); sent = true }
                         catch { errorText = error.localizedDescription }
                     }
-                }.disabled(waiting || note.count < 20 || note.count > 500 || source.count > 1000 || !source.hasPrefix("https://"))
+                }.disabled(waiting || note.count < 20 || note.count > 500 || source.count > 1000 || !source.hasPrefix("https://") || PublicShareProtection.inspect(note).blocked || PublicShareProtection.inspect(source).blocked)
             }.navigationTitle("Context Note").navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.disabled(waiting) } }
             .alert("Sent for moderator review", isPresented: $sent) { Button("Done") { dismiss() } }
@@ -1882,8 +1900,12 @@ struct JukeboxScreen: View {
                 .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
             Text("Use an authorized YouTube, Spotify, SoundCloud, Bandcamp or Apple Music track link.").font(.caption).foregroundStyle(GiverColors.muted)
             TextField("Why this song?",text:$comment,axis:.vertical).textFieldStyle(.roundedBorder).lineLimit(2...5)
+            SafeShareConversionPanel(model:model,draft:$comment,enabled:!busy)
+            if [title,artist,link].contains(where:{ PublicShareProtection.inspect($0).blocked }) {
+                Text(PublicShareProtection.warning).font(.caption).foregroundStyle(GiverColors.warning)
+            }
             Button("Add to queue") { Task { await submit() } }.buttonStyle(.borderedProminent)
-                .disabled(busy || title.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty || artist.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty || link.isEmpty || title.count>100 || artist.count>100 || link.count>500 || comment.count>500)
+                .disabled(busy || title.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty || artist.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty || link.isEmpty || title.count>100 || artist.count>100 || link.count>500 || comment.count>500 || [title,artist,link,comment].contains { PublicShareProtection.inspect($0).blocked })
         }.padding(12).background(GiverColors.panel,in:RoundedRectangle(cornerRadius:12))
     }
     private func card(_ track:JukeboxTrack) -> some View {
@@ -1919,7 +1941,9 @@ struct JukeboxScreen: View {
         catch { if !Task.isCancelled{issue=error.localizedDescription} }
     }
     private func submit() async {
-        guard !busy else{return};busy=true;issue=nil;status=nil;defer{busy=false}
+        guard !busy else{return}
+        guard ![title,artist,link,comment].contains(where:{ PublicShareProtection.inspect($0).blocked }) else { issue=PublicShareProtection.warning;return }
+        busy=true;issue=nil;status=nil;defer{busy=false}
         do {
             try await model.api.queueSong(title:title,artist:artist,link:link,comment:comment)
             guard model.member?.id==member.id,!Task.isCancelled else{return}
@@ -3674,6 +3698,7 @@ final class GiverPreviewProtocol: URLProtocol, @unchecked Sendable {
         let youtubePreview = ProcessInfo.processInfo.arguments.contains("--giver-preview-youtube")
         let socialVideoPreview = ProcessInfo.processInfo.arguments.contains("--giver-preview-social-video")
         let tikTokPreview = ProcessInfo.processInfo.arguments.contains("--giver-preview-tiktok")
+        let opaqueViewerPreview = ProcessInfo.processInfo.arguments.contains("--giver-preview-opaque-viewer")
         let adminPreview = ProcessInfo.processInfo.arguments.contains("--giver-preview-admin")
         let ineligiblePreview = ProcessInfo.processInfo.arguments.contains("--giver-preview-ineligible")
         let declarePreview = ProcessInfo.processInfo.arguments.contains("--giver-preview-age-declare")
@@ -3688,7 +3713,7 @@ final class GiverPreviewProtocol: URLProtocol, @unchecked Sendable {
         let maya: [String: Any] = ["id":"demo-maya","handle":"mayar","displayName":"Maya R.","founderBadge":true,"avatarColor":"#417d68","province":"Ontario"]
         let marc: [String: Any] = ["id":"demo-marc","handle":"marcqc","displayName":"Marc T.","founderBadge":false,"avatarColor":"#426e9f","province":"Québec", "followStatus": "accepted"]
         let first: [String: Any] = [
-            "id":"00000000-0000-4000-8000-000000000001","body":socialVideoPreview ? (tikTokPreview ? "Shared clip: https://vm.tiktok.com/Synthetic123/?tracking=fixture" : "Shared clip: https://www.facebook.com/share/v/Synthetic123/?tracking=fixture") : (youtubePreview ? "A shared video for the Campfire: https://youtu.be/dQw4w9WgXcQ" : "Good morning, Giv’er! 🇨🇦 What’s everybody up to today?"),
+            "id":"00000000-0000-4000-8000-000000000001","body":opaqueViewerPreview ? "Shared clip: https://www.facebook.com/share/r/PrivateViewerToken123/" : (socialVideoPreview ? (tikTokPreview ? "Shared clip: https://www.tiktok.com/@synthetic/video/1234567890123456789" : "Shared clip: https://www.facebook.com/reel/123456789/") : (youtubePreview ? "A shared video for the Campfire: https://youtu.be/dQw4w9WgXcQ" : "Good morning, Giv’er! 🇨🇦 What’s everybody up to today?")),
             "author":maya,"likeCount":12,"replyCount":3,"viewCount":42,"boostCount":2,"createdAt":now,"province":"Ontario"
         ]
         let second: [String: Any] = [
@@ -3723,11 +3748,14 @@ final class GiverPreviewProtocol: URLProtocol, @unchecked Sendable {
         case "/api/me":
             let signedOut = ProcessInfo.processInfo.arguments.contains("--giver-preview-recovery") || ProcessInfo.processInfo.arguments.contains("--giver-preview-feedback")
             data = ["user": signedOut ? NSNull() as Any : owner as Any, "csrf":"fixture-only"]
-        case "/api/tiktok/resolve-share":
-            data = ["url":"https://www.tiktok.com/@synthetic/video/1234567890123456789"]
-        case "/api/facebook/resolve-share":
-            // Synthetic response only, without connecting to Meta.
-            data = ["url":"https://www.facebook.com/story.php?story_fbid=123456&id=789012"]
+        case "/api/tiktok/resolve-share", "/api/facebook/resolve-share":
+            data = ["url":NSNull()]
+        case "/api/share/convert":
+            if let input = try? JSONSerialization.jsonObject(with:requestBytes()) as? [String:Any],
+               input["consent"] as? Bool == true,
+               input["url"] as? String == "https://www.facebook.com/share/r/ComposerFixture123/" {
+                data = ["url":"https://www.facebook.com/reel/123456789/"]
+            } else { status = 400; data = ["error":"Synthetic consent required."] }
         case "/api/youtube/config":
             data = ["enabled":youtubePreview]
         case "/api/youtube/eligibility":
