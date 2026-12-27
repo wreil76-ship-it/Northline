@@ -527,9 +527,126 @@ struct GiverHome: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
+        Group {
+            // The idiom is constant for the process. Preserve the original
+            // iPhone hierarchy and measurement; only native iPad windows adapt.
+            if UIDevice.current.userInterfaceIdiom == .pad { tabletHome }
+            else { phoneHome }
+        }
+        .background(GiverColors.bg)
+        .preferredColorScheme(light ? .light : .dark)
+        .sheet(isPresented: $profile) {
+            NavigationStack { ProfileScreen(model: model, member: member).toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Done") { profile = false } }
+            } }
+        }
+        .task(id: phase) {
+            guard phase == .active else { return }
+            await push.refresh(api: model.api, memberId: member.id)
+        }
+        .onChange(of: push.destination, initial: true) { _, destination in
+            guard let destination else { return }
+            push.destination = nil
+            if destination == "dm" { section = .messages }
+            else if destination == "reply" || destination == "radar" { section = .alerts }
+            else if destination == "follower" { profile = true }
+        }
+        .onDisappear { push.detach(member.id) }
+        .task(id: phase) {
+            guard phase == .active else { return }
+            // Give the visible screen's initial request the head start.
+            do { try await Task.sleep(for: .seconds(1)) } catch { return }
+            while !Task.isCancelled {
+                await refreshBadges()
+                do { try await Task.sleep(for: .seconds(15)) } catch { return }
+            }
+        }
+    }
+    private var phoneHome: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 8) {
+                if section != .home {
+                    Button { section = .home } label: {
+                        HStack(spacing: 7) {
+                            Image("GiverMark").resizable().scaledToFit().frame(width: 32, height: 32)
+                            Text("Giv’er").font(.system(size: 23, weight: .semibold, design: .serif))
+                                .lineLimit(1).minimumScaleFactor(0.65)
+                        }.foregroundStyle(GiverColors.ink)
+                    }.buttonStyle(.plain).accessibilityLabel("Giv’er Home")
+                }
+                Spacer()
+                Button { profile = true } label: {
+                    MemberAvatar(api: model.api, name: member.displayName, path: member.avatarUrl, color: member.avatarColor, size: 32)
+                }.accessibilityLabel("Your profile")
+                Button { light.toggle() } label: { GiverPill(title: light ? "Dark" : "Light", selected: false) }
+                Button {
+                    signingOut = true
+                    Task {
+                        defer { signingOut = false }
+                        do { NativePushCoordinator.shared.beginSignOut(member.id); try await model.api.signOut(); model.member = nil }
+                        catch { model.present(error) }
+                    }
+                } label: { GiverPill(title: "Sign out", selected: false) }.disabled(signingOut)
+            }.padding(.horizontal, 12).padding(.vertical, 5)
+                .background(GiverColors.panel)
+            Divider().overlay(GiverColors.line)
+            NavigationStack {
+                Group {
+                    switch section {
+                    case .home: FeedScreen(model: model, member: member, tab: $selectedFeed, canadaOnly: $selectedCanadaOnly, autoplayAllowed: !profile)
+                    case .search: SearchScreen(model: model, member: member)
+                    case .messages: MessagesScreen(model: model, didRead: { Task { await refreshBadges() } })
+                    case .alerts: AlertsScreen(model: model, member: member, didRead: { Task { await refreshBadges() } })
+                    case .saved: SavedScreen(model: model, member: member)
+                    case .safety: SafetyScreen(model: model)
+                    case .privacy:
+                        #if DEBUG
+                        if ProcessInfo.processInfo.arguments.contains("--giver-preview-admin") && member.isAdmin == true {
+                            AdminScreen(model: model)
+                        } else {
+                            AccountScreen(model: model, member: member)
+                        }
+                        #else
+                        AccountScreen(model: model, member: member)
+                        #endif
+                    case .modTools: ModerationScreen(model: model)
+                    }
+                }.background(GiverColors.bg)
+            }.id(section)
+            Divider().overlay(GiverColors.line)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 0) {
+                    ForEach(MainArea.allCases.filter { $0 != .modTools || member.canModerate }) { item in
+                        let n = item == .alerts ? alerts : (item == .messages ? messages : 0)
+                        Button { section = item } label: {
+                            HStack(spacing: 3) {
+                                if let icon = item.navigationIcon {
+                                    Image(systemName: icon)
+                                        .font(.system(size: 19, weight: .semibold))
+                                        .accessibilityHidden(true)
+                                } else {
+                                    Text(item.rawValue).font(.caption.weight(.semibold))
+                                }
+                                if n > 0 {
+                                    Text(n > 99 ? "99+" : String(n)).font(.caption2.bold())
+                                        .padding(4).foregroundStyle(.white)
+                                        .background(GiverColors.accent, in: Capsule())
+                                }
+                            }.foregroundStyle(section == item ? GiverColors.accent : GiverColors.muted)
+                                .padding(.horizontal, 10).frame(minWidth: 44, minHeight: 48)
+                        }.buttonStyle(.plain)
+                            .accessibilityLabel(Text(item.rawValue))
+                            .accessibilityValue(Text(n > 0 ? "\(n) unread" : ""))
+                            .accessibilityAddTraits(section == item ? .isSelected : [])
+                    }
+                }.padding(.horizontal, 4)
+            }.background(GiverColors.panel)
+        }
+    }
+
+    private var tabletHome: some View {
         GeometryReader { viewport in
-            let tablet = UIDevice.current.userInterfaceIdiom == .pad
-            let layout = GiverTabletLayout(isPad: tablet, width: viewport.size.width,
+            let layout = GiverTabletLayout(isPad: true, width: viewport.size.width,
                                            accessibilityText: dynamicTypeSize.isAccessibilitySize)
             HStack(spacing: 0) {
                 if layout.usesSidebar {
@@ -588,7 +705,7 @@ struct GiverHome: View {
                             }
                         }.background(GiverColors.bg)
                     }.id(section)
-                        .frame(maxWidth: tablet ? layout.readingWidth : .infinity)
+                        .frame(maxWidth: layout.readingWidth)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                     if !layout.usesSidebar {
                         Divider().overlay(GiverColors.line)
@@ -625,35 +742,8 @@ struct GiverHome: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .background(GiverColors.bg)
-        .preferredColorScheme(light ? .light : .dark)
-        .sheet(isPresented: $profile) {
-            NavigationStack { ProfileScreen(model: model, member: member).toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Done") { profile = false } }
-            } }
-        }
-        .task(id: phase) {
-            guard phase == .active else { return }
-            await push.refresh(api: model.api, memberId: member.id)
-        }
-        .onChange(of: push.destination, initial: true) { _, destination in
-            guard let destination else { return }
-            push.destination = nil
-            if destination == "dm" { section = .messages }
-            else if destination == "reply" || destination == "radar" { section = .alerts }
-            else if destination == "follower" { profile = true }
-        }
-        .onDisappear { push.detach(member.id) }
-        .task(id: phase) {
-            guard phase == .active else { return }
-            // Give the visible screen's initial request the head start.
-            do { try await Task.sleep(for: .seconds(1)) } catch { return }
-            while !Task.isCancelled {
-                await refreshBadges()
-                do { try await Task.sleep(for: .seconds(15)) } catch { return }
-            }
-        }
     }
+
     private var tabletSidebar: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 8) {
