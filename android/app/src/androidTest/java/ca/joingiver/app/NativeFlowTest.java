@@ -235,7 +235,7 @@ public class NativeFlowTest {
         fail("Synthetic profile portrait never rendered");
     }
     private void screenshot(String name)throws Exception{
-        assertTrue(name.equals("giver-feed")||name.equals("giver-alerts"));
+        assertTrue(java.util.Arrays.asList("giver-feed","giver-alerts","giver-discovery-home","giver-cabins-directory","giver-trending-news","giver-jukebox").contains(name));
         android.app.Instrumentation instrumentation=InstrumentationRegistry.getInstrumentation();
         instrumentation.waitForIdleSync();
         // Shell-owned temporary file on this isolated, synthetic emulator survives test APK uninstall.
