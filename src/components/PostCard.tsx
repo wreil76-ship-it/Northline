@@ -13,6 +13,7 @@ import type { Reaction, ReactionCounts } from "@/lib/reactions";
 import { ReactionButton } from "./ReactionButton";
 import { PostPhoto } from "./PostPhoto";
 import { RichText, timeAgo } from "./RichText";
+import {publicLinkText,protectPublicLinks,PUBLIC_LINK_WARNING,PUBLIC_LINK_PLACEHOLDER} from "@/lib/public-link-privacy";
 import { SocialVideoCard } from "./SocialVideoCard";
 import { ContextNoteCard, SuggestContextNote } from "./ContextNote";
 import { Composer } from "./Composer";
@@ -163,8 +164,32 @@ export function PostCard({
     return () => window.clearTimeout(timer);
   }, [canDelete, post.hidden, post.id, post.editUntil]);
   const canEdit = canDelete && !post.hidden && editWindowOpen && !deleting;
+  const canRepair=canDelete&&!post.hidden&&!deleting&&!editing&&post.body.includes(PUBLIC_LINK_PLACEHOLDER);
+  const [repairBusy,setRepairBusy]=useState(false);
+  const [repairPreview,setRepairPreview]=useState<{url:string;ticket:string}|null>(null);
+  const [repairError,setRepairError]=useState("");
+  const repairLock=useRef(false);
+  useEffect(()=>{setRepairPreview(null);setRepairError("");},[post.id,post.body,post.editedAt,me?.id]);
+  async function startRepair(){
+    if(!canRepair||repairLock.current||draft.current.busy)return;
+    repairLock.current=true;setRepairBusy(true);setRepairError("");setRepairPreview(null);
+    try{
+      const result=await api<{url:string;ticket:string}>(`/api/posts/${encodeURIComponent(post.id)}/repair-link`,{method:"POST",body:JSON.stringify({action:"preview",consent:true})});
+      setRepairPreview(result);
+    }catch(err){setRepairError((err as Error).message);}
+    finally{repairLock.current=false;setRepairBusy(false);}
+  }
+  async function confirmRepair(){
+    if(!canRepair||!repairPreview||repairLock.current)return;
+    repairLock.current=true;setRepairBusy(true);setRepairError("");
+    try{
+      const result=await api<{post:Post}>(`/api/posts/${encodeURIComponent(post.id)}/repair-link`,{method:"POST",body:JSON.stringify({action:"confirm",ticket:repairPreview.ticket})});
+      setRepairPreview(null);onChange?.(result.post);setMessage("Hidden link repaired. Your original post is preserved.");
+    }catch(err){setRepairError((err as Error).message);setRepairPreview(null);}
+    finally{repairLock.current=false;setRepairBusy(false);}
+  }
   function openEditor() {
-    if (!canEdit || editLock.current || draft.current.busy) return;
+    if (!canEdit || editLock.current || repairLock.current || draft.current.busy) return;
     if (composeMode && draft.current.dirty && !window.confirm("Discard this draft before editing?")) return;
     if (composeMode) closeComposer();
     setEditBody(post.body);
@@ -279,7 +304,7 @@ export function PostCard({
   }
 
   async function deletePost() {
-    if (!canDelete || editing || editLock.current || draft.current.busy || deleteLock.current || !window.confirm("Delete this post? It will no longer be visible to other members.")) return;
+    if (!canDelete || editing || editLock.current || repairLock.current || draft.current.busy || deleteLock.current || !window.confirm("Delete this post? It will no longer be visible to other members.")) return;
     deleteLock.current = true;
     setDeleting(true);
     setDeleteError("");
@@ -349,13 +374,26 @@ export function PostCard({
               onChange={e => {setEditBody(e.target.value);setConfirmEditPii(false);setEditError("");}} />
           </label>
           <p className="small muted">{editBody.length}/2000 · Attachments stay the same.</p>
+          {protectPublicLinks(editBody).blocked?<p className="small muted" role="alert">{PUBLIC_LINK_WARNING}</p>:null}
           {!canEdit ? <p role="status" className="small muted">The five-minute editing window has closed.</p> : null}
           {editError ? <p role="alert" className="small error">{editError}</p> : null}
           <div className="row">
-            <button type="button" className="primary" disabled={!canEdit || editSaving || editBody.length>2000} onClick={() => void saveEdit()}>{editSaving ? "Saving…" : confirmEditPii ? "Confirm and save" : "Save changes"}</button>
+            <button type="button" className="primary" disabled={!canEdit || editSaving || editBody.length>2000 || protectPublicLinks(editBody).blocked} onClick={() => void saveEdit()}>{editSaving ? "Saving…" : confirmEditPii ? "Confirm and save" : "Save changes"}</button>
             <button type="button" className="ghost" disabled={editSaving} onClick={() => setEditing(false)}>Cancel</button>
           </div>
-        </section> : <p><RichText text={post.body} /></p>}
+        </section> : <p><RichText text={publicLinkText(post.body)} /></p>}
+        {canRepair ? <section className="small" aria-label="Repair hidden link">
+          {repairPreview ? <>
+            <p>Verified public address: <span style={{overflowWrap:"anywhere"}}>{repairPreview.url}</span></p>
+            <p>Confirm to replace only this hidden link. Your post, original date, likes and replies stay intact.</p>
+            <button type="button" className="primary" disabled={repairBusy} onClick={()=>void confirmRepair()}>Confirm link repair</button>{" "}
+            <button type="button" className="ghost" disabled={repairBusy} onClick={()=>setRepairPreview(null)}>Cancel repair</button>
+          </> : <>
+            <p>Only you can repair your hidden sharing link. If you choose to check it, Giv’er sends one shortened URL to its provider to verify a public address (not your Giv’er credentials or post text). The original creator or information inside the media may still be visible.</p>
+            <button type="button" className="ghost" disabled={repairBusy||composerBusy} onClick={()=>void startRepair()}>{repairBusy?"Checking public link…":"Repair hidden link privately"}</button>
+          </>}
+          {repairError?<p className="error" role="alert">{repairError}</p>:null}
+        </section>:null}
         {me && !editing && !post.hidden && !post.removed ? <SocialVideoCard text={post.body} memberId={me.id} /> : null}
         {post.piiFlags.length > 0 ? <span className="badge warn">Personal-info safeguard flagged this post</span> : null}
         {post.hidden ? <span className="badge warn">Hidden by moderation</span> : null}
@@ -395,7 +433,7 @@ export function PostCard({
                 </Link>
               </div>
               {post.quote.cabinId && post.quote.cabinName ? <Link href={`/cabins/${encodeURIComponent(post.quote.cabinId)}`} className="badge">🛖 {post.quote.cabinName}</Link> : null}
-              <div className="quote-body"><RichText text={post.quote.body} /></div>
+              <div className="quote-body"><RichText text={publicLinkText(post.quote.body)} /></div>
               {post.quote.giphyId ? <GiphyMedia key={post.quote.giphyId} id={post.quote.giphyId} /> : null}
               {post.quote.mediaReviewStatus === "pending" ? <p className="small muted">Quoted attachment awaiting safety review.</p> : null}
               {post.quote.mediaReviewStatus === "rejected" ? <p className="small muted">Quoted attachment not approved for sharing.</p> : null}

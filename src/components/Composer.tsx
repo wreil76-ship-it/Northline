@@ -8,6 +8,8 @@ import { GifPicker } from "./GifPicker";
 import { MentionTextarea } from "./MentionTextarea";
 import type { Post } from "./PostCard";
 import { MAX_VIDEO_BYTES, MAX_VIDEO_DURATION, VIDEO_ACCEPT } from "@/lib/video-limits";
+import {protectPublicLinks,PUBLIC_LINK_WARNING} from "@/lib/public-link-privacy";
+import {findPrivateShare,validConvertedUrl,CONVERSION_CONSENT,CONVERSION_FAILURE} from "@/lib/share-conversion";
 
 export function Composer({
   replyToId,
@@ -46,8 +48,24 @@ export function Composer({
     if (focusOnMount) input.current?.focus({ preventScroll: true });
   }, [focusOnMount]);
 
+  const blockedLink=protectPublicLinks(body).blocked;
+  const convertible=blockedLink?findPrivateShare(body):null;
+  const [converting,setConverting]=useState(false);
+  const [conversionStatus,setConversionStatus]=useState("");
+  async function convertShare(){
+    if(!convertible||locked.current)return;
+    locked.current=true;setConverting(true);setError("");setConversionStatus("");
+    try{
+      const result=await api<{url:string|null}>("/api/share/convert",{method:"POST",body:JSON.stringify({url:convertible.url,consent:true})});
+      const url=result.url?validConvertedUrl(result.url,convertible.provider):null;
+      if(!url){setError(CONVERSION_FAILURE);return;}
+      // Replace only the exact consenting draft segment; do not overwrite edits.
+      setBody(current=>current.slice(convertible.index,convertible.index+convertible.raw.length)===convertible.raw?current.slice(0,convertible.index)+url+current.slice(convertible.index+convertible.raw.length):current);
+      setPii([]);setConversionStatus("Direct public link ready. Review it before posting.");
+    }catch{setError(CONVERSION_FAILURE);}finally{locked.current=false;setConverting(false);}
+  }
   const dirty = Boolean(body.trim() || selected.length || gif);
-  useEffect(() => { onDraftStateChange?.({ dirty, busy }); }, [dirty, busy, onDraftStateChange]);
+  useEffect(() => { onDraftStateChange?.({ dirty, busy: busy||converting }); }, [dirty, busy, converting, onDraftStateChange]);
 
   function cancel() {
     if (locked.current || !onCancel) return;
@@ -111,6 +129,7 @@ export function Composer({
 
   async function submit(confirmPii = false) {
     if (locked.current) return;
+    if(blockedLink){setError(PUBLIC_LINK_WARNING);return;}
     locked.current = true;
     onDraftStateChange?.({ dirty, busy: true });
     setBusy(true);
@@ -161,14 +180,17 @@ export function Composer({
       <MentionTextarea
         input={input}
         label={replyToId ? "Write a reply" : quote ? "Write a quote" : "Write a post"}
-        disabled={busy}
+        disabled={busy||converting}
         body={body}
         onChange={(value) => {
-          setBody(value);
+          setBody(value);setConversionStatus("");
           if (pii.length) { setPii([]); setError(""); }
         }}
         placeholder={replyToId ? "Write a reply" : quote ? "Add your comment" : "What’s the word, eh?"}
       />
+      {blockedLink?<p className="small muted" role="alert">{PUBLIC_LINK_WARNING}</p>:null}
+      {convertible?<div className="small"><p>{CONVERSION_CONSENT}</p><button type="button" className="ghost" disabled={busy||converting} onClick={convertShare}>{converting?"Checking public link…":`Convert ${convertible.provider} link privately`}</button></div>:null}
+      {conversionStatus?<p role="status" className="small muted">{conversionStatus}</p>:null}
       {gif ? <div className="media">
         <GiphyMedia key={String(gif.id)} id={String(gif.id)} selected={gif} />
         <div className="small muted">GIF attachment</div>
@@ -222,11 +244,11 @@ export function Composer({
         <div className="row">
           {onCancel ? <button className="ghost" type="button" disabled={busy} onClick={cancel}>Cancel</button> : null}
           {pii.length > 0 ? (
-            <button className="danger" type="button" disabled={busy} onClick={() => submit(true)}>
+            <button className="danger" type="button" disabled={busy||converting||blockedLink} onClick={() => submit(true)}>
               Post anyway
             </button>
           ) : (
-            <button className="primary" type="button" disabled={busy} onClick={() => submit(false)}>
+            <button className="primary" type="button" disabled={busy||converting||blockedLink} onClick={() => submit(false)}>
               {busy ? "Posting…" : replyToId ? "Reply" : quote ? "Post quote" : "Full Send"}
             </button>
           )}

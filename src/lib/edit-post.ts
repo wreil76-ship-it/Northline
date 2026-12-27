@@ -4,10 +4,15 @@ import { detectPii } from "./pii";
 import { extractHashtags, extractMentions } from "./text";
 import { publicAgeSql } from "./age-policy";
 import { getPost, type FeedPost } from "./social";
+import {protectPublicLinks,PUBLIC_LINK_WARNING} from "./public-link-privacy";
 
 type Result = { status: number; error?: string; piiFlags?: string[]; post?: FeedPost };
 
 export async function editPost(author: SessionUser, id: string, body: string, confirmPii: boolean, expectedEditedAt: string | null | undefined): Promise<Result> {
+  const protectedBody=protectPublicLinks(body);
+  if(protectedBody.blocked)return {status:422,error:PUBLIC_LINK_WARNING};
+  body=protectedBody.text;
+  if(body.length>2000)return {status:400,error:"Posts can be up to 2,000 characters."};
   const piiFlags = detectPii(body);
   const saved = await withTransaction(async (query): Promise<Result> => {
     const [row] = await query<{
