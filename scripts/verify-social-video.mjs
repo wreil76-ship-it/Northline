@@ -241,7 +241,7 @@ try{
   }
   for(const [kind,secret] of [["short","SyntheticShare123"],["failedShort","Unavailable123"],["unsupported","Unknown123"],["igShared","LegacyIgToken123"],["mixedShared","LegacyMixedToken123"],["ttShort","SyntheticTt123"],["ttUnavailable","UnavailableTt123"]]){
     const before=external.length;await open(kind);
-    await page.getByText(PUBLIC_LINK_PLACEHOLDER,{exact:false}).waitFor();
+    await page.getByText(PUBLIC_LINK_PLACEHOLDER,{exact:false}).first().waitFor();
     assert.equal(await page.locator(".social-video-card").count(),0,kind);
     assert.equal(await page.locator("iframe").count(),0,kind);
     assert.ok(!(await page.locator("body").innerText()).includes(secret),kind);
@@ -308,7 +308,7 @@ try{
   await page.frameLocator("iframe[title='Facebook embedded content']").getByText("Synthetic embed fixture (no remote video)").waitFor();
   assert.match(await auto.getAttribute("src"),/autoplay=true/);
   await page.getByRole("button",{name:"Close player"}).tap();assert.equal(await auto.count(),0);
-  await open("short");await page.getByText(PUBLIC_LINK_PLACEHOLDER,{exact:false}).waitFor();assert.equal(await page.locator("iframe").count(),0);assert.equal(resolves.length,0);
+  await open("short");await page.getByText(PUBLIC_LINK_PLACEHOLDER,{exact:false}).first().waitFor();assert.equal(await page.locator("iframe").count(),0);assert.equal(resolves.length,0);
   await open("ig");await page.frameLocator("iframe[title='Instagram embedded content']").getByText("Synthetic embed fixture (no remote video)").waitFor();
   // Prior Meta consent is separate: TikTok still makes no request until chosen.
   assert.equal(await page.evaluate(id=>localStorage.getItem("giver-external-video-v1:"+id),users.reader),"1");
@@ -334,7 +334,7 @@ try{
   await page.frameLocator("iframe[title='TikTok embedded content']").getByText("TikTok synthetic player (no remote video)").waitFor();
   assert.equal(new URL(await ttFrame.getAttribute("src")).searchParams.get("autoplay"),"0");
   assert.ok(!(await ttFrame.getAttribute("allow")).includes("autoplay"));
-  await open("ttShort");await page.getByText(PUBLIC_LINK_PLACEHOLDER,{exact:false}).waitFor();assert.equal(await ttFrame.count(),0);assert.equal(ttResolves.length,0);
+  await open("ttShort");await page.getByText(PUBLIC_LINK_PLACEHOLDER,{exact:false}).first().waitFor();assert.equal(await ttFrame.count(),0);assert.equal(ttResolves.length,0);
   await page.goto(base+"/settings");
   const pref=page.getByRole("checkbox",{name:"Always show Facebook and Instagram videos"}),ttPref=page.getByRole("checkbox",{name:"Always show TikTok videos"});
   await pref.waitFor();assert.equal(await pref.isChecked(),true);assert.equal(await ttPref.isChecked(),true);
