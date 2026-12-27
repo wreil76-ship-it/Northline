@@ -28,6 +28,8 @@ final class GiverApi {
     interface Transport {
         JSONObject request(String method, String path, JSONObject body, String csrf) throws Exception;
         default byte[] avatar(String path) throws Exception { return null; }
+        default byte[] postPhoto(String path)throws Exception{return null;}
+        default JSONObject uploadPostPhoto(byte[] photo,String csrf)throws Exception{throw new IOException("Post photo upload unavailable.");}
         default JSONObject uploadAvatar(byte[] photo,String csrf)throws Exception { throw new IOException("Profile photo upload unavailable."); }
         void clear();
     }
@@ -37,14 +39,16 @@ final class GiverApi {
             byte[] bytes=body==null?null:body.toString().getBytes(StandardCharsets.UTF_8);
             return requestBytes(method,path,bytes,"application/json; charset=utf-8",csrf);
         }
-        @Override public JSONObject uploadAvatar(byte[] photo,String csrf)throws Exception {
+        @Override public JSONObject uploadAvatar(byte[] photo,String csrf)throws Exception{return uploadImage("/api/me/avatar",photo,csrf,"profile.jpg");}
+        @Override public JSONObject uploadPostPhoto(byte[] photo,String csrf)throws Exception{return uploadImage("/api/media",photo,csrf,"photo.jpg");}
+        private JSONObject uploadImage(String path,byte[] photo,String csrf,String filename)throws Exception{
             if(photo==null||photo.length==0||photo.length>4*1024*1024)throw new Failure(400,"Choose a photo no larger than 4 MB.");
             String boundary="GiverAvatar"+UUID.randomUUID().toString().replace("-","");
             ByteArrayOutputStream body=new ByteArrayOutputStream();
-            body.write(("--"+boundary+"\r\nContent-Disposition: form-data; name=\"file\"; filename=\"profile.jpg\"\r\nContent-Type: image/jpeg\r\n\r\n").getBytes(StandardCharsets.UTF_8));
+            body.write(("--"+boundary+"\r\nContent-Disposition: form-data; name=\"file\"; filename=\""+filename+"\"\r\nContent-Type: image/jpeg\r\n\r\n").getBytes(StandardCharsets.UTF_8));
             body.write(photo);
             body.write(("\r\n--"+boundary+"--\r\n").getBytes(StandardCharsets.UTF_8));
-            return requestBytes("POST","/api/me/avatar",body.toByteArray(),"multipart/form-data; boundary="+boundary,csrf);
+            return requestBytes("POST",path,body.toByteArray(),"multipart/form-data; boundary="+boundary,csrf);
         }
         private JSONObject requestBytes(String method,String path,byte[] bytes,String contentType,String csrf)throws Exception {
             URI uri = URI.create(ORIGIN + path);
@@ -59,7 +63,7 @@ final class GiverApi {
             connection.setRequestMethod(method);
             connection.setRequestProperty("Accept", "application/json");
             connection.setRequestProperty("Cache-Control", "no-store");
-            connection.setRequestProperty("User-Agent", "Giver-Android/0.8");
+            connection.setRequestProperty("User-Agent", "Giver-Android/0.9");
             for (Map.Entry<String,List<String>> e : cookies.get(uri, Collections.emptyMap()).entrySet())
                 for (String value : e.getValue()) connection.addRequestProperty(e.getKey(), value);
             try {
@@ -96,16 +100,22 @@ final class GiverApi {
                 return value;
             } finally { connection.disconnect(); }
         }
-        @Override public byte[] avatar(String path)throws Exception {
+        @Override public byte[] avatar(String path)throws Exception{return image(path,false);}
+        @Override public byte[] postPhoto(String path)throws Exception{return image(path,true);}
+        private byte[] image(String path,boolean postPhoto)throws Exception{
             URI uri=URI.create(ORIGIN+path);
-            if(!"https".equals(uri.getScheme())||!"joingiver.ca".equals(uri.getHost())||uri.getPort()!=-1||!uri.getRawPath().startsWith("/api/avatars/")||uri.getFragment()!=null)return null;
+            if(!"https".equals(uri.getScheme())||!"joingiver.ca".equals(uri.getHost())||uri.getPort()!=-1||uri.getFragment()!=null||uri.getRawUserInfo()!=null)return null;
+            if(postPhoto){
+                String rawPath=uri.getRawPath();
+                if(uri.getRawQuery()!=null||rawPath==null||!rawPath.startsWith("/api/media/")||!Contract.validId(rawPath.substring("/api/media/".length())))return null;
+            }else if(!uri.getRawPath().startsWith("/api/avatars/"))return null;
             HttpsURLConnection connection=(HttpsURLConnection)uri.toURL().openConnection();
             connection.setInstanceFollowRedirects(false);connection.setUseCaches(false);connection.setConnectTimeout(6500);connection.setReadTimeout(8000);
             connection.setRequestProperty("Accept","image/jpeg,image/png,image/webp,image/gif");
             connection.setRequestProperty("Cache-Control","no-store");
             for(Map.Entry<String,List<String>> entry:cookies.get(uri,Collections.emptyMap()).entrySet())
                 for(String value:entry.getValue())connection.addRequestProperty(entry.getKey(),value);
-            final int max=2*1024*1024;
+            final int max=postPhoto?4*1024*1024:2*1024*1024;
             try{
                 if(connection.getResponseCode()!=200||connection.getContentLength()>max)return null;
                 String mime=connection.getContentType();if(mime==null||!Arrays.asList("image/jpeg","image/png","image/webp","image/gif").contains(mime.split(";")[0].trim().toLowerCase(Locale.ROOT)))return null;
@@ -131,6 +141,27 @@ final class GiverApi {
     byte[] avatar(String handle,String avatarId)throws Exception {
         if(!Contract.validHandle(handle)||!Contract.validId(avatarId))return null;
         return transport.avatar("/api/avatars/"+Contract.handle(handle)+"?v="+Contract.id(avatarId));
+    }
+    byte[] postPhoto(String id)throws Exception{
+        if(!Contract.validId(id))return null;
+        return transport.postPhoto("/api/media/"+Contract.id(id));
+    }
+    JSONObject uploadPostPhoto(byte[] image)throws Exception{
+        if(image==null||image.length==0||image.length>4*1024*1024)throw new Failure(400,"Choose a photo under 4 MB.");
+        if(csrf==null)me();if(csrf==null||csrf.isEmpty())throw new Failure(401,"Sign in to continue.");
+        try{
+            JSONObject result=transport.uploadPostPhoto(image,csrf);
+            if(!Contract.validId(result.optString("id"))||!result.optBoolean("metadataStripped",false))throw new IOException("Invalid photo upload response.");
+            return result;
+        }catch(Failure failure){if(failure.status==401)clear();throw failure;}
+    }
+    private static org.json.JSONArray validPhotoIds(java.util.List<String> ids)throws Failure{
+        org.json.JSONArray photos=new org.json.JSONArray();
+        if(ids==null)return photos;
+        if(ids.size()>4)throw new Failure(400,"Choose up to four photos.");
+        java.util.HashSet<String> seen=new java.util.HashSet<>();
+        for(String id:ids){if(!Contract.validId(id)||!seen.add(id))throw new Failure(400,"Invalid photo reference.");photos.put(id);}
+        return photos;
     }
     JSONObject write(String path, JSONObject body) throws Exception { return request("POST", path, body, true); }
     JSONObject me() throws Exception {
@@ -229,8 +260,10 @@ final class GiverApi {
     JSONObject publish(String body, String reply, String quote) throws Exception {
         return publish(body,reply,quote,false);
     }
-    JSONObject publish(String body,String reply,String quote,boolean confirmPii)throws Exception{
+    JSONObject publish(String body,String reply,String quote,boolean confirmPii)throws Exception{return publish(body,reply,quote,confirmPii,null);}
+    JSONObject publish(String body,String reply,String quote,boolean confirmPii,java.util.List<String> ids)throws Exception{
         JSONObject payload=json("body",safePublicBody(body),"confirmPii",confirmPii);
+        org.json.JSONArray photos=validPhotoIds(ids);if(photos.length()>0)payload.put("photoIds",photos);
         if (reply != null) payload.put("replyToId",Contract.id(reply));
         if (quote != null) payload.put("quoteOfId",Contract.id(quote));
         return write("/api/posts",payload);
@@ -245,8 +278,11 @@ final class GiverApi {
         return request(join?"POST":"DELETE",cabinPath(cabin),new JSONObject(),true);
     }
     JSONObject publishCabin(String cabin,String body)throws Exception{return publishCabin(cabin,body,false);}
-    JSONObject publishCabin(String cabin,String body,boolean confirmPii)throws Exception{
-        return write(cabinPath(cabin)+"/posts",json("body",safePublicBody(body),"confirmPii",confirmPii));
+    JSONObject publishCabin(String cabin,String body,boolean confirmPii)throws Exception{return publishCabin(cabin,body,confirmPii,null);}
+    JSONObject publishCabin(String cabin,String body,boolean confirmPii,java.util.List<String> ids)throws Exception{
+        JSONObject payload=json("body",safePublicBody(body),"confirmPii",confirmPii);
+        org.json.JSONArray photos=validPhotoIds(ids);if(photos.length()>0)payload.put("photoIds",photos);
+        return write(cabinPath(cabin)+"/posts",payload);
     }
     JSONObject news(String region)throws Exception{
         if(!"canada".equals(region)&&!"world".equals(region))throw new IllegalArgumentException("Invalid news region.");

@@ -55,7 +55,7 @@ public final class MainActivity extends ComponentActivity {
     private String cabinDraftOwner;
     private void stopSectionTimer(){if(sectionTimer!=null)sectionHandler.removeCallbacks(sectionTimer);sectionTimer=null;}
     private boolean hasActiveDraft(View view){
-        if(view instanceof EditText&&(((EditText)view).length()>0||view.hasFocus()))return true;
+        if(view instanceof EditText&&(((EditText)view).length()>0||view.hasFocus()||selectedPhotos((EditText)view)))return true;
         if(view instanceof ViewGroup){ViewGroup g=(ViewGroup)view;for(int i=0;i<g.getChildCount();i++)if(hasActiveDraft(g.getChildAt(i)))return true;}
         return false;
     }
@@ -163,6 +163,157 @@ public final class MainActivity extends ComponentActivity {
 
     private EditProfileSession profileEditor, photoPickerTarget;
     private ActivityResultLauncher<String> photoPicker;
+    private ActivityResultLauncher<androidx.activity.result.PickVisualMediaRequest> postPhotoPicker;
+    private PhotoDraft postPhotoPickerTarget;
+    private final java.util.ArrayList<PhotoDraft> photoDrafts=new java.util.ArrayList<>();
+    private final java.util.ArrayList<PhotoCell> photoCells=new java.util.ArrayList<>();
+    private final java.util.concurrent.ExecutorService photoExecutor=java.util.concurrent.Executors.newFixedThreadPool(2);
+    private final android.os.Handler photoHandler=new android.os.Handler(android.os.Looper.getMainLooper());
+    private final Runnable photoScan=this::scanPhotos;
+    private int photoLoads;
+    private static final class PendingPhoto {
+        final byte[] bytes; final android.graphics.Bitmap thumbnail; String uploadedId;
+        PendingPhoto(byte[] bytes,android.graphics.Bitmap thumbnail){this.bytes=bytes;this.thumbnail=thumbnail;}
+    }
+    private final class PhotoDraft {
+        final LinearLayout screen,holder;final String owner;final EditText draft;
+        final java.util.ArrayList<PendingPhoto> items=new java.util.ArrayList<>();
+        final Button choose;final Runnable changed;
+        PhotoDraft(LinearLayout box,EditText draft,Runnable changed){
+            screen=root;owner=owner();this.draft=draft;this.changed=changed;holder=column();add(box,holder);
+            choose=button("Choose photos (up to 4)",()->choosePostPhotos(this),false);add(box,choose);
+            add(box,label("Selected photos stay in this draft until Full Send. Giv’er strips image metadata before sharing.",13,MUTED));
+            photoDrafts.add(this);
+            holder.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener(){
+                public void onViewAttachedToWindow(View v){}
+                public void onViewDetachedFromWindow(View v){items.clear();photoDrafts.remove(PhotoDraft.this);if(postPhotoPickerTarget==PhotoDraft.this)postPhotoPickerTarget=null;}
+            });
+        }
+        boolean current(){return !destroyed&&root==screen&&holder.isAttachedToWindow()&&viewer!=null&&Contract.normalAccess(viewer)&&owner.equals(owner());}
+        boolean hasPhotos(){return !items.isEmpty();}
+        java.util.ArrayList<PendingPhoto> snapshot(){return new java.util.ArrayList<>(items);}
+        void update(){
+            holder.removeAllViews();choose.setEnabled(items.size()<4);
+            if(items.isEmpty())return;
+            add(holder,label(items.size()+" of 4 photos selected",13,MUTED));
+            for(int i=0;i<items.size();i++){
+                PendingPhoto item=items.get(i);
+                LinearLayout row=horizontal();android.widget.ImageView preview=new android.widget.ImageView(MainActivity.this);
+                preview.setContentDescription("Selected photo "+(i+1));preview.setScaleType(android.widget.ImageView.ScaleType.FIT_CENTER);preview.setImageBitmap(item.thumbnail);
+                row.addView(preview,new LinearLayout.LayoutParams(dp(100),dp(80)));
+                row.addView(button("Remove photo "+(i+1),()->{if(current()){items.remove(item);changed.run();update();}},false),new LinearLayout.LayoutParams(0,-2,1));add(holder,row);
+            }
+        }
+        void clear(){items.clear();holder.removeAllViews();}
+    }
+    private final class PhotoCell {
+        final FrameLayout view;final android.widget.ImageView image;final TextView placeholder;final Button retry;
+        final String owner,id,description;final LinearLayout screen;
+        boolean loading,loaded,failed;int generation;
+        PhotoCell(String id,String description){
+            this.id=id;this.description=description;owner=owner();screen=root;view=new FrameLayout(MainActivity.this);
+            view.setBackground(bg(BG,8));image=new android.widget.ImageView(MainActivity.this);image.setScaleType(android.widget.ImageView.ScaleType.FIT_CENTER);
+            image.setContentDescription(description);view.addView(image,new FrameLayout.LayoutParams(-1,-1));
+            placeholder=label("Photo",13,MUTED);placeholder.setGravity(Gravity.CENTER);view.addView(placeholder,new FrameLayout.LayoutParams(-1,-1));
+            retry=flatButton("Retry photo",ACCENT,()->{failed=false;retry.setVisibility(View.GONE);placeholder.setVisibility(View.VISIBLE);schedulePhotoScan();});
+            FrameLayout.LayoutParams p=new FrameLayout.LayoutParams(-2,-2,Gravity.CENTER);view.addView(retry,p);retry.setVisibility(View.GONE);
+            photoCells.add(this);view.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener(){
+                public void onViewAttachedToWindow(View v){schedulePhotoScan();}
+                public void onViewDetachedFromWindow(View v){release();photoCells.remove(PhotoCell.this);}
+            });
+        }
+        boolean active(){return foreground&&!destroyed&&root==screen&&viewer!=null&&Contract.normalAccess(viewer)&&owner.equals(owner())&&view.isAttachedToWindow();}
+        boolean visible(){Rect bounds=new Rect();return active()&&view.getGlobalVisibleRect(bounds)&&bounds.width()>0&&bounds.height()>0;}
+        void release(){
+            generation++;loading=false;loaded=false;image.setImageDrawable(null);placeholder.setText("Photo");placeholder.setVisibility(View.VISIBLE);
+            retry.setVisibility(failed?View.VISIBLE:View.GONE);
+        }
+        void load(){
+            if(loading||loaded||failed||photoLoads>=2||!visible())return;
+            loading=true;photoLoads++;int ticket=++generation;GiverApi client=api;placeholder.setText("Loading photo…");
+            photoExecutor.execute(()->{
+                android.graphics.Bitmap result=null;try{result=PostPhoto.decode(client.postPhoto(id),800);}catch(Exception ignored){}
+                final android.graphics.Bitmap bitmap=result;
+                runOnUiThread(()->{
+                    photoLoads=Math.max(0,photoLoads-1);
+                    if(ticket!=generation||client!=api||!visible()){if(bitmap!=null)bitmap.recycle();schedulePhotoScan();return;}
+                    loading=false;loaded=bitmap!=null;failed=bitmap==null;
+                    if(bitmap!=null){image.setImageBitmap(bitmap);placeholder.setVisibility(View.GONE);}
+                    else{placeholder.setText("Photo unavailable");placeholder.setVisibility(View.VISIBLE);retry.setVisibility(View.VISIBLE);}
+                    schedulePhotoScan();
+                });
+            });
+        }
+    }
+    private void choosePostPhotos(PhotoDraft draft){
+        if(busy||!draft.current()||draft.items.size()>=4)return;
+        postPhotoPickerTarget=draft;
+        try{postPhotoPicker.launch(new androidx.activity.result.PickVisualMediaRequest.Builder().setMediaType(ActivityResultContracts.PickVisualMedia.ImageOnly.INSTANCE).build());}
+        catch(ActivityNotFoundException e){postPhotoPickerTarget=null;status.setText("Photo picker unavailable.");}
+    }
+    private void onPostPhotosPicked(java.util.List<Uri> uris){
+        PhotoDraft draft=postPhotoPickerTarget;postPhotoPickerTarget=null;
+        if(draft==null||!draft.current()||busy||uris==null||uris.isEmpty())return;
+        if(uris.size()>4-draft.items.size()){status.setText("Choose up to "+(4-draft.items.size())+" more photos.");return;}
+        java.util.HashSet<Uri> unique=new java.util.HashSet<>(uris);
+        if(unique.size()!=uris.size()){status.setText("Choose different photos.");return;}
+        for(Uri uri:uris)if(uri==null||!"content".equals(uri.getScheme())){status.setText("Choose photos using the device photo picker.");return;}
+        java.util.ArrayList<PendingPhoto> selected=new java.util.ArrayList<>();
+        load(()->{
+            try{
+                for(Uri uri:uris)try(java.io.InputStream in=getContentResolver().openInputStream(uri)){
+                    byte[] bytes=PostPhoto.prepare(in);android.graphics.Bitmap thumb=PostPhoto.decode(bytes,240);
+                    if(thumb==null)throw new java.io.IOException("Photo preview unavailable.");
+                    selected.add(new PendingPhoto(bytes,thumb));
+                }
+            }catch(java.io.IOException|RuntimeException e){throw new GiverApi.Failure(400,"Could not prepare one of the photos. Choose readable images under 24 MB.");}
+            return new JSONObject();
+        },ignored->{if(draft.current()){draft.items.addAll(selected);draft.changed.run();draft.update();status.setText("Photo previews ready. Full Send shares them.");}});
+    }
+    private java.util.List<String> uploadDraftPhotos(java.util.List<PendingPhoto> items,String expectedOwner)throws Exception{
+        java.util.ArrayList<String> ids=new java.util.ArrayList<>();
+        if(items.size()>4)throw new GiverApi.Failure(400,"Choose up to four photos.");
+        if(!items.isEmpty()){JSONObject member=api.me();if(!Contract.normalAccess(member)||!expectedOwner.equals(member.optString("id")))throw new GiverApi.Failure(401,"Sign in again before sharing photos.");}
+        for(PendingPhoto photo:items){
+            if(photo.uploadedId==null)photo.uploadedId=api.uploadPostPhoto(photo.bytes).getString("id");
+            ids.add(photo.uploadedId);
+        }
+        return ids;
+    }
+    private boolean selectedPhotos(EditText draft){for(PhotoDraft p:photoDrafts)if(p.draft==draft&&p.hasPhotos())return true;return false;}
+    private void clearPhotoUi(){
+        photoHandler.removeCallbacks(photoScan);postPhotoPickerTarget=null;
+        for(PhotoCell c:new java.util.ArrayList<>(photoCells))c.release();photoCells.clear();
+        for(PhotoDraft d:new java.util.ArrayList<>(photoDrafts))d.clear();photoDrafts.clear();
+    }
+    private void pausePhotoUi(){photoHandler.removeCallbacks(photoScan);for(PhotoCell c:new java.util.ArrayList<>(photoCells))c.release();}
+    private void schedulePhotoScan(){photoHandler.removeCallbacks(photoScan);if(!destroyed&&foreground&&pendingAnchor==null)photoHandler.post(photoScan);}
+    private void scanPhotos(){
+        if(destroyed||!foreground||pendingAnchor!=null)return;
+        for(PhotoCell c:new java.util.ArrayList<>(photoCells)){
+            if(!c.visible()){if(c.loaded||c.loading)c.release();}
+            else c.load();
+        }
+    }
+    private void renderPostPhotos(LinearLayout box,JSONObject data,boolean quoted){
+        java.util.List<String> ids=PostPhotoReferences.ids(data,owner(),viewer==null?"":viewer.optString("handle"),quoted);
+        String review=data.isNull("mediaReviewStatus")?"":data.optString("mediaReviewStatus");
+        if("pending".equals(review))add(box,label(quoted?"Quoted attachment awaiting safety review.":"Attachment awaiting safety review.",13,MUTED));
+        else if("rejected".equals(review))add(box,label(quoted?"Quoted attachment not approved for sharing.":"Attachment not approved for sharing.",13,MUTED));
+        if(ids.isEmpty())return;
+        int columns=ids.size()==1?1:2;
+        for(int start=0;start<ids.size();start+=columns){
+            LinearLayout row=horizontal();row.setGravity(Gravity.TOP);
+            for(int i=start;i<Math.min(ids.size(),start+columns);i++){
+                String desc=(quoted?"Quoted photo ":"Post photo ")+(i+1)+" of "+ids.size();
+                PhotoCell cell=new PhotoCell(ids.get(i),desc);
+                LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(0,dp(columns==1?220:145),1);p.setMargins(dp(2),dp(2),dp(2),dp(2));row.addView(cell.view,p);
+            }
+            if(columns==2&&ids.size()-start==1)row.addView(new View(this),new LinearLayout.LayoutParams(0,dp(145),1));
+            add(box,row);
+        }
+        schedulePhotoScan();
+    }
     private final class EditProfileSession {
         final String ownerId, handle;
         final LinearLayout screen, photoHolder;
@@ -201,7 +352,7 @@ public final class MainActivity extends ComponentActivity {
         scheduleVideoScan();
     }
     private boolean videoOwner(String id){return !destroyed&&foreground&&viewer!=null&&Contract.validId(id)&&id.equals(viewer.optString("id"))&&Contract.normalAccess(viewer);}
-    private void scheduleVideoScan(){
+    private void scheduleVideoScan(){schedulePhotoScan();
         videoHandler.removeCallbacks(videoScan);
         if(foreground&&!destroyed&&pendingAnchor==null&&!preservingScreen)videoHandler.post(videoScan);
     }
@@ -520,6 +671,7 @@ public final class MainActivity extends ComponentActivity {
     @Override public void onCreate(Bundle saved) {
         super.onCreate(saved);
         photoPicker=registerForActivityResult(new ActivityResultContracts.GetContent(),this::onProfilePhotoPicked);
+        postPhotoPicker=registerForActivityResult(new ActivityResultContracts.PickMultipleVisualMedia(4),this::onPostPhotosPicked);
         getOnBackPressedDispatcher().addCallback(this,new OnBackPressedCallback(true){
             @Override public void handleOnBackPressed(){
                 if(busy)return;
@@ -532,9 +684,9 @@ public final class MainActivity extends ComponentActivity {
         loginScreen();
     }
     @Override protected void onResume(){super.onResume();foreground=true;scheduleVideoScan();}
-    @Override protected void onPause(){foreground=false;videoHandler.removeCallbacks(videoScan);for(VideoCard card:new java.util.ArrayList<>(videoCards))card.stop(false);super.onPause();}
+    @Override protected void onPause(){foreground=false;pausePhotoUi();videoHandler.removeCallbacks(videoScan);for(VideoCard card:new java.util.ArrayList<>(videoCards))card.stop(false);super.onPause();}
     @Override protected void onDestroy() {
-        stopSectionTimer();cancelAnchor();clearVideoCards();destroyed=true;profileEditor=null;photoPickerTarget=null; executor.shutdownNow(); avatarExecutor.shutdownNow(); super.onDestroy();
+        stopSectionTimer();cancelAnchor();clearVideoCards();clearPhotoUi();destroyed=true;photoExecutor.shutdownNow();profileEditor=null;photoPickerTarget=null; executor.shutdownNow(); avatarExecutor.shutdownNow(); super.onDestroy();
     }
     private int dp(float n) { return Math.round(n*getResources().getDisplayMetrics().density); }
     private LinearLayout column() { LinearLayout l=new LinearLayout(this); l.setOrientation(LinearLayout.VERTICAL); return l; }
@@ -615,7 +767,7 @@ public final class MainActivity extends ComponentActivity {
     }
     private void screen(String title,boolean nav,boolean secure){screen(title,nav,secure,"screen:"+title);}
     private void screen(String title,boolean nav,boolean secure,String key) {
-        stopSectionTimer();jukeboxFields=null;jukeboxOwner=null;cabinDraft=null;cabinDraftOwner=null;if(!preservingScreen)cancelAnchor();postMarkers.clear();routeKey=key;
+        stopSectionTimer();clearPhotoUi();jukeboxFields=null;jukeboxOwner=null;cabinDraft=null;cabinDraftOwner=null;if(!preservingScreen)cancelAnchor();postMarkers.clear();routeKey=key;
         clearVideoCards();profileEditor=null;photoPickerTarget=null;currentTitle=title;avatarExecutor.getQueue().clear();
         if(secure)getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);
@@ -757,6 +909,7 @@ public final class MainActivity extends ComponentActivity {
         TextView piiWarning=label("",14,ACCENT);piiWarning.setVisibility(View.GONE);add(box,piiWarning);
         CheckBox pii=new CheckBox(this);pii.setText("I confirm publishing this exact draft containing possible personal information");pii.setTextColor(TEXT);pii.setVisibility(View.GONE);add(box,pii);
         final LinearLayout draftRoot=root;final String draftOwner=owner();
+        PhotoDraft photos=new PhotoDraft(box,draft,()->{warningBody[0]=null;pii.setChecked(false);pii.setVisibility(View.GONE);piiWarning.setVisibility(View.GONE);});
         draft.addTextChangedListener(new android.text.TextWatcher(){
             public void beforeTextChanged(CharSequence s,int start,int count,int after){}
             public void onTextChanged(CharSequence s,int start,int before,int count){warningBody[0]=null;pii.setChecked(false);pii.setVisibility(View.GONE);piiWarning.setVisibility(View.GONE);}
@@ -764,23 +917,35 @@ public final class MainActivity extends ComponentActivity {
         });
         Button publish=button("Full Send",()->{
             String body=draft.getText().toString().trim();
-            if(body.isEmpty()){status.setText("Write something first.");return;}
+            if(body.isEmpty()&&!photos.hasPhotos()){status.setText("Write something or choose a photo first.");return;}
             if(body.length()>2000){status.setText("Posts can be up to 2,000 characters.");return;}
             ComposeShareLinks.Inspection safe=ComposeShareLinks.inspect(body);
             if(safe.blocked){status.setText(ComposeShareLinks.WARNING);return;}
             boolean confirmed=pii.isChecked()&&safe.text.equals(warningBody[0]);
             if(warningBody[0]!=null&&!confirmed){status.setText("Review the personal information warning before sending.");return;}
+            java.util.ArrayList<PendingPhoto> selected=photos.snapshot();
+            if(!selected.isEmpty())draft.setEnabled(false);
             mutate(()->{
-                try{return cabinId==null?api.publish(safe.text,reply,quote,confirmed):api.publishCabin(cabinId,safe.text,confirmed);}
+                try{
+                    java.util.List<String> ids=uploadDraftPhotos(selected,draftOwner);
+                    return cabinId==null?api.publish(safe.text,reply,quote,confirmed,ids):api.publishCabin(cabinId,safe.text,confirmed,ids);
+                }
                 catch(GiverApi.Failure failure){
+                    if(!selected.isEmpty())runOnUiThread(()->{if(photos.current())draft.setEnabled(true);});
                     if(!failure.piiFlags.isEmpty())runOnUiThread(()->{
                         if(root!=draftRoot||!draftOwner.equals(owner())||!draft.isAttachedToWindow()||
                             !draft.getText().toString().trim().equals(body))return;
                         warningBody[0]=safe.text;pii.setChecked(false);piiWarning.setText(piiMessage(failure));piiWarning.setVisibility(View.VISIBLE);pii.setVisibility(View.VISIBLE);
                     });
                     throw failure;
+                }catch(Exception failure){
+                    if(!selected.isEmpty()){
+                        runOnUiThread(()->{if(photos.current())draft.setEnabled(true);});
+                        throw new GiverApi.Failure(500,"Could not confirm photo sharing. Check your feed before retrying.");
+                    }
+                    throw failure;
                 }
-            },()->{draft.setText("");if(reply!=null||quote!=null)refreshPreservingPostScroll(after);else after.run();});
+            },()->{photos.clear();draft.setEnabled(true);draft.setText("");if(reply!=null||quote!=null)refreshPreservingPostScroll(after);else after.run();});
         },true);
         new DraftLinkGuard(box,draft,publish);
         composeActions.addView(publish,new LinearLayout.LayoutParams(-2,-2));add(box,composeActions);return draft;
@@ -850,10 +1015,11 @@ public final class MainActivity extends ComponentActivity {
         if(ownPost&&protectedBody.contains(ComposeShareLinks.PLACEHOLDER)&&
             (!viewer.has("visibility")||"public".equals(viewer.optString("visibility"))))
             new RepairLinkCard(box,id,viewer.optString("id"),after);
-        if(!p.isNull("mediaId")||!p.isNull("giphyId")) { String review=p.optString("mediaReviewStatus","approved"); if(review.equals("approved")||review.equals("null")) add(box,label("Attachment playback is not yet supported in this Android beta.",13,MUTED)); else add(box,label("Attachment unavailable or awaiting safety review.",13,MUTED)); }
+        renderPostPhotos(box,p,false);
+        if("video".equals(p.optString("mediaKind"))||!p.isNull("giphyId"))add(box,label("Attachment playback is not yet supported in this Android beta.",13,MUTED));
         JSONObject q=p.optJSONObject("quote");
         if(q!=null){LinearLayout quoted=card(box);quoted.setBackground(bordered(BG,10,LINE));if(Contract.visibleQuote(q)){
-            add(quoted,label("Quoted post • "+q.optString("authorName"),14,MUTED));add(quoted,label(ComposeShareLinks.inspect(q.optString("body")).text,15,TEXT));
+            add(quoted,label("Quoted post • "+q.optString("authorName"),14,MUTED));add(quoted,label(ComposeShareLinks.inspect(q.optString("body")).text,15,TEXT));renderPostPhotos(quoted,q,true);
             if(!q.isNull("editedAt"))add(quoted,label("Edited",13,MUTED));
             LinearLayout quoteActions=horizontal();quoteActions.setGravity(Gravity.END);quoteActions.addView(flatButton("Open original",MUTED,()->thread(q.optString("id"))),new LinearLayout.LayoutParams(-2,-2));add(quoted,quoteActions);
         }else add(quoted,label("Original post unavailable.",14,MUTED));}
@@ -991,7 +1157,7 @@ public final class MainActivity extends ComponentActivity {
             LinearLayout actions=row(content);
             action(actions,joined?"Leave Cabin":"Join Cabin",()->{
                 Runnable change=()->mutate(()->api.membership(id,!joined),()->{if(cabinDraft!=null)cabinDraft.setText("");cabin(id);});
-                if(joined&&cabinDraft!=null&&cabinDraft.length()>0)confirm("Leave Cabin?","Leave this Cabin and discard your unsent draft?",change);
+                if(joined&&cabinDraft!=null&&(cabinDraft.length()>0||selectedPhotos(cabinDraft)))confirm("Leave Cabin?","Leave this Cabin and discard your unsent draft?",change);
                 else change.run();
             });
             action(actions,"Refresh",()->refreshPreservingPostScroll(()->cabin(id)));

@@ -9,7 +9,7 @@ public class GiverApiTest {
     static final String ACTOR="00000000-0000-4000-8000-000000000005";
     static class Synthetic implements GiverApi.Transport {
         final ArrayList<String> requests=new ArrayList<>();
-        JSONObject lastBody; String lastCsrf,convertedUrl,repairUrl,repairTicket; byte[] uploaded; boolean expired, cleared; 
+        JSONObject lastBody; String lastCsrf,convertedUrl,repairUrl,repairTicket; byte[] uploaded,postUploaded; boolean expired, cleared; 
         public JSONObject request(String method,String path,JSONObject payload,String token)throws Exception {
             requests.add(method+" "+path); lastBody=payload;lastCsrf=token;
             if(expired)throw new GiverApi.Failure(401,"Expired");
@@ -19,6 +19,8 @@ public class GiverApiTest {
             return new JSONObject("{\"ok\":true}");
         }
         @Override public JSONObject uploadAvatar(byte[] photo,String token)throws Exception { requests.add("POST /api/me/avatar");lastCsrf=token;if(expired)throw new GiverApi.Failure(401,"Expired");uploaded=photo;return GiverApi.json("avatarId",ID,"metadataStripped",true);}
+        @Override public JSONObject uploadPostPhoto(byte[] photo,String token)throws Exception{requests.add("POST /api/media");lastCsrf=token;postUploaded=photo;return GiverApi.json("id",ID,"metadataStripped",true);}
+        @Override public byte[] postPhoto(String path)throws Exception{requests.add("GET "+path);return postUploaded;}
         public void clear(){cleared=true;}
     }
     @Test public void loginAndMutationsUseSharedOriginApiContract() throws Exception {
@@ -168,5 +170,30 @@ public class GiverApiTest {
         try{api.react(ID,"reaction","unknown");fail();}catch(GiverApi.Failure expected){}
         try{api.publish("https://www.facebook.com/share/r/Synthetic123/",null,null,true);fail();}catch(GiverApi.Failure expected){assertEquals(422,expected.status);}
         assertEquals(count,fake.requests.size());
+    }
+
+    @Test public void postPhotoCallsUseOnlySameOriginValidatedRefsAndGallerySafety()throws Exception{
+        Synthetic fake=new Synthetic();GiverApi api=new GiverApi(fake);api.login("@testactor","synthetic");
+        byte[] bytes={1,2,3};assertEquals(ID,api.uploadPostPhoto(bytes).getString("id"));assertEquals("POST /api/media",fake.requests.get(fake.requests.size()-1));assertEquals("synthetic-token",fake.lastCsrf);
+        assertArrayEquals(bytes,api.postPhoto(ID));assertEquals("GET /api/media/"+ID,fake.requests.get(fake.requests.size()-1));
+        api.publish("",null,null,false,java.util.Arrays.asList(ID,ACTOR));assertEquals(2,fake.lastBody.getJSONArray("photoIds").length());assertEquals("",fake.lastBody.getString("body"));
+        api.publishCabin("books","",false,java.util.Collections.singletonList(ID));assertEquals("POST /api/cabins/books/posts",fake.requests.get(fake.requests.size()-1));
+        int count=fake.requests.size();
+        assertNull(api.postPhoto("../private"));assertNull(api.postPhoto(ID+"?review=1"));
+        try{api.publish("",null,null,false,java.util.Arrays.asList(ID,ID));fail();}catch(GiverApi.Failure expected){}
+        try{api.publish("",null,null,false,java.util.Arrays.asList(ID,ACTOR,ID,ACTOR,ID));fail();}catch(GiverApi.Failure expected){}
+        try{api.publish("https://www.facebook.com/share/r/Synthetic123/",null,null,true,java.util.Collections.singletonList(ID));fail();}catch(GiverApi.Failure expected){}
+        assertEquals(count,fake.requests.size());
+        String viewer="00000000-0000-4000-8000-000000000011";
+        JSONObject p=GiverApi.json("id",ID,"author",GiverApi.json("id",ACTOR),"hidden",false,"removed",false,"mediaKind","image","mediaId",ID);
+        assertEquals(java.util.Collections.singletonList(ID),PostPhotoReferences.ids(p,viewer,"viewer",false));
+        p.put("mediaReviewStatus","pending");assertTrue(PostPhotoReferences.ids(p,viewer,"viewer",false).isEmpty());assertEquals(java.util.Collections.singletonList(ID),PostPhotoReferences.ids(p,ACTOR,"actor",false));
+        p.put("mediaReviewStatus","rejected");assertTrue(PostPhotoReferences.ids(p,viewer,"viewer",false).isEmpty());assertEquals(java.util.Collections.singletonList(ID),PostPhotoReferences.ids(p,ACTOR,"actor",false));
+        p.put("photoIds",new org.json.JSONArray().put(ID).put(ACTOR));assertEquals(java.util.Collections.singletonList(ACTOR),PostPhotoReferences.ids(p,viewer,"viewer",false));
+        p.put("hidden",true);assertTrue(PostPhotoReferences.ids(p,ACTOR,"actor",false).isEmpty());p.put("hidden",false).put("removed",true);assertTrue(PostPhotoReferences.ids(p,ACTOR,"actor",false).isEmpty());
+        p.put("removed",false).put("photoIds",new org.json.JSONArray().put(ID).put("../account"));assertTrue(PostPhotoReferences.ids(p,ACTOR,"actor",false).isEmpty());
+        JSONObject q=GiverApi.json("id",ID,"unavailable",true,"hidden",false,"removed",false,"mediaKind","image","mediaId",ID);
+        assertTrue(PostPhotoReferences.ids(q,viewer,"viewer",true).isEmpty());q.put("unavailable",false).put("authorHandle","actor").put("mediaReviewStatus","pending");
+        assertTrue(PostPhotoReferences.ids(q,viewer,"viewer",true).isEmpty());assertEquals(java.util.Collections.singletonList(ID),PostPhotoReferences.ids(q,ACTOR,"actor",true));
     }
 }
