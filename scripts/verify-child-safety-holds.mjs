@@ -121,11 +121,11 @@ try{
    const query=async(q,args)=>(await db.query(q,args)).rows;
    assert.equal((await query("select owner_id,safety_quarantined from media where id=$1",[photo]))[0].owner_id,null);
    const clip=(await query("select bytes,owner_id,safety_quarantined from media where id=$1",[video]))[0];assert.equal(clip.owner_id,null);assert.equal(clip.safety_quarantined,true);assert.deepEqual(Buffer.from(clip.bytes),originalVideo);
-   assert.equal((await query("select author_id,safety_quarantined from posts where id=$1",[post]))[0].author_id,null);
+   assert.deepEqual((await query("select author_id,safety_quarantined,body from posts where id=$1",[post]))[0],{author_id:null,safety_quarantined:true,body:""});
    assert.equal((await query("select attribution from child_safety_holds where id=$1",[postCase]))[0].attribution.authorId,subject.id);
    const revision=await query("select e.body from child_safety_holds h join post_edit_history e on e.id=h.revision_id where h.id=$1",[postCase]);assert.equal(revision[0].body,"Synthetic selected post body marker");
    assert.equal((await query("select count(*) n from post_edit_history where post_id=$1",[post]))[0].n.toString(),"1");
-   assert.equal((await query("select count(*) n from child_safety_hold_media where hold_id=$1 and state='active'",[postCase]))[0].n.toString(),"2");
+   assert.deepEqual((await query("select original_position from child_safety_hold_media where hold_id=$1 and state='active' order by original_position",[postCase])).map(x=>x.original_position),[1,3]);
    for(const table of ["likes","boosts","bookmarks","post_views","context_notes","post_hashtags","mentions","jukebox_tracks","post_photos"])assert.equal((await query("select count(*) n from "+table+" where post_id=$1",[post]))[0].n.toString(),"0");
    const dm=(await query("select sender_id,recipient_id,safety_quarantined from direct_messages where id=$1",[msg]))[0];assert.deepEqual(dm,{sender_id:null,recipient_id:null,safety_quarantined:true});
    assert.equal((await query("select count(*) n from direct_messages where body='Synthetic unselected message stays ordinary'",[]))[0].n.toString(),"0");

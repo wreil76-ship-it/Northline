@@ -26,6 +26,7 @@ export async function DELETE(request: Request) {
     const retainedIds=retained.map(p=>p.id);
     if(retainedIds.length){
       for(const table of ["likes","boosts","bookmarks","post_views","context_notes","post_hashtags","mentions","jukebox_tracks","post_photos"])await query(`delete from ${table} where post_id=any($1::uuid[])`,[retainedIds]);
+      await query("update posts p set body='',giphy_id=null,pii_flags='{}' where p.id=any($1::uuid[]) and exists(select 1 from child_safety_holds h where h.post_id=p.id and h.state='active' and h.evidence_version='report_time_revision' and h.revision_id is not null)",[retainedIds]);
       await query("delete from post_edit_history e where post_id=any($1::uuid[]) and not exists(select 1 from child_safety_holds h where h.revision_id=e.id and h.state='active')",[retainedIds]);
       await query("update posts set quote_of_id=null where quote_of_id=any($1::uuid[])",[retainedIds]);
       await query("update reports r set target_post_id=null,details='',moderator_note=null where target_post_id=any($1::uuid[]) and not exists(select 1 from child_safety_holds h where h.report_id=r.id and h.state='active')",[retainedIds]);
