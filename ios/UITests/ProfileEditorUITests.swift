@@ -97,6 +97,8 @@ final class ProfileEditorUITests: XCTestCase {
         XCTAssertFalse(app.buttons["Close player"].exists)
         load.tap()
         XCTAssertTrue(app.webViews.staticTexts["Synthetic provider embed (no remote video)"].waitForExistence(timeout:15))
+        XCTAssertTrue(app.staticTexts["social-player-tiktok-original"].exists)
+        XCTAssertTrue(app.links["Open original"].exists || app.buttons["Open original"].exists || app.staticTexts["Open original"].exists)
         XCTAssertTrue(app.buttons["Reload player"].exists)
         let close = app.buttons["Close player"]
         if !close.isHittable { app.swipeUp() }

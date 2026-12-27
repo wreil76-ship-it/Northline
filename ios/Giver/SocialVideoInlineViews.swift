@@ -45,6 +45,11 @@ import UIKit
                 Text(connection.message(provider:video.provider))
                     .font(.caption).foregroundStyle(GiverColors.muted)
                     .accessibilityIdentifier("social-player-status")
+                if video.provider == .tiktok {
+                    Text("If TikTok asks you to watch in its app, use Open original. Giv’er does not open provider app redirects automatically.")
+                        .font(.caption).foregroundStyle(GiverColors.muted)
+                        .accessibilityIdentifier("social-player-tiktok-original")
+                }
                 if restrictedFrame {
                     Text("A provider frame was blocked by Giv’er’s privacy guard. Playback may be limited.")
                         .font(.caption).foregroundStyle(GiverColors.muted)
