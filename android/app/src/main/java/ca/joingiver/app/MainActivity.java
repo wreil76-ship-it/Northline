@@ -222,13 +222,14 @@ public final class MainActivity extends ComponentActivity {
             view.setBackground(bg(BG,8));image=new android.widget.ImageView(MainActivity.this);image.setScaleType(android.widget.ImageView.ScaleType.FIT_CENTER);
             image.setContentDescription(description);view.addView(image,new FrameLayout.LayoutParams(-1,-1));
             placeholder=label("Photo",13,MUTED);placeholder.setGravity(Gravity.CENTER);view.addView(placeholder,new FrameLayout.LayoutParams(-1,-1));
-            retry=flatButton("Retry photo",ACCENT,()->{failed=false;retry.setVisibility(View.GONE);placeholder.setVisibility(View.VISIBLE);schedulePhotoScan();});
+            retry=flatButton("Retry photo",ACCENT,this::retryLoad);
             FrameLayout.LayoutParams p=new FrameLayout.LayoutParams(-2,-2,Gravity.CENTER);view.addView(retry,p);retry.setVisibility(View.GONE);
             photoCells.add(this);view.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener(){
                 public void onViewAttachedToWindow(View v){schedulePhotoScan();}
                 public void onViewDetachedFromWindow(View v){release();photoCells.remove(PhotoCell.this);}
             });
         }
+        void retryLoad(){failed=false;retry.setVisibility(View.GONE);placeholder.setVisibility(View.VISIBLE);schedulePhotoScan();}
         boolean active(){return foreground&&!destroyed&&root==screen&&viewer!=null&&Contract.normalAccess(viewer)&&owner.equals(owner())&&view.isAttachedToWindow();}
         boolean visible(){Rect bounds=new Rect();return active()&&view.getGlobalVisibleRect(bounds)&&bounds.width()>0&&bounds.height()>0;}
         void release(){
