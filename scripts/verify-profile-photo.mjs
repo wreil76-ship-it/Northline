@@ -45,7 +45,7 @@ try{
     }
     const post=randomUUID();galleryPosts[key]=post;galleryMedia[key]=ids;
     await db.query("insert into posts(id,author_id,body,media_id,hidden,removed) values($1,$2,$3,$4,$5,$6)",[post,users[handle],"Synthetic "+key+" gallery",ids[0],hidden,removed]);
-    for(let i=1;i<ids.length;i++)await db.query("insert into post_photos(post_id,media_id,position) values($1,$2,$3)",[post,ids[i],i]);
+    for(let i=1;i<ids.length;i++)await db.query("insert into post_photos(post_id,media_id,position) values($1,$2,$3)",[post,ids[i],i+1]);
   }
   await seedGallery("four","author",["approved","approved","approved","approved"]);
   await seedGallery("partial","author",["approved","pending","approved","rejected"]);
