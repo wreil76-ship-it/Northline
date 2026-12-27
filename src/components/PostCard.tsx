@@ -13,7 +13,7 @@ import type { Reaction, ReactionCounts } from "@/lib/reactions";
 import { ReactionButton } from "./ReactionButton";
 import { PostPhoto } from "./PostPhoto";
 import { RichText, timeAgo } from "./RichText";
-import {publicLinkText,protectPublicLinks,PUBLIC_LINK_WARNING} from "@/lib/public-link-privacy";
+import {publicLinkText,protectPublicLinks,PUBLIC_LINK_WARNING,PUBLIC_LINK_PLACEHOLDER} from "@/lib/public-link-privacy";
 import { SocialVideoCard } from "./SocialVideoCard";
 import { ContextNoteCard, SuggestContextNote } from "./ContextNote";
 import { Composer } from "./Composer";
@@ -164,8 +164,32 @@ export function PostCard({
     return () => window.clearTimeout(timer);
   }, [canDelete, post.hidden, post.id, post.editUntil]);
   const canEdit = canDelete && !post.hidden && editWindowOpen && !deleting;
+  const canRepair=canDelete&&!post.hidden&&!deleting&&!editing&&post.body.includes(PUBLIC_LINK_PLACEHOLDER);
+  const [repairBusy,setRepairBusy]=useState(false);
+  const [repairPreview,setRepairPreview]=useState<{url:string;ticket:string}|null>(null);
+  const [repairError,setRepairError]=useState("");
+  const repairLock=useRef(false);
+  useEffect(()=>{setRepairPreview(null);setRepairError("");},[post.id,post.body,post.editedAt,me?.id]);
+  async function startRepair(){
+    if(!canRepair||repairLock.current||draft.current.busy)return;
+    repairLock.current=true;setRepairBusy(true);setRepairError("");setRepairPreview(null);
+    try{
+      const result=await api<{url:string;ticket:string}>(`/api/posts/${encodeURIComponent(post.id)}/repair-link`,{method:"POST",body:JSON.stringify({action:"preview",consent:true})});
+      setRepairPreview(result);
+    }catch(err){setRepairError((err as Error).message);}
+    finally{repairLock.current=false;setRepairBusy(false);}
+  }
+  async function confirmRepair(){
+    if(!canRepair||!repairPreview||repairLock.current)return;
+    repairLock.current=true;setRepairBusy(true);setRepairError("");
+    try{
+      const result=await api<{post:Post}>(`/api/posts/${encodeURIComponent(post.id)}/repair-link`,{method:"POST",body:JSON.stringify({action:"confirm",ticket:repairPreview.ticket})});
+      setRepairPreview(null);onChange?.(result.post);setMessage("Hidden link repaired. Your original post is preserved.");
+    }catch(err){setRepairError((err as Error).message);setRepairPreview(null);}
+    finally{repairLock.current=false;setRepairBusy(false);}
+  }
   function openEditor() {
-    if (!canEdit || editLock.current || draft.current.busy) return;
+    if (!canEdit || editLock.current || repairLock.current || draft.current.busy) return;
     if (composeMode && draft.current.dirty && !window.confirm("Discard this draft before editing?")) return;
     if (composeMode) closeComposer();
     setEditBody(post.body);
@@ -280,7 +304,7 @@ export function PostCard({
   }
 
   async function deletePost() {
-    if (!canDelete || editing || editLock.current || draft.current.busy || deleteLock.current || !window.confirm("Delete this post? It will no longer be visible to other members.")) return;
+    if (!canDelete || editing || editLock.current || repairLock.current || draft.current.busy || deleteLock.current || !window.confirm("Delete this post? It will no longer be visible to other members.")) return;
     deleteLock.current = true;
     setDeleting(true);
     setDeleteError("");
@@ -358,6 +382,18 @@ export function PostCard({
             <button type="button" className="ghost" disabled={editSaving} onClick={() => setEditing(false)}>Cancel</button>
           </div>
         </section> : <p><RichText text={publicLinkText(post.body)} /></p>}
+        {canRepair ? <section className="small" aria-label="Repair hidden link">
+          {repairPreview ? <>
+            <p>Verified public address: <span style={{overflowWrap:"anywhere"}}>{repairPreview.url}</span></p>
+            <p>Confirm to replace only this hidden link. Your post, original date, likes and replies stay intact.</p>
+            <button type="button" className="primary" disabled={repairBusy} onClick={()=>void confirmRepair()}>Confirm link repair</button>{" "}
+            <button type="button" className="ghost" disabled={repairBusy} onClick={()=>setRepairPreview(null)}>Cancel repair</button>
+          </> : <>
+            <p>Only you can repair your hidden sharing link. If you choose to check it, Giv’er sends one shortened URL to its provider to verify a public address (not your Giv’er credentials or post text). The original creator or information inside the media may still be visible.</p>
+            <button type="button" className="ghost" disabled={repairBusy||composerBusy} onClick={()=>void startRepair()}>{repairBusy?"Checking public link…":"Repair hidden link privately"}</button>
+          </>}
+          {repairError?<p className="error" role="alert">{repairError}</p>:null}
+        </section>:null}
         {me && !editing && !post.hidden && !post.removed ? <SocialVideoCard text={post.body} memberId={me.id} /> : null}
         {post.piiFlags.length > 0 ? <span className="badge warn">Personal-info safeguard flagged this post</span> : null}
         {post.hidden ? <span className="badge warn">Hidden by moderation</span> : null}

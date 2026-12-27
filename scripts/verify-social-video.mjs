@@ -202,6 +202,15 @@ try{
     ["impostor","https://facebook.com.evil.invalid/reel/123456789012345",false,false],
     ["hidden",fb,true,false],["removed",ig,false,true],["two",fb+" "+ig,false,false]
   ])posts[kind]=(await db.query("insert into posts(author_id,body,hidden,removed) values($1,$2,$3,$4) returning id",[users.author,body,hidden,removed])).rows[0].id;
+  const repairRaw="https://www.facebook.com/share/r/RepairFixture123/?mibextid=strip";
+  posts.repair=(await db.query("insert into posts(author_id,body,created_at) values($1,$2,now()-interval '2 days') returning id",[users.author,"Before #kept "+repairRaw+" after https://www.facebook.com/share/p/RepairOtherToken123/ tail."])).rows[0].id;
+  posts.repairReply=(await db.query("insert into posts(author_id,body,reply_to_id,created_at) values($1,$2,$3,now()-interval '2 days') returning id",[users.author,"Reply "+repairRaw,posts.repair])).rows[0].id;
+  posts.repairDenied=(await db.query("insert into posts(author_id,body,created_at) values($1,$2,now()-interval '2 days') returning id",[users.author,"https://www.facebook.com/share/r/Unavailable123/"])).rows[0].id;
+  posts.repairHidden=(await db.query("insert into posts(author_id,body,hidden) values($1,$2,true) returning id",[users.author,repairRaw])).rows[0].id;
+  posts.repairRemoved=(await db.query("insert into posts(author_id,body,removed) values($1,$2,true) returning id",[users.author,repairRaw])).rows[0].id;
+  posts.repairPrivate=(await db.query("insert into posts(author_id,body) values($1,$2) returning id",[users.privateauthor,repairRaw])).rows[0].id;
+  await db.query("insert into likes(user_id,post_id,reaction) values($1,$2,'like')",[users.reader,posts.repair]);
+  await db.query("insert into reports(reporter_id,target_post_id,target_user_id,target_type,category,details) values($1,$2,$3,'post','doxxing','Synthetic repair report')",[users.reader,posts.repair,users.author]);
   await db.query("update users set visibility='approved' where id=$1",[users.privateauthor]);
   await db.query("update users set role='moderator' where id=$1",[users.modreviewer]);
   await db.query("insert into blocks(blocker_id,blocked_id) values($1,$2)",[users.blockedauthor,users.reader]);
@@ -231,7 +240,7 @@ globalThis.fetch=async(input,init)=>{
  const opts=init??{};
  if(opts.credentials!=="omit"||opts.redirect!=="manual"||opts.referrerPolicy!=="no-referrer")throw new Error("unsafe synthetic request");
  const canonical=${JSON.stringify(reelCanonical)},tt=${JSON.stringify(tt)};
- if(u.origin==="https://www.facebook.com"&&u.pathname==="/share/r/ComposerFixture123/"&&!u.search&&opts.method==="HEAD")return new Response(null,{status:302,headers:{location:canonical+"?rdid=not-forwarded"}});
+ if(u.origin==="https://www.facebook.com"&&["/share/r/ComposerFixture123/","/share/r/RepairFixture123/"].includes(u.pathname)&&!u.search&&opts.method==="HEAD")return new Response(null,{status:302,headers:{location:canonical+"?rdid=not-forwarded"}});
  if(u.origin==="https://graph.facebook.com"&&u.searchParams.get("url")===canonical&&opts.method==="GET"){
    if(u.pathname==="/v27.0/oembed_video")return Response.json({error:{type:"OAuthException",code:1,message:"An unknown error has occurred."}},{status:500});
    if(u.pathname==="/v27.0/oembed_post")return Response.json({provider_name:"Facebook",type:"rich",html:'<iframe src="https://www.facebook.com/plugins/post.php?href='+encodeURIComponent(canonical)+'"></iframe>'});
@@ -389,6 +398,62 @@ try{
   assert.equal(cleanReply.status(),201,await cleanReply.text());assert.ok(!(await cleanReply.text()).includes("ComposerFixture123"));
   for(let n=0;n<4;n++)assert.deepEqual(await (await requestConversion({consent:true,url:"https://www.facebook.com/share/r/Unavailable123/"})).json(),{url:null});
   const limited=await requestConversion({consent:true,url:composeRaw});assert.equal(limited.status(),429);assert.ok(limited.headers()["retry-after"]);assert.equal(await providerCount(),13);
+  // Author-only old public post/reply repair. No raw token in the browser/API,
+  // two explicit steps, no provider access on confirm, no unrestricted edit.
+  const repairBase=base+"/api/posts/"+posts.repair+"/repair-link";
+  const beforeRepairCalls=await providerCount();
+  const readerRepair=await context.request.post(repairBase,{headers,data:{action:"preview",consent:true}});
+  assert.equal(readerRepair.status(),404);assert.equal(await providerCount(),beforeRepairCalls);
+  const repairOwner=await browser.newContext({viewport:{width:390,height:844},isMobile:true,hasTouch:true});
+  await repairOwner.addCookies([{name:"nl_session",value:tokens.author,url:base}]);
+  await repairOwner.route("**/*",r=>new URL(r.request().url()).origin===base?r.continue():r.abort());
+  const repairPage=await repairOwner.newPage();
+  await repairPage.goto(base+"/p/"+posts.repair);
+  const repairButton=repairPage.getByRole("button",{name:"Repair hidden link privately"}).first();
+  await repairButton.waitFor();
+  const ownerToken=(await repairOwner.cookies(base)).find(c=>c.name==="nl_csrf")?.value;assert.ok(ownerToken);
+  const ownerHeaders={origin:base,"x-csrf-token":decodeURIComponent(ownerToken)};
+  const ownerRepair=(id,data,h=ownerHeaders)=>repairOwner.request.post(base+"/api/posts/"+id+"/repair-link",{headers:h,data});
+  const before=(await (await repairOwner.request.get(base+"/api/posts/"+posts.repair)).json()).post;
+  assert.ok(before.body.includes(PUBLIC_LINK_PLACEHOLDER)&&!before.body.includes("RepairFixture123")&&before.likeCount===1&&before.replyCount===1);
+  assert.equal((await ownerRepair(posts.repair,{action:"preview",consent:false})).status(),400);
+  assert.equal((await ownerRepair(posts.repair,{action:"preview",consent:true,url:"https://www.facebook.com/share/r/RepairFixture123/"})).status(),400);
+  assert.equal((await ownerRepair(posts.repair,{action:"preview",consent:true},{origin:base})).status(),403);
+  for(const id of [posts.repairHidden,posts.repairRemoved,posts.repairPrivate])assert.equal((await ownerRepair(id,{action:"preview",consent:true})).status(),404);
+  assert.equal(await providerCount(),beforeRepairCalls,"mere view and invalid requests make no provider calls");
+  const staleResponse=await ownerRepair(posts.repair,{action:"preview",consent:true});assert.equal(staleResponse.status(),200,await staleResponse.text());
+  const stale=await staleResponse.json();assert.deepEqual(Object.keys(stale).sort(),["ticket","url"]);assert.equal(stale.url,reelCanonical);assert.ok(!JSON.stringify(stale).includes("RepairFixture123"));
+  assert.equal(await providerCount(),beforeRepairCalls+3);
+  await repairButton.click();
+  const confirm=repairPage.getByRole("button",{name:"Confirm link repair"}).first();
+  await confirm.waitFor();
+  assert.equal(await providerCount(),beforeRepairCalls+6);
+  assert.ok(!(await repairPage.locator("body").innerText()).includes("RepairFixture123"));
+  const noWrite=(await (await repairOwner.request.get(base+"/api/posts/"+posts.repair)).json()).post;
+  assert.equal(noWrite.body,before.body,"preview does not mutate original");
+  const stolen=await context.request.post(repairBase,{headers,data:{action:"confirm",ticket:stale.ticket}});assert.equal(stolen.status(),409);
+  await confirm.click();
+  await repairPage.getByText("Hidden link repaired. Your original post is preserved.").first().waitFor();
+  assert.equal(await providerCount(),beforeRepairCalls+6,"confirmation does not contact provider");
+  const after=(await (await repairOwner.request.get(base+"/api/posts/"+posts.repair)).json()).post;
+  assert.equal(after.id,before.id);assert.equal(after.createdAt,before.createdAt);assert.equal(after.likeCount,before.likeCount);assert.equal(after.replyCount,before.replyCount);
+  assert.equal(after.body,"Before #kept "+reelCanonical+" after "+PUBLIC_LINK_PLACEHOLDER+" tail.");
+  const staleConfirm=await ownerRepair(posts.repair,{action:"confirm",ticket:stale.ticket});assert.equal(staleConfirm.status(),409);
+  assert.equal((await ownerRepair(posts.repair,{action:"confirm",ticket:stale.ticket})).status(),409);
+  assert.equal((await ownerRepair(posts.repair,{action:"preview",consent:true})).status(),422,"remaining unsupported link stays hidden");
+  assert.equal(await providerCount(),beforeRepairCalls+6);
+  const editOld=await repairOwner.request.patch(base+"/api/posts/"+posts.repair,{headers:ownerHeaders,data:{body:"Unrelated edit",confirmPii:true}});
+  assert.equal(editOld.status(),409,"normal edit window still closed");
+  const replyPreview=await ownerRepair(posts.repairReply,{action:"preview",consent:true});assert.equal(replyPreview.status(),200);
+  const replyTicket=(await replyPreview.json()).ticket;
+  const replyConfirmation=await ownerRepair(posts.repairReply,{action:"confirm",ticket:replyTicket});assert.equal(replyConfirmation.status(),200);
+  assert.equal((await replyConfirmation.json()).post.body,"Reply "+reelCanonical);
+  const denied=await ownerRepair(posts.repairDenied,{action:"preview",consent:true});assert.equal(denied.status(),422);assert.ok(!(await denied.text()).includes("Unavailable123"));
+  assert.equal(await providerCount(),beforeRepairCalls+10);
+  const repairExport=await repairOwner.request.get(base+"/api/export");assert.ok((await repairExport.text()).includes("RepairFixture123"),"author's existing edit history preserves original");
+  const repairStaff=await browser.newContext();await repairStaff.addCookies([{name:"nl_session",value:tokens.modreviewer,url:base}]);
+  const repairEvidence=await repairStaff.request.get(base+"/api/moderation");assert.ok((await repairEvidence.text()).includes("RepairFixture123"),"moderator evidence preserves original");
+  await repairStaff.close();await repairOwner.close();
   await open("mobileRedirect");
   const redirected=page.getByRole("region",{name:"Facebook shared content"});await redirected.getByRole("button",{name:"Load Facebook video"}).tap();
   await page.frameLocator("iframe[title='Facebook embedded content']").getByText("Mobile redirect succeeded (no remote video)").waitFor();

@@ -13,6 +13,33 @@ export default function SupportPage() {
     <article>
       <h1>Giv’er Support</h1>
       <p>Need help with Giv’er on the web, iPhone or Android? We’re here to help.</p>
+      <h2 id="install">Installing Giv’er on iPhone or iPad</h2>
+      <p>The website app shortcut is different from the native iPhone beta in Apple's TestFlight app.
+        You do not need TestFlight to use the website app.</p>
+      <h3>Website app on your Home Screen</h3>
+      <ol>
+        <li>Open <a href="https://joingiver.ca/">joingiver.ca</a> directly in Safari or Chrome.</li>
+        <li>In Chrome, tap Share beside the address bar, then Add to Home Screen. This requires iOS or iPadOS 16.4 or later and a current version of Chrome.</li>
+        <li>In Safari, tap Share, then Add to Home Screen. If you see Open as Web App, turn it on and tap Add.</li>
+        <li>Tap the new Giv’er icon on your Home Screen. Sign in with your existing Giv’er account.</li>
+      </ol>
+      <p>If Chrome does not offer Add to Home Screen, update Chrome and iPadOS or iOS, or use Safari.
+        If you opened a link in an app’s built-in browser, open the website directly in your usual browser instead.
+        See the <a href="https://support.google.com/chrome/answer/15085120?co=GENIE.Platform%3DiOS" rel="noreferrer">Chrome instructions</a> and
+        <a href="https://support.apple.com/en-ca/guide/ipad/ipad8f1f7a29/ipados" rel="noreferrer"> Apple iPad instructions</a>.</p>
+      <h3>Native iPhone beta in TestFlight</h3>
+      <ol>
+        <li>Install <a href="https://apps.apple.com/app/testflight/id899247664" rel="noreferrer">Apple TestFlight</a> from the App Store.</li>
+        <li>Open the Giv’er TestFlight invitation link you received on that device. On Apple’s invitation page, tap View in TestFlight and allow Open if prompted.</li>
+        <li>In TestFlight, tap Accept and then Install, if a compatible build is offered.</li>
+      </ol>
+      <p>If Chrome opens the invitation page but does not launch TestFlight, tap the invitation from Mail or Messages,
+        or copy the invitation link into Safari and follow Apple’s prompts. The operating system and Apple’s
+        TestFlight service control this handoff. Giv’er cannot force it from the website.</p>
+      <p>The current beta targets iPhone on iOS 17 or later; it is not a dedicated iPad-native build.
+        TestFlight determines whether a compatible build is available for your iPad and iPadOS version.
+        A missing Install button may mean the device, OS or invitation is not eligible. You can still use the
+        Giv’er website on iPad. See <a href="https://testflight.apple.com/" rel="noreferrer">Apple's TestFlight installation instructions</a>.</p>
       <h2>Contact us</h2>
       <p>Email <a href="mailto:wreil76@gmail.com">wreil76@gmail.com</a> for account help, app bugs,
         feature requests, privacy questions or safety issues you cannot report in the app.</p>
@@ -37,7 +64,7 @@ export default function SupportPage() {
         Both choices are off by default. TikTok stays off when only Facebook and Instagram are enabled.
         You can change the choices on each account and device at any time.</p>
       <p>Copied social sharing links may reveal the sharer’s account. Giv’er blocks known opaque sharing links
-        from public posts and hides affected older links. On the website, use Convert Facebook link privately or Convert TikTok link privately in the composer to explicitly authorize verification with the provider. Review the verified direct URL before posting. If verification fails or the link is unsupported, use the direct public video, Reel or page address instead. Known tracking parameters are removed locally, but creator names and personal information
+        from public posts and hides affected older links. On the website, use Convert Facebook link privately or Convert TikTok link privately in the composer to explicitly authorize verification with the provider. Review the verified direct URL before posting. If your own older public post has a hidden link, choose Repair hidden link privately, review the verified public address and then confirm. Your existing post and engagement are preserved. If verification fails or the link is unsupported, use the direct public video, Reel or page address instead. Known tracking parameters are removed locally, but creator names and personal information
         inside the original media cannot be hidden by Giv’er.</p>
       <p>If a player is blank or unavailable, use Retry player where offered, close it, or choose Open original
         to visit the provider. Some videos are private or restricted and cannot play inside Giv’er.

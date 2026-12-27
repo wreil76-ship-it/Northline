@@ -1,6 +1,6 @@
 import { sql, sqlOne, withTransaction } from "./db";
 import { getCabin, isCabinId } from "./cabins";
-import { reserveJukeboxSlot, type JukeboxSubmission } from "./jukebox";
+import { canonicalMusicLink, reserveJukeboxSlot, type JukeboxSubmission } from "./jukebox";
 import { mediaHeld, type MediaReviewStatus } from "./media-review";
 import { CANADIAN_LOCATION_PATTERN } from "./canadian-feed";
 import { publicAgeSql, adultContactSql } from "./age-policy";
@@ -522,7 +522,12 @@ export async function getJukeboxTracks(viewer:SessionUser):Promise<JukeboxTrack[
        and not p.hidden and not p.removed and not u.suspended
        and ${visibilitySql("$1")} ${safetySql("$1")}
      order by j.starts_at limit 64`,[viewer.id]);
-  return Promise.all(rows.map(async row=>({title:row.track_title,artist:row.track_artist,link:row.track_link,provider:row.track_provider,startsAt:row.starts_at,endsAt:row.ends_at,post:await presentPost(viewer,row)})));
+  const safe=rows.flatMap(row=>{
+    const safeLink=protectPublicLinks(row.track_link);
+    const track=safeLink.blocked?null:canonicalMusicLink(safeLink.text);
+    return track?[{row,track}]:[];
+  });
+  return Promise.all(safe.map(async ({row,track})=>({title:publicLinkText(row.track_title),artist:publicLinkText(row.track_artist),link:track.link,provider:track.provider,startsAt:row.starts_at,endsAt:row.ends_at,post:await presentPost(viewer,row)})));
 }
 
 export async function getPost(viewer: SessionUser, postId: string): Promise<FeedPost | null> {
