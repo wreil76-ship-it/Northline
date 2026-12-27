@@ -25,9 +25,14 @@ assert.equal(firstSocialVideo(ig+" "+fb).provider,"Instagram");
 // Reproduce Facebook mobile Share links redirecting to a story.php permalink.
 const short="https://www.facebook.com/share/v/SyntheticShare123/?tracking=not-forwarded";
 const canonical="https://www.facebook.com/story.php?story_fbid=123456789012345&id=456789012345";
+const mobileShort="https://www.facebook.com/share/v/MobileRedirect123/";
+const mobileCanonical="https://www.facebook.com/story.php?story_fbid=123456789012346&id=456789012345";
+const blankVideo="https://www.facebook.com/reel/987654321012345/";
 assert.equal(parseSocialVideo(short).short,true);
 assert.ok(parseSocialVideo("https://fb.watch/SyntheticShare123/").short);
 assert.equal(parseSocialVideo(canonical+"&rdid=tracking").url,canonical);
+assert.equal(new URL(parseSocialVideo(canonical).frame).searchParams.get("width"),"552");
+assert.equal(new URL(parseSocialVideo(canonical).frame).searchParams.get("height"),"500");
 const source=await readFile("src/lib/facebook-share.ts","utf8");
 const moduleText=stripTypeScriptTypes(source,{mode:"strip"})
   .replace('"./social-video"',JSON.stringify(pathToFileURL(resolve("src/lib/social-video.ts")).href));
@@ -66,7 +71,7 @@ try{
     await db.query("insert into sessions(user_id,token_hash) values($1,$2)",[users[h],createHash("sha256").update(tokens[h]).digest("hex")]);
   }
   for(const [kind,body,hidden,removed] of [
-    ["fb",fb,false,false],["ig",ig,false,false],["short",short,false,false],["failedShort","https://www.facebook.com/share/v/Unavailable123/",false,false],["unsupported","https://facebook.com/share/p/Unknown123/",false,false],
+    ["fb",fb,false,false],["ig",ig,false,false],["short",short,false,false],["mobileRedirect",mobileShort,false,false],["blank",blankVideo,false,false],["failedShort","https://www.facebook.com/share/v/Unavailable123/",false,false],["unsupported","https://facebook.com/share/p/Unknown123/",false,false],
     ["impostor","https://facebook.com.evil.invalid/reel/123456789012345",false,false],
     ["hidden",fb,true,false],["removed",ig,false,true],["two",fb+" "+ig,false,false]
   ])posts[kind]=(await db.query("insert into posts(author_id,body,hidden,removed) values($1,$2,$3,$4) returning id",[users.author,body,hidden,removed])).rows[0].id;
@@ -87,8 +92,15 @@ try{
   const external=[];const resolves=[];
   await context.route("**/*",async route=>{
     const request=route.request(),url=new URL(request.url());
-    if(url.origin===base){if(url.pathname==="/api/facebook/resolve-share"){resolves.push(request.postDataJSON());return route.fulfill({json:{url:resolves.at(-1).url.includes("Unavailable123")?null:canonical}});}return route.continue();}
+    if(url.origin===base){if(url.pathname==="/api/facebook/resolve-share"){resolves.push(request.postDataJSON());return route.fulfill({json:{url:resolves.at(-1).url.includes("Unavailable123")?null:resolves.at(-1).url.includes("MobileRedirect123")?mobileCanonical:canonical}});}return route.continue();}
     external.push({url:request.url(),headers:await request.allHeaders()});
+    if(url.hostname==="www.facebook.com"&&url.pathname==="/plugins/post.php"&&url.searchParams.get("href")===mobileCanonical){
+      // Reproduce Meta's real mobile redirect: official /post.php -> mobile /video.php.
+      const destination="https://m.facebook.com/plugins/video.php?"+new URLSearchParams({href:"https://www.facebook.com/reel/123456789012345/",show_text:"1"});
+      return route.fulfill({status:301,headers:{location:destination}});
+    }
+    if(url.hostname==="www.facebook.com"&&url.searchParams.get("href")===blankVideo)return route.fulfill({status:200,contentType:"text/html",body:"<!doctype html><html><body></body></html>"});
+    if(url.hostname==="m.facebook.com"&&url.pathname==="/plugins/video.php")return route.fulfill({status:200,contentType:"text/html",body:"<!doctype html><html><body>Mobile redirect succeeded (no remote video)</body></html>"});
     if(["www.facebook.com","www.instagram.com"].includes(url.hostname))return route.fulfill({status:200,contentType:"text/html",body:"<!doctype html><html><body>Synthetic embed fixture (no remote video)</body></html>"});
     return route.abort();
   });
@@ -96,7 +108,7 @@ try{
   async function open(kind){return page.goto(base+"/p/"+posts[kind]);}
   for(const [kind,provider] of [["fb","Facebook"],["ig","Instagram"]]){
     const res=await open(kind),csp=res.headers()["content-security-policy"];
-    assert.match(csp,/frame-src 'self' https:\/\/www\.facebook\.com\/plugins\/video\.php https:\/\/www\.facebook\.com\/plugins\/post\.php https:\/\/www\.instagram\.com\/p\/ https:\/\/www\.instagram\.com\/reel\//);
+    assert.match(csp,/frame-src 'self' https:\/\/www\.facebook\.com\/plugins\/video\.php https:\/\/www\.facebook\.com\/plugins\/post\.php https:\/\/m\.facebook\.com\/plugins\/video\.php https:\/\/www\.instagram\.com\/p\/ https:\/\/www\.instagram\.com\/reel\//);
     assert.ok(!/script-src[^;]*facebook|script-src[^;]*instagram|connect-src[^;]*facebook|connect-src[^;]*instagram/.test(csp));
     const card=page.getByRole("region",{name:provider+" shared content"});await card.waitFor();
     const btn=card.getByRole("button",{name:"Load "+provider+" "+(provider==="Facebook"?"video":"post")});await btn.waitFor();
@@ -135,6 +147,23 @@ try{
   await open("failedShort");await page.getByRole("button",{name:"Load Facebook video"}).tap();
   await page.getByText("Facebook did not provide a public embed for this link.",{exact:false}).waitFor();
   assert.equal(await page.locator("iframe").count(),0);
+  await open("mobileRedirect");
+  const redirected=page.getByRole("region",{name:"Facebook shared content"});await redirected.getByRole("button",{name:"Load Facebook video"}).tap();
+  await page.frameLocator("iframe[title='Facebook embedded content']").getByText("Mobile redirect succeeded (no remote video)").waitFor();
+  assert.ok(external.some(x=>new URL(x.url).hostname==="m.facebook.com"&&new URL(x.url).pathname==="/plugins/video.php"));
+  const storyRect=await redirected.locator("iframe").boundingBox(),storyRetry=await redirected.getByRole("button",{name:"Retry player"}).boundingBox();
+  assert.ok(storyRect.height<=440&&storyRect.height>100&&storyRetry.y<storyRect.y,"bounded story and recovery controls above player");
+  await open("blank");
+  const blankCard=page.getByRole("region",{name:"Facebook shared content"});await blankCard.getByRole("button",{name:"Load Facebook video"}).tap();
+  await blankCard.getByText("Player blank or not playing? Retry or use Open original.").waitFor();
+  const blankRect=await blankCard.locator("iframe").boundingBox(),retryRect=await blankCard.getByRole("button",{name:"Retry player"}).boundingBox();
+  assert.ok(blankRect.height<=480&&retryRect.y<blankRect.y,"blank cross-origin frame stays bounded, fallback visible above");
+  const blankCount=external.filter(x=>new URL(x.url).searchParams.get("href")===blankVideo).length;
+  await blankCard.getByRole("button",{name:"Retry player"}).tap();
+  await blankCard.getByText("Player blank or not playing? Retry or use Open original.").waitFor();
+  assert.equal(external.filter(x=>new URL(x.url).searchParams.get("href")===blankVideo).length,blankCount+1);
+  assert.ok(await blankCard.getByRole("link",{name:"Open original",exact:false}).isVisible());
+  await blankCard.getByRole("button",{name:"Close player"}).tap();assert.equal(await blankCard.locator("iframe").count(),0);
   // Opt-in once, automatically load visible supported content on subsequent pages.
   await open("fb");await page.getByRole("button",{name:"Always show external videos"}).waitFor();
   await page.getByRole("button",{name:"Always show external videos"}).tap();
@@ -150,6 +179,6 @@ try{
   const guest=await browser.newContext();await guest.route("**/*",r=>new URL(r.request().url()).origin===base?r.continue():r.abort());
   const guestPage=await guest.newPage();await guestPage.goto(base+"/p/"+posts.fb);await guestPage.waitForTimeout(300);assert.equal(await guestPage.locator(".social-video-card").count(),0);
   await guest.close();await context.close();
-  console.log("PASS: Facebook share redirects and official story embed, strict provider parsing, tracking stripped, no requests before consent, both synthetic inline frames, no Giv’er cookies/referrer, close and fallback links, private/hidden/removed safety, mobile layout.");
+  console.log("PASS: Facebook share and Safari mobile player redirects, bounded blank-player recovery, official story embed, strict provider parsing, tracking stripped, no requests before consent, both synthetic inline frames, no Giv’er cookies/referrer, close and fallback links, private/hidden/removed safety, mobile layout.");
 }catch(e){console.error(log.slice(-6000));throw e;}
 finally{if(browser)await browser.close();app.kill("SIGTERM");await new Promise(done=>{if(app.exitCode!==null)done();else app.once("exit",done);});await rm(dir,{recursive:true,force:true});}
