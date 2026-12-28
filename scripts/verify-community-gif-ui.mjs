@@ -16,7 +16,7 @@ const db=new PGlite(join(dir,"db")),users={};
 try {
  await db.exec("create table schema_migrations (name text primary key)");
  for(const f of (await readdir("migrations")).filter(x=>x.endsWith(".sql")).sort()){await db.exec(await readFile(join("migrations",f),"utf8"));await db.query("insert into schema_migrations(name) values($1)",[f]);}
- for(const label of ["owner","moderator","reviewer","author","viewer","blocker","private","keyword","bodymute","contributor","ordinary","reporter","reportertwo","quota"]){
+ for(const label of ["owner","moderator","reviewer","author","viewer","blocker","private","keyword","bodymute","contributor","ordinary","reporter","reportertwo","quota","draftuser","draftother"]){
    const handle="gif"+label,id=randomUUID(),token=randomBytes(32).toString("base64url");
    users[label]={id,handle,token,cookies:new Map([["nl_session",token]])};
    await db.query("insert into users(id,handle,display_name,email,password_hash,province,visibility,role,age_band,age_declared_at,created_at) values($1,$2,$3,$4,'fixture-only','Ontario, Canada',$5,$6,'adult',now(),now()-interval '48 hours')",[id,handle,"Synthetic "+label,handle+"@fixture.invalid",label==="private"?"approved":"public",["owner","moderator","reviewer"].includes(label)?"moderator":"user"]);
@@ -65,6 +65,44 @@ try{
  await start();for(const user of Object.values(users))await call(user,"/api/me");
  const {owner,moderator,reviewer,author,viewer,blocker,private:priv,keyword,bodymute,contributor,ordinary,reporter,reportertwo,quota}=users;
  browser=await chromium.launch({headless:true,args:["--no-sandbox","--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1, EXCLUDE localhost"]});
+
+ // Regression for an actual member report: a private upload is not yet a
+ // contribution. It must stay private and display an actionable, honest state.
+ const draftUser=users.draftuser,draftOther=users.draftother;
+ const draft=(await upload(draftUser,{listed:false,credit:false,delay:26})).id;
+ const draftMeta=await call(draftUser,endpoint);
+ assert.equal(draftMeta.items[0].id,draft);assert.equal(draftMeta.items[0].reviewQueued,false);assert.equal(draftMeta.items[0].listed,false);
+ assert.ok(!(await call(moderator,"/api/moderation/community-gifs")).items.some(x=>x.id===draft));
+ await bytes(draftOther,draft,"",404);
+ const proposal={contribute:true,rights:true,credit:false,title:"Synthetic draft",tags:["test"]};
+ await call(draftOther,endpoint+"/"+draft,"POST",proposal,404);
+ await call(draftUser,endpoint+"/"+draft,"POST",{...proposal,rights:false},400);
+ const draftCtx=await browser.newContext({viewport:{width:390,height:780},serviceWorkers:"block"});
+ await draftCtx.route("**/*",r=>new URL(r.request().url()).origin===base?r.continue():r.abort());
+ await draftCtx.addCookies([{name:"nl_session",value:draftUser.token,url:base}]);
+ const draftPage=await draftCtx.newPage();await draftPage.goto(base+"/community-gifs");
+ await draftPage.getByRole("button",{name:"My GIFs",exact:true}).click();
+ await draftPage.getByText("GIF upload · Private draft",{exact:true}).waitFor();
+ await draftPage.getByText("Only you can see this draft. It has not been sent for review.",{exact:true}).waitFor();
+ await draftPage.getByRole("button",{name:"Preview GIF",exact:true}).click();
+ await draftPage.getByText("Saved privately. Submit to the community library or attach to a post to request review.",{exact:true}).waitFor();
+ await draftPage.getByRole("button",{name:"Submit to community library",exact:true}).click();
+ const submitButton=draftPage.getByRole("button",{name:"Submit for review",exact:true});assert.equal(await submitButton.isEnabled(),false);
+ await draftPage.getByLabel("Title for community GIF",{exact:true}).fill("Synthetic draft");
+ assert.equal(await submitButton.isEnabled(),false);
+ await draftPage.getByLabel("I have permission to contribute this GIF",{exact:false}).check();
+ await submitButton.click();
+ await draftPage.getByText("Submitted for review. Not searchable until approved.",{exact:true}).waitFor();
+ await draftPage.getByText("Synthetic draft · Awaiting review",{exact:true}).waitFor();
+ const submitted=(await call(draftUser,endpoint)).items;
+ assert.equal(submitted.length,1);assert.equal(submitted[0].id,draft);assert.equal(submitted[0].listed,true);assert.equal(submitted[0].reviewQueued,true);assert.equal(submitted[0].credit,false);
+ assert.ok((await call(moderator,"/api/moderation/community-gifs")).items.some(x=>x.id===draft));
+ assert.deepEqual((await search(draftOther,"Synthetic draft")).items,[]);await bytes(draftOther,draft,"",404);
+ await review(moderator,draft);
+ assert.equal((await search(draftOther,"Synthetic draft")).items[0].id,draft);
+ assert.equal((await search(draftOther,"Synthetic draft")).items[0].uploadedBy,null);
+ await call(draftUser,endpoint+"/"+draft,"DELETE");
+ await draftCtx.close();
  const ctx=await browser.newContext({viewport:{width:390,height:780},serviceWorkers:"block"});
  let external=0,plays=0;
  await ctx.route("**/*",r=>{const u=new URL(r.request().url());if(u.origin!==base){external++;return r.abort();}if(/^\/api\/community-gifs\/[0-9a-f-]+$/.test(u.pathname)&&r.request().method()==="GET")plays++;return r.continue();});
@@ -133,6 +171,7 @@ try{
  await upload(priv,{listed:false,credit:false,rights:false,delay:15,expect:400});
  const ownPrivate=(await upload(priv,{listed:false,credit:false,delay:15})).id;
  await review(moderator,ownPrivate,"approve",404);await bytes(moderator,ownPrivate,"?review=1",404);
+ await call(priv,endpoint+"/"+ownPrivate,"POST",{contribute:true,rights:true,credit:true,title:"Private test",tags:[]},403);
  const privatePost=(await call(priv,"/api/posts","POST",{communityGifId:ownPrivate},201)).post;assert.equal(privatePost.communityGif.status,"pending");
  await review(moderator,ownPrivate);await bytes(viewer,ownPrivate,"?post="+privatePost.id,404);
  assert.deepEqual((await search(viewer)).items,[]);
