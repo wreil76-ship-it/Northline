@@ -5,6 +5,7 @@ import { lockFounderState } from "@/lib/founder-badges";
 import { forgetEngagement } from "@/lib/engagement";
 import { clearSessionCookie, error, json, readJson } from "@/lib/http";
 import { deleteUpload } from "@/lib/uploads";
+import { attemptRemotePurge } from "@/lib/podcast-remote-lifecycle";
 import { podcastAccountHash } from "@/lib/podcasts";
 import { hashToken, verifyPassword } from "@/lib/crypto";
 import { clientIp, rateLimitRetryAfter } from "@/lib/rate-limit";
@@ -42,7 +43,11 @@ export async function DELETE(request: Request) {
     const [active] = await query<{created_at:string;last_seen_at:string}>("select created_at,last_seen_at from sessions where id=$1 and user_id=$2 and revoked_at is null for update", [session.sessionId,session.user.id]);
     if (!active || sessionExpired(active.created_at, active.last_seen_at)) return null;
     // Preserve only the explicitly selected quarantined rows; normal account/cascade deletion stays unchanged.
-    const files=await query<{ id:string }>("select id from media where owner_id=$1 and not safety_quarantined",[session.user.id]);
+    const files=await query<{ id:string }>("select id from media where owner_id=$1 and not safety_quarantined and podcast_remote_object_id is null",[session.user.id]);
+    // Retain only opaque IDs in the deletion transaction. The SQL outbox triggers
+    // durably retire them on media/job cascade; no worker call inside this lock.
+    const remote=await query<{object_id:string}>(`select podcast_remote_object_id as object_id from media where owner_id=$1 and not safety_quarantined and podcast_remote_object_id is not null
+      union select j.object_id from podcast_worker_jobs j where j.user_id=$1 and not exists(select 1 from media m where m.podcast_remote_object_id=j.object_id and m.safety_quarantined)`,[session.user.id]);
     // Descendants of a retained root must still follow the ordinary account-deletion cascade.
     // Each separately held descendant was already detached from its parent at quarantine.
     await query("delete from posts where reply_to_id in (select p.id from posts p join child_safety_holds h on h.post_id=p.id and h.state='active' where p.author_id=$1 and p.safety_quarantined) and not safety_quarantined",[session.user.id]);
@@ -72,11 +77,15 @@ export async function DELETE(request: Request) {
     await query("delete from podcast_bandwidth_member where member_hash=$1",[podcastAccountHash(session.user.id)]);
     await forgetEngagement(query,session.user.id);
     await query("delete from users where id = $1", [session.user.id]);
-    return files;
+    return {files,remote};
   });
   if (!owned) return error("Your session or password changed. Sign in again and confirm deletion.", 403);
-  for (const row of owned) await deleteUpload(row.id);
-  const response = json({ ok: true });
+  for (const row of owned.files) await deleteUpload(row.id);
+  // Account and recording access are already revoked. Bound synchronous cleanup;
+  // an unavailable worker does not undo deletion or pretend its files are gone.
+  const purged=await Promise.all(owned.remote.slice(0,4).map(row=>attemptRemotePurge(row.object_id)));
+  const remoteMediaPurgePending=owned.remote.length>purged.length||purged.some(ok=>!ok);
+  const response = json({ ok: true,...(remoteMediaPurgePending?{remoteMediaPurgePending:true}:{}) });
   clearSessionCookie(response, request);
   return response;
 }
