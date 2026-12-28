@@ -243,6 +243,21 @@ final class ProfileEditorUITests: XCTestCase {
         return false
     }
 
+    // SwiftUI's accessible Switch can span its entire label row, while
+    // the native switch hit target is on the trailing side. Tap the actual
+    // control, not the midpoint of a potentially very wide tablet row.
+    @MainActor private func setDeletionConfirmation(_ control: XCUIElement, to enabled: Bool,
+                                                     in app: XCUIApplication, towardTop: Bool = false) -> Bool {
+        guard revealDeletionControl(control, in: app, towardTop: towardTop) else { return false }
+        let expected = enabled ? "1" : "0"
+        if control.value as? String == expected { return true }
+        let width = control.frame.width
+        let x = width > 100 ? max(0.5, min(0.97, (width - 28) / width)) : 0.5
+        control.coordinate(withNormalizedOffset: CGVector(dx: x, dy: 0.5)).tap()
+        let updated = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", expected), object: control)
+        return XCTWaiter.wait(for: [updated], timeout: 5) == .completed
+    }
+
     @MainActor private func dismissDeletionKeyboard(_ password: XCUIElement, in app: XCUIApplication) {
         let done = app.buttons["account-deletion-keyboard-done"].firstMatch
         if deletionControlVisible(done, in: app) { done.tap() }
@@ -270,12 +285,12 @@ final class ProfileEditorUITests: XCTestCase {
             // Confirmation alone is insufficient.
             guard revealDeletionControl(confirmed, in: app) else { XCTFail("Confirmation toggle is not reachable."); return }
             XCTAssertEqual(confirmed.value as? String, "0")
-            confirmed.tap()
+            guard setDeletionConfirmation(confirmed, to: true, in: app) else { XCTFail("The actual confirmation switch did not turn on."); return }
             XCTAssertEqual(confirmed.value as? String, "1")
             guard revealDeletionControl(submit, in: app, requireHittable: false) else { XCTFail("Guarded submit is not reachable."); return }
             XCTAssertFalse(submit.isEnabled)
             guard revealDeletionControl(confirmed, in: app, towardTop: true) else { XCTFail("Confirmation toggle is not reachable."); return }
-            confirmed.tap()
+            guard setDeletionConfirmation(confirmed, to: false, in: app, towardTop: true) else { XCTFail("The actual confirmation switch did not turn off."); return }
             XCTAssertEqual(confirmed.value as? String, "0")
 
             // Password alone is insufficient, and cancel must discard it.
@@ -298,7 +313,7 @@ final class ProfileEditorUITests: XCTestCase {
             dismissDeletionKeyboard(password, in: app)
             guard revealDeletionControl(confirmed, in: app) else { XCTFail("Confirmation toggle is not reachable."); return }
             XCTAssertEqual(confirmed.value as? String, "0")
-            confirmed.tap()
+            guard setDeletionConfirmation(confirmed, to: true, in: app) else { XCTFail("The actual confirmation switch did not turn on."); return }
             XCTAssertEqual(confirmed.value as? String, "1")
             guard revealDeletionControl(submit, in: app) else { XCTFail("Guarded submit is not tappable with both inputs."); return }
             XCTAssertTrue(submit.isEnabled)
@@ -314,7 +329,7 @@ final class ProfileEditorUITests: XCTestCase {
             dismissDeletionKeyboard(password, in: app)
             guard revealDeletionControl(confirmed, in: app) else { XCTFail("Confirmation toggle is not reachable."); return }
             XCTAssertEqual(confirmed.value as? String, "0")
-            confirmed.tap()
+            guard setDeletionConfirmation(confirmed, to: true, in: app) else { XCTFail("The actual confirmation switch did not turn on."); return }
             XCTAssertEqual(confirmed.value as? String, "1")
             guard revealDeletionControl(submit, in: app) else { XCTFail("Guarded submit is not tappable with both inputs."); return }
             XCTAssertTrue(submit.isEnabled)
@@ -395,9 +410,29 @@ final class ProfileEditorUITests: XCTestCase {
         XCTAssertTrue(reply.waitForExistence(timeout:10))
         // XCTest can scroll this exact editor into the discussion viewport.
         reply.tap();reply.typeText("A synthetic Jukebox reply")
+        XCTAssertEqual(reply.value as? String, "A synthetic Jukebox reply")
+        // The discussion already dismisses the keyboard interactively. Avoid
+        // XCTest auto-scrolling the full-width publish row under the keyboard.
+        let keyboard = app.keyboards.firstMatch
+        for _ in 0..<2 where keyboard.exists {
+            let bounds = app.frame
+            let startY = keyboard.frame.minY - 28
+            let endY = min(bounds.maxY - 20, keyboard.frame.maxY - 12)
+            if startY <= player.frame.maxY + 12 || endY <= startY { break }
+            let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: (startY - bounds.minY) / bounds.height))
+            let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: (endY - bounds.minY) / bounds.height))
+            start.press(forDuration: 0.08, thenDragTo: end)
+        }
         let publish=app.buttons["publish-public-draft"].firstMatch
-        XCTAssertTrue(publish.waitForExistence(timeout:10) && publish.isEnabled)
-        publish.tap()
+        guard revealDeletionControl(publish, in: app), publish.isEnabled else { XCTFail("Jukebox Full Send is not visibly enabled."); return }
+        XCTAssertTrue(player.exists && player.isHittable)
+        let width = publish.frame.width
+        // The pill is trailing-aligned in a full-width label. Its center is
+        // about 45pt from the trailing edge, not the blank row midpoint.
+        let sendX = width > 150 ? max(0.5, min(0.95, (width - 45) / width)) : 0.5
+        let hit = CGPoint(x: publish.frame.minX + publish.frame.width * sendX, y: publish.frame.midY)
+        guard !keyboard.exists || !keyboard.frame.contains(hit) else { XCTFail("The keyboard still covers the visible Jukebox publish control."); return }
+        publish.coordinate(withNormalizedOffset: CGVector(dx: sendX, dy: 0.5)).tap()
         let posted=app.staticTexts.containing(NSPredicate(format:"label CONTAINS %@","A synthetic Jukebox reply")).firstMatch
         XCTAssertTrue(posted.waitForExistence(timeout:20))
         XCTAssertTrue(posted.isHittable,"The new direct reply is revealed in the discussion after posting")
