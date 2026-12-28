@@ -60,8 +60,20 @@ final class GiverApi {
         synchronized void acceptHeaders(URI uri,Map<String,List<String>> headers,boolean signedIn)throws IOException{
             if(!ROOT.getScheme().equals(uri.getScheme())||!ROOT.getHost().equals(uri.getHost())||uri.getPort()!=-1||uri.getRawUserInfo()!=null||uri.getFragment()!=null||!uri.getRawPath().startsWith("/api/"))throw new IOException("Invalid cookie origin.");
             restore();String previous=sessionToken();cookies.put(uri,headers);
-            if(!signedIn){if(previous!=null&&sessionToken()==null)vault.clearIfMatching(previous);return;}
-            if(!ROOT.getScheme().equals(uri.getScheme())||!ROOT.getHost().equals(uri.getHost())||uri.getPort()!=-1||!"/api/auth/login".equals(uri.getPath()))return;
+            // Android CookieManager may retain a host-only restored cookie when the
+            // server expires a matching wire cookie. An explicit first-party expiry
+            // must revoke both representations, including the encrypted copy.
+            if(!signedIn){
+                boolean expired=false;
+                for(Map.Entry<String,List<String>> h:headers.entrySet())if("Set-Cookie".equalsIgnoreCase(h.getKey()))for(String raw:h.getValue()){
+                    try{for(HttpCookie c:HttpCookie.parse(raw))if("nl_session".equals(c.getName())&&"/".equals(c.getPath())&&c.getDomain()==null&&c.getSecure()&&c.isHttpOnly()&&(c.getMaxAge()==0||c.getValue().isEmpty()))expired=true;}
+                    catch(IllegalArgumentException ignored){/* No header logging. */}
+                }
+                if(expired)cookies.getCookieStore().removeAll();
+                if(previous!=null&&(expired||sessionToken()==null))vault.clearIfMatching(previous);
+                return;
+            }
+            if(!"/api/auth/login".equals(uri.getPath()))return;
             for(Map.Entry<String,List<String>> h:headers.entrySet())if("Set-Cookie".equalsIgnoreCase(h.getKey()))for(String raw:h.getValue()){
                 try{for(HttpCookie c:HttpCookie.parse(raw)){
                     if(!"nl_session".equals(c.getName())||!SessionVault.validToken(c.getValue())||!"/".equals(c.getPath())||!c.getSecure()||!c.isHttpOnly()||c.getDomain()!=null||c.getMaxAge()<=0||c.getMaxAge()>SessionVault.MAX_COOKIE_MS/1000||!c.getValue().equals(sessionToken()))continue;
