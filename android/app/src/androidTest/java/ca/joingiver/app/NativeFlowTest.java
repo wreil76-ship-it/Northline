@@ -620,8 +620,15 @@ public class NativeFlowTest {
     }
     private void chooseReactionOption(String name)throws Exception{
         android.view.accessibility.AccessibilityNodeInfo node=reactionOption(name);
-        while(node!=null&&!node.isClickable())node=node.getParent();
-        assertNotNull(node);assertTrue(node.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK));
+        android.graphics.Rect bounds=new android.graphics.Rect();node.getBoundsInScreen(bounds);
+        assertTrue("Reaction item must be visible and tappable: "+name,node.isVisibleToUser()&&!bounds.isEmpty());
+        android.app.UiAutomation automation=InstrumentationRegistry.getInstrumentation().getUiAutomation();
+        long down=android.os.SystemClock.uptimeMillis();
+        android.view.MotionEvent start=android.view.MotionEvent.obtain(down,down,android.view.MotionEvent.ACTION_DOWN,bounds.centerX(),bounds.centerY(),0);
+        android.view.MotionEvent end=android.view.MotionEvent.obtain(down,down+40,android.view.MotionEvent.ACTION_UP,bounds.centerX(),bounds.centerY(),0);
+        start.setSource(android.view.InputDevice.SOURCE_TOUCHSCREEN);end.setSource(android.view.InputDevice.SOURCE_TOUCHSCREEN);
+        try{assertTrue(automation.injectInputEvent(start,true));assertTrue(automation.injectInputEvent(end,true));}finally{start.recycle();end.recycle();}
+        InstrumentationRegistry.getInstrumentation().waitForIdleSync();
     }
     private void longPressReaction(ActivityScenario<MainActivity> scenario,String id,String title){
         scenario.onActivity(a->{View action=findClickable(postView(a,id),title);assertNotNull(action);assertTrue(action.performLongClick());});
