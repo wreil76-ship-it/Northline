@@ -71,8 +71,8 @@ jobs:
           xcrun simctl status_bar "$device" override --time "9:41" --dataNetwork wifi --wifiMode active --wifiBars 3 --cellularMode active --cellularBars 4 --batteryState discharging --batteryLevel 100
           sleep 25
           xcrun simctl install "$device" "$RUNNER_TEMP/GiverPreviewBuild/Build/Products/Debug-iphonesimulator/Giver.app"
-      - name: Required medium iPhone native UI suite (16 actual tests)
-        timeout-minutes: 12
+      - name: Required medium iPhone native UI suite (18 actual tests)
+        timeout-minutes: 15
         run: |
           set -euo pipefail
           : "${REQUIRED_UI_DEVICE:?The required medium simulator was not created.}"
@@ -81,7 +81,7 @@ jobs:
             -derivedDataPath "$RUNNER_TEMP/GiverPreviewBuild" -configuration Debug \
             -parallel-testing-enabled NO -only-testing:GiverUITests/ProfileEditorUITests CODE_SIGNING_ALLOWED=NO test \
             | tee "$RUNNER_TEMP/GiverRequiredUI.log"
-          grep -F "Executed 16 tests, with 0 failures" "$RUNNER_TEMP/GiverRequiredUI.log"
+          grep -F "Executed 18 tests, with 0 failures" "$RUNNER_TEMP/GiverRequiredUI.log"
       - name: Clean up required medium simulator (mandatory)
         if: always()
         timeout-minutes: 3
@@ -127,7 +127,7 @@ jobs:
           xcrun simctl status_bar "$device" override --time "9:41" --dataNetwork wifi --wifiMode active --wifiBars 3 --batteryState discharging --batteryLevel 100
           sleep 20
           xcrun simctl install "$device" "$RUNNER_TEMP/GiverPreviewBuild/Build/Products/Debug-iphonesimulator/Giver.app"
-      - name: Required 13-inch iPad native UI suite (5 actual tests)
+      - name: Required 13-inch iPad native UI suite (6 actual tests including account deletion)
         timeout-minutes: 18
         run: |
           set -euo pipefail
@@ -136,9 +136,10 @@ jobs:
             -destination "platform=iOS Simulator,id=$REQUIRED_IPAD_DEVICE" \
             -derivedDataPath "$RUNNER_TEMP/GiverPreviewBuild" -configuration Debug \
             -resultBundlePath "$RUNNER_TEMP/GiveriPadTests.xcresult" \
-            -parallel-testing-enabled NO -only-testing:GiverUITests/IPadLayoutUITests CODE_SIGNING_ALLOWED=NO test \
+            -parallel-testing-enabled NO -only-testing:GiverUITests/IPadLayoutUITests \
+            -only-testing:GiverUITests/ProfileEditorUITests/testAccountDeletionRequiresPasswordAndConfirmation CODE_SIGNING_ALLOWED=NO test \
             | tee "$RUNNER_TEMP/GiveriPadRequiredUI.log"
-          grep -F "Executed 5 tests, with 0 failures" "$RUNNER_TEMP/GiveriPadRequiredUI.log"
+          grep -F "Executed 6 tests, with 0 failures" "$RUNNER_TEMP/GiveriPadRequiredUI.log"
       - name: Capture actual 13-inch synthetic iPad preview
         timeout-minutes: 4
         run: |

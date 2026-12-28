@@ -1,4 +1,5 @@
 import XCTest
+import UIKit
 
 final class ProfileEditorUITests: XCTestCase {
     @MainActor func testOwnProfileOpensEditorAndUpdatesName() throws {
@@ -171,33 +172,178 @@ final class ProfileEditorUITests: XCTestCase {
         XCTAssertFalse(repair.exists)
     }
 
+    @MainActor func testSignInEyeRetainsInputAndMasksBeforeAuthentication() {
+        let app=XCUIApplication()
+        app.launchArguments=["--giver-preview","--giver-preview-login-eye"]
+        app.launch()
+        let masked=app.secureTextFields["sign-in-password"].firstMatch
+        let visible=app.textFields["sign-in-password"].firstMatch
+        let eye=app.buttons["sign-in-password-eye"].firstMatch
+        let login=app.textFields["Email or @username"].firstMatch
+        let submit=app.buttons["Sign in"].firstMatch
+        XCTAssertTrue(masked.waitForExistence(timeout:20))
+        XCTAssertTrue(eye.exists);XCTAssertEqual(eye.label,"Show password")
+        XCTAssertGreaterThanOrEqual(eye.frame.width,44);XCTAssertGreaterThanOrEqual(eye.frame.height,44)
+        login.tap();login.typeText("testviewer")
+        masked.tap();masked.typeText("wrong synthetic login password")
+        eye.tap();XCTAssertTrue(visible.waitForExistence(timeout:5));XCTAssertEqual(visible.value as? String,"wrong synthetic login password");XCTAssertEqual(eye.label,"Hide password")
+        // Subsequent typing while revealed must not discard existing text.
+        visible.typeText("x");XCTAssertEqual(visible.value as? String,"wrong synthetic login passwordx")
+        visible.typeText(XCUIKeyboardKey.delete.rawValue);XCTAssertEqual(visible.value as? String,"wrong synthetic login password")
+        eye.tap();XCTAssertTrue(masked.waitForExistence(timeout:5));XCTAssertEqual(eye.label,"Show password")
+        eye.tap();XCTAssertTrue(visible.waitForExistence(timeout:5));XCTAssertEqual(visible.value as? String,"wrong synthetic login password")
+        for _ in 0..<3 where !submit.isHittable { app.swipeUp() }
+        submit.tap()
+        let error=app.alerts.firstMatch
+        XCTAssertTrue(error.waitForExistence(timeout:15));XCTAssertTrue(error.staticTexts["Those sign-in details did not match."].exists)
+        error.buttons["OK"].tap()
+        XCTAssertTrue(masked.waitForExistence(timeout:10));XCTAssertEqual(eye.label,"Show password")
+        for _ in 0..<3 where !eye.isHittable { app.swipeDown() }
+        eye.tap();XCTAssertTrue(visible.waitForExistence(timeout:5));XCTAssertEqual(visible.value as? String,"wrong synthetic login password")
+        visible.coordinate(withNormalizedOffset:CGVector(dx:0.98,dy:0.5)).tap();visible.typeText(String(repeating:XCUIKeyboardKey.delete.rawValue,count:"wrong synthetic login password".count)+"valid synthetic login password")
+        XCTAssertEqual(visible.value as? String,"valid synthetic login password")
+        eye.tap();XCTAssertTrue(masked.waitForExistence(timeout:5));eye.tap();XCTAssertTrue(visible.waitForExistence(timeout:5))
+        XCTAssertEqual(visible.value as? String,"valid synthetic login password")
+        for _ in 0..<3 where !submit.isHittable { app.swipeUp() }
+        submit.tap();XCTAssertTrue(app.buttons["Your profile"].waitForExistence(timeout:20))
+    }
+    // SwiftUI Forms virtualize off-screen rows. An isHittable query on an
+    // identifier with no valid visible frame can itself fail XCTest. Scroll
+    // the actual visible form rather than a fixed header or horizontal nav.
+    @MainActor private func deletionControlVisible(_ control: XCUIElement, in app: XCUIApplication,
+                                                   requireHittable: Bool = true) -> Bool {
+        guard control.exists else { return false }
+        let rect = control.frame
+        let window = app.frame
+        guard !rect.isNull, !rect.isInfinite, !rect.isEmpty,
+              rect.midX.isFinite, rect.midY.isFinite,
+              window.insetBy(dx: 2, dy: 2).contains(CGPoint(x: rect.midX, y: rect.midY)) else { return false }
+        return !requireHittable || control.isHittable
+    }
+
+    @MainActor private func revealDeletionControl(_ control: XCUIElement, in app: XCUIApplication,
+                                                  towardTop: Bool = false, requireHittable: Bool = true) -> Bool {
+        for attempt in 0...6 {
+            if deletionControlVisible(control, in: app, requireHittable: requireHittable) { return true }
+            if attempt == 6 { break }
+            let candidates = app.collectionViews.allElementsBoundByIndex + app.tables.allElementsBoundByIndex + app.scrollViews.allElementsBoundByIndex
+            let visibleForms = candidates.filter { item in
+                guard item.exists else { return false }
+                let rect = item.frame
+                return rect.height >= app.frame.height * 0.25 &&
+                    deletionControlVisible(item, in: app)
+            }
+            let form = visibleForms.max { a, b in a.frame.width * a.frame.height < b.frame.width * b.frame.height }
+            if let form {
+                if towardTop { form.swipeDown() } else { form.swipeUp() }
+            } else {
+                if towardTop { app.swipeDown() } else { app.swipeUp() }
+            }
+        }
+        return false
+    }
+
+    // The actual confirmation checkbox has a full-width 44pt hit area.
+    // Read its accessible state after an explicit tap, never assume it toggled.
+    @MainActor private func setDeletionConfirmation(_ control: XCUIElement, to enabled: Bool,
+                                                     in app: XCUIApplication, towardTop: Bool = false) -> Bool {
+        guard revealDeletionControl(control, in: app, towardTop: towardTop) else { return false }
+        let expected = enabled ? "Confirmed" : "Not confirmed"
+        if control.value as? String == expected { return true }
+        control.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        let updated = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", expected), object: control)
+        return XCTWaiter.wait(for: [updated], timeout: 5) == .completed
+    }
+
+    @MainActor private func dismissDeletionKeyboard(_ password: XCUIElement, in app: XCUIApplication) {
+        let done = app.buttons["account-deletion-keyboard-done"].firstMatch
+        if deletionControlVisible(done, in: app) { done.tap() }
+        else { password.typeText("\n") } // Done only clears focus; never submits deletion.
+    }
+
     @MainActor func testAccountDeletionRequiresPasswordAndConfirmation() {
+        XCUIDevice.shared.orientation = .portrait
         for restricted in [false,true] {
-            let app=XCUIApplication()
-            app.launchArguments=["--giver-preview","--giver-preview-account-deletion",restricted ? "--giver-preview-ineligible" : "--giver-preview-privacy"]
+            let app = XCUIApplication()
+            app.launchArguments = ["--giver-preview","--giver-preview-account-deletion",restricted ? "--giver-preview-ineligible" : "--giver-preview-privacy"]
             app.launch()
-            let delete=app.buttons["Delete account"].firstMatch
-            for _ in 0..<8 where !delete.isHittable { app.swipeUp() }
-            XCTAssertTrue(delete.waitForExistence(timeout:20));delete.tap()
-            let password=app.secureTextFields["account-deletion-password"].firstMatch
-            XCTAssertTrue(password.waitForExistence(timeout:15))
-            let confirmed=app.switches["account-deletion-confirmed"].firstMatch, submit=app.buttons["account-deletion-submit"].firstMatch
-            for _ in 0..<3 where !submit.exists {app.swipeUp()}
+            let page = app.navigationBars[restricted ? "Giv’er" : "Privacy & Security"].firstMatch
+            guard page.waitForExistence(timeout: 35) else { XCTFail("Account settings did not load."); return }
+            let delete = app.buttons["account-deletion-open"].firstMatch
+            guard revealDeletionControl(delete, in: app) else { XCTFail("The real account deletion entry is not visible and tappable."); return }
+            XCTAssertGreaterThanOrEqual(delete.frame.height, 44)
+            delete.tap()
+            let password = app.secureTextFields["account-deletion-password"].firstMatch
+            let confirmed = app.buttons["account-deletion-confirmed"].firstMatch
+            let submit = app.buttons["account-deletion-submit"].firstMatch
+            let cancel = app.buttons["Cancel"].firstMatch
+            guard password.waitForExistence(timeout: 15) else { XCTFail("Password confirmation did not open."); return }
+
+            // Confirmation alone is insufficient.
+            guard revealDeletionControl(confirmed, in: app) else { XCTFail("Confirmation checkbox is not reachable."); return }
+            XCTAssertGreaterThanOrEqual(confirmed.frame.height, 44)
+            XCTAssertEqual(confirmed.label, "I understand this permanently deletes my account.")
+            XCTAssertEqual(confirmed.value as? String, "Not confirmed")
+            guard setDeletionConfirmation(confirmed, to: true, in: app) else { XCTFail("The actual confirmation checkbox did not turn on."); return }
+            XCTAssertEqual(confirmed.value as? String, "Confirmed")
+            guard revealDeletionControl(submit, in: app, requireHittable: false) else { XCTFail("Guarded submit is not reachable."); return }
             XCTAssertFalse(submit.isEnabled)
-            if !password.isHittable { app.swipeDown() };password.tap();password.typeText("valid synthetic deletion password")
+            guard revealDeletionControl(confirmed, in: app, towardTop: true) else { XCTFail("Confirmation checkbox is not reachable."); return }
+            guard setDeletionConfirmation(confirmed, to: false, in: app, towardTop: true) else { XCTFail("The actual confirmation checkbox did not turn off."); return }
+            XCTAssertEqual(confirmed.value as? String, "Not confirmed")
+
+            // Password alone is insufficient, and cancel must discard it.
+            guard revealDeletionControl(password, in: app, towardTop: true) else { XCTFail("Password field is not reachable."); return }
+            password.tap(); password.typeText("valid synthetic deletion password")
+            dismissDeletionKeyboard(password, in: app)
+            guard revealDeletionControl(submit, in: app, requireHittable: false) else { XCTFail("Guarded submit is not reachable."); return }
             XCTAssertFalse(submit.isEnabled)
-            let cancel=app.buttons["Cancel"].firstMatch;cancel.tap()
-            for _ in 0..<8 where !delete.isHittable {app.swipeUp()};delete.tap()
-            XCTAssertTrue(password.waitForExistence(timeout:15));XCTAssertFalse(submit.isEnabled)
-            password.tap();password.typeText("wrong synthetic deletion password")
-            for _ in 0..<4 where !confirmed.isHittable {app.swipeUp()}
-            confirmed.coordinate(withNormalizedOffset:CGVector(dx:0.92,dy:0.5)).tap()
-            for _ in 0..<4 where !submit.isHittable {app.swipeUp()};XCTAssertTrue(submit.isEnabled);submit.tap()
-            XCTAssertTrue(app.staticTexts["account-deletion-error"].waitForExistence(timeout:15));XCTAssertFalse(submit.isEnabled)
-            for _ in 0..<4 where !password.isHittable {app.swipeDown()};password.tap();password.typeText("valid synthetic deletion password")
-            for _ in 0..<4 where !confirmed.isHittable {app.swipeUp()};confirmed.coordinate(withNormalizedOffset:CGVector(dx:0.92,dy:0.5)).tap()
-            for _ in 0..<4 where !submit.isHittable {app.swipeUp()};XCTAssertTrue(submit.isEnabled);submit.tap()
-            XCTAssertTrue(app.buttons["Sign in"].waitForExistence(timeout:20))
+            guard deletionControlVisible(cancel, in: app) else { XCTFail("Cancel is not reachable."); return }
+            cancel.tap()
+            guard revealDeletionControl(delete, in: app, towardTop: true) else { XCTFail("Account controls not restored after cancellation."); return }
+            delete.tap()
+            guard password.waitForExistence(timeout: 15) else { XCTFail("Confirmation did not reopen."); return }
+            guard revealDeletionControl(confirmed, in: app) else { XCTFail("Confirmation checkbox is not reachable."); return }
+            XCTAssertEqual(confirmed.value as? String, "Not confirmed")
+            guard setDeletionConfirmation(confirmed, to: true, in: app) else { XCTFail("Confirmation checkbox did not turn on."); return }
+            guard revealDeletionControl(submit, in: app, requireHittable: false) else { XCTFail("Guarded submit is not reachable."); return }
+            XCTAssertFalse(submit.isEnabled, "Cancel must discard the previous password, even when confirming again.")
+            guard setDeletionConfirmation(confirmed, to: false, in: app, towardTop: true) else { XCTFail("Confirmation checkbox did not turn off."); return }
+
+            // Wrong password keeps the account active and clears confirmation.
+            guard revealDeletionControl(password, in: app, towardTop: true) else { XCTFail("Password field is not reachable."); return }
+            password.tap(); password.typeText("wrong synthetic deletion password")
+            dismissDeletionKeyboard(password, in: app)
+            guard revealDeletionControl(confirmed, in: app) else { XCTFail("Confirmation checkbox is not reachable."); return }
+            XCTAssertEqual(confirmed.value as? String, "Not confirmed")
+            guard setDeletionConfirmation(confirmed, to: true, in: app) else { XCTFail("The actual confirmation checkbox did not turn on."); return }
+            XCTAssertEqual(confirmed.value as? String, "Confirmed")
+            guard revealDeletionControl(submit, in: app) else { XCTFail("Guarded submit is not tappable with both inputs."); return }
+            XCTAssertTrue(submit.isEnabled)
+            submit.tap()
+            let error = app.staticTexts["account-deletion-error"].firstMatch
+            guard error.waitForExistence(timeout: 15) || revealDeletionControl(error, in: app, towardTop: true, requireHittable: false) else { XCTFail("Wrong password did not produce an error on the confirmation screen."); return }
+            guard revealDeletionControl(submit, in: app, requireHittable: false) else { XCTFail("Submit not restored after wrong password."); return }
+            XCTAssertFalse(submit.isEnabled)
+            guard revealDeletionControl(confirmed, in: app, towardTop: true) else { XCTFail("Confirmation checkbox not restored."); return }
+            XCTAssertEqual(confirmed.value as? String, "Not confirmed")
+            guard setDeletionConfirmation(confirmed, to: true, in: app, towardTop: true) else { XCTFail("Confirmation checkbox did not turn on."); return }
+            guard revealDeletionControl(submit, in: app, requireHittable: false) else { XCTFail("Guarded submit is not reachable."); return }
+            XCTAssertFalse(submit.isEnabled, "Wrong password must clear the previous entry, even when confirming again.")
+            guard setDeletionConfirmation(confirmed, to: false, in: app, towardTop: true) else { XCTFail("Confirmation checkbox did not turn off."); return }
+
+            // Only the correct password plus fresh explicit confirmation deletes.
+            guard revealDeletionControl(password, in: app, towardTop: true) else { XCTFail("Password field is not reachable after failure."); return }
+            password.tap(); password.typeText("valid synthetic deletion password")
+            dismissDeletionKeyboard(password, in: app)
+            guard revealDeletionControl(confirmed, in: app) else { XCTFail("Confirmation checkbox is not reachable."); return }
+            XCTAssertEqual(confirmed.value as? String, "Not confirmed")
+            guard setDeletionConfirmation(confirmed, to: true, in: app) else { XCTFail("The actual confirmation checkbox did not turn on."); return }
+            XCTAssertEqual(confirmed.value as? String, "Confirmed")
+            guard revealDeletionControl(submit, in: app) else { XCTFail("Guarded submit is not tappable with both inputs."); return }
+            XCTAssertTrue(submit.isEnabled)
+            submit.tap()
+            XCTAssertTrue(app.buttons["Sign in"].waitForExistence(timeout: 20))
             app.terminate()
         }
     }
@@ -273,8 +419,25 @@ final class ProfileEditorUITests: XCTestCase {
         XCTAssertTrue(reply.waitForExistence(timeout:10))
         // XCTest can scroll this exact editor into the discussion viewport.
         reply.tap();reply.typeText("A synthetic Jukebox reply")
+        XCTAssertEqual(reply.value as? String, "A synthetic Jukebox reply")
+        // Use the visible native keyboard accessory. It only dismisses
+        // the draft keyboard and does not publish or alter the typed reply.
+        let keyboard = app.keyboards.firstMatch
+        if keyboard.exists {
+            let done = app.buttons.matching(NSPredicate(format: "identifier == %@ OR label == %@", "inline-reply-keyboard-done", "Done typing")).firstMatch
+            guard done.waitForExistence(timeout: 10), deletionControlVisible(done, in: app) else { XCTFail("The actual inline reply keyboard dismissal is not reachable."); return }
+            done.tap()
+            XCTAssertTrue(keyboard.waitForNonExistence(timeout: 10))
+        }
         let publish=app.buttons["publish-public-draft"].firstMatch
-        XCTAssertTrue(publish.waitForExistence(timeout:10) && publish.isEnabled)
+        // The player is pinned in the upper viewport. Scroll only within the
+        // actual lower discussion, not the app center or the pinned web view.
+        for _ in 0..<6 {
+            if deletionControlVisible(publish, in: app) { break }
+            roomBottom.press(forDuration: 0.08, thenDragTo: roomTop)
+        }
+        guard deletionControlVisible(publish, in: app), publish.isEnabled else { XCTFail("Jukebox Full Send is not visibly enabled."); return }
+        XCTAssertTrue(player.exists && player.isHittable)
         publish.tap()
         let posted=app.staticTexts.containing(NSPredicate(format:"label CONTAINS %@","A synthetic Jukebox reply")).firstMatch
         XCTAssertTrue(posted.waitForExistence(timeout:20))

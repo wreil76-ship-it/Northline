@@ -8,6 +8,7 @@ struct MentionTextEditor: UIViewRepresentable {
     @Binding var selection: NSRange
     let label: String
     var enabled: Bool
+    var showsDoneAccessory: Bool = false
 
     func makeUIView(context: Context) -> UITextView {
         let view = UITextView()
@@ -20,6 +21,18 @@ struct MentionTextEditor: UIViewRepresentable {
         view.text = text
         view.selectedRange = selection
         view.delegate = context.coordinator
+        context.coordinator.editor = view
+        if showsDoneAccessory {
+            // Inline replies can sit below a pinned player. Give the user a
+            // reliable way to dismiss only this draft keyboard without posting.
+            let toolbar = UIToolbar()
+            let done = UIBarButtonItem(title: "Done typing", style: .done,
+                target: context.coordinator, action: #selector(Coordinator.dismissKeyboard))
+            done.accessibilityIdentifier = "inline-reply-keyboard-done"
+            toolbar.items = [UIBarButtonItem(barButtonSystemItem: .flexibleSpace, target: nil, action: nil), done]
+            toolbar.sizeToFit()
+            view.inputAccessoryView = toolbar
+        }
         return view
     }
 
@@ -39,8 +52,10 @@ struct MentionTextEditor: UIViewRepresentable {
 
     final class Coordinator: NSObject, UITextViewDelegate {
         var parent: MentionTextEditor
+        weak var editor: UITextView?
         var setting = false
         init(_ parent: MentionTextEditor) { self.parent = parent }
+        @MainActor @objc func dismissKeyboard() { editor?.resignFirstResponder() }
         func textViewDidChange(_ textView: UITextView) {
             guard !setting else { return }
             parent.text = textView.text ?? ""

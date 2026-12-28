@@ -26,6 +26,18 @@ struct GiverAgeScreen: View {
                     Text("Account controls remain available. If you made a mistake or have reached the eligible age, contact support.")
                 }
             }
+            Section("Account data") {
+                Button(role: .destructive) { showDelete = true } label: {
+                    Text("Delete account")
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityIdentifier("account-deletion-open")
+                .accessibilityHint("Opens password confirmation. No account is deleted yet.")
+                .disabled(busy)
+                Text("Requires your current password and a separate confirmation.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
             Section("Account controls") {
                 Button("Account recovery") { showRecovery = true }
                 Text("Regenerate your recovery codes if you reset your password or lost the old ones. This invalidates the previous set.")
@@ -42,7 +54,6 @@ struct GiverAgeScreen: View {
                 Link("Download your data on the website", destination: URL(string:"https://joingiver.ca")!)
                 Link("Contact Giv’er Support", destination: URL(string:"https://joingiver.ca/support")!)
                 Link("Privacy & Safety Charter", destination: URL(string:"https://joingiver.ca/charter")!)
-                Button("Delete account", role: .destructive) { showDelete = true }.disabled(busy)
                 Button("Sign out", role: .destructive) {
                     busy = true
                     Task {

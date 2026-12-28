@@ -248,6 +248,61 @@ struct GiverRoot: View {
     }
 }
 
+// A single native field keeps Password AutoFill, first responder and typed value
+// intact when the user deliberately reveals or masks the sign-in password.
+private struct SignInPasswordField: UIViewRepresentable {
+    @Environment(\.isEnabled) private var isEnabled
+    @Binding var text: String
+    var visible: Bool
+    final class Coordinator: NSObject {
+        var binding: Binding<String>
+        init(_ binding: Binding<String>) { self.binding = binding }
+        @objc func changed(_ field: UITextField) { binding.wrappedValue = field.text ?? "" }
+    }
+    func makeCoordinator() -> Coordinator { Coordinator($text) }
+    func makeUIView(context: Context) -> UITextField {
+        let field = UITextField()
+        field.placeholder = "Password"
+        field.accessibilityLabel = "Password"
+        field.accessibilityIdentifier = "sign-in-password"
+        field.textContentType = .password
+        field.isSecureTextEntry = true
+        field.autocorrectionType = .no
+        field.autocapitalizationType = .none
+        field.spellCheckingType = .no
+        field.clearsOnBeginEditing = false
+        field.font = .preferredFont(forTextStyle: .body)
+        field.adjustsFontForContentSizeCategory = true
+        field.textColor = .label
+        field.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        field.addTarget(context.coordinator, action: #selector(Coordinator.changed(_:)), for: .editingChanged)
+        return field
+    }
+    func updateUIView(_ field: UITextField, context: Context) {
+        context.coordinator.binding = $text
+        field.isEnabled = isEnabled
+        let secure = !visible
+        if field.isSecureTextEntry != secure {
+            let begin = field.selectedTextRange.map { field.offset(from: field.beginningOfDocument, to: $0.start) }
+            let end = field.selectedTextRange.map { field.offset(from: field.beginningOfDocument, to: $0.end) }
+            let value = field.text ?? text
+            field.isSecureTextEntry = secure
+            // Reset native glyph state: UIKit can otherwise clear text on the
+            // first keystroke following an isSecureTextEntry transition.
+            field.text = nil
+            field.text = value
+            if let begin, let end,
+               let start = field.position(from: field.beginningOfDocument, offset: begin),
+               let finish = field.position(from: field.beginningOfDocument, offset: end) {
+                field.selectedTextRange = field.textRange(from: start, to: finish)
+            }
+        } else if field.text != text {
+            field.text = text
+        }
+    }
+}
+
 struct SignInScreen: View {
     @ObservedObject var model: AppModel
     @State private var login = ""
@@ -255,6 +310,8 @@ struct SignInScreen: View {
     @State private var waiting = false
     @State private var showRecovery = false
     @State private var showFeedback = false
+    @State private var passwordVisible = false
+    @Environment(\.scenePhase) private var signInScenePhase
 
     var body: some View {
         NavigationStack {
@@ -270,13 +327,29 @@ struct SignInScreen: View {
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                     Text("Your username works with or without @.").font(.caption).foregroundStyle(.secondary)
-                    SecureField("Password", text: $password).textContentType(.password)
+                    HStack(spacing: 8) {
+                        SignInPasswordField(text: $password, visible: passwordVisible)
+                            .frame(minHeight: 44)
+                        Button {
+                            passwordVisible.toggle()
+                        } label: {
+                            Image(systemName: passwordVisible ? "eye.slash" : "eye")
+                                .font(.system(size: 21))
+                                .frame(width: 48, height: 48)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.borderless)
+                        .accessibilityLabel(passwordVisible ? "Hide password" : "Show password")
+                        .accessibilityIdentifier("sign-in-password-eye")
+                    }
                     Button(waiting ? "Signing in…" : "Sign in") {
+                        passwordVisible = false
+                        let enteredLogin = login, enteredPassword = password
                         waiting = true
                         Task {
                             defer { waiting = false }
                             do {
-                                let member = try await model.api.signIn(login: login, password: password)
+                                let member = try await model.api.signIn(login: enteredLogin, password: enteredPassword)
                                 password = ""
                                 model.member = member
                             } catch { model.present(error) }
@@ -308,6 +381,8 @@ struct SignInScreen: View {
                     Button("Send feedback or report an app bug") { showFeedback = true }
                 }
             }.navigationTitle("Giv’er")
+                .onDisappear { passwordVisible = false }
+                .onChange(of: signInScenePhase) { _, phase in if phase != .active { passwordVisible = false } }
                 .navigationDestination(isPresented: $showRecovery) { EmailRecoveryScreen(model: model) }
                 .navigationDestination(isPresented: $showFeedback) { FeedbackScreen() }
                 .task {
@@ -1802,7 +1877,8 @@ struct ComposeScreen: View {
                         }
                     }
                     MentionTextEditor(text: $bodyText, selection: $mentionSelection,
-                                      label: replyToId == nil ? "Post text" : "Reply text", enabled: !waiting)
+                                      label: replyToId == nil ? "Post text" : "Reply text", enabled: !waiting,
+                                      showsDoneAccessory: inlineCancel != nil)
                         .frame(height: inlineCancel == nil ? 125 : 94)
                         .padding(8).overlay(RoundedRectangle(cornerRadius: 12).stroke(GiverColors.line))
                     if !mentionQuery.isEmpty, mentionResultQuery == mentionQuery, !mentionPeople.isEmpty {
@@ -1895,9 +1971,14 @@ struct ComposeScreen: View {
                         Text("This may include personal information (" + piiFlags.map { $0 == "phone" ? "possible phone number" : $0 == "sin" ? "possible SIN-like number" : "possible street address" }.joined(separator:", ") + "). Publishing it can put someone at risk. Edit the post or confirm only if safe to share.").font(.caption).foregroundStyle(GiverColors.warning)
                         Button("Confirm and publish",role:.destructive) { submit(confirmPii:true) }.buttonStyle(.bordered).accessibilityIdentifier("confirm-pii-publish").disabled(waiting || preparingMedia || privateShareBlocked)
                     }
-                    Button { submit() } label: { GiverPill(title: waiting ? "Posting…" : "Full Send", selected: true).frame(maxWidth: .infinity, alignment: .trailing) }
-                        .accessibilityIdentifier("publish-public-draft")
-                        .disabled(waiting || preparingMedia || privateShareBlocked || (bodyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && photoData.isEmpty && videoData == nil && selectedGIF == nil && quoteOfId == nil))
+                    // Keep the visible trailing pill itself as the accessible
+                    // button; blank layout space is not a publish hit target.
+                    HStack {
+                        Spacer(minLength: 0)
+                        Button { submit() } label: { GiverPill(title: waiting ? "Posting…" : "Full Send", selected: true) }
+                            .accessibilityIdentifier("publish-public-draft")
+                            .disabled(waiting || preparingMedia || privateShareBlocked || (bodyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && photoData.isEmpty && videoData == nil && selectedGIF == nil && quoteOfId == nil))
+                    }
         }.padding(inlineCancel == nil ? 18 : 10).disabled(waiting)
             .background(GiverColors.bg, in: RoundedRectangle(cornerRadius: 12))
     }
@@ -3755,6 +3836,20 @@ struct AccountScreen: View {
                     }
                 }
             }
+            // Keep account deletion discoverable without scrolling through all
+            // privacy preferences. This row only opens the protected confirmation.
+            Section("Account data") {
+                Button(role: .destructive) { showDelete = true } label: {
+                    Text("Delete account")
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityIdentifier("account-deletion-open")
+                .accessibilityHint("Opens password confirmation. No account is deleted yet.")
+                .disabled(waiting)
+                Text("Requires your current password and a separate confirmation.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
             if model.member?.isAdmin == true {
                 Section("Owner tools") {
                     NavigationLink { AdminScreen(model: model) } label: { Label("Admin", systemImage: "shield.lefthalf.filled") }
@@ -3801,9 +3896,6 @@ struct AccountScreen: View {
                 Link("Privacy & Safety Charter", destination: URL(string: "https://joingiver.ca/charter")!)
                 Link("Contact Giv’er support", destination: URL(string: "mailto:wreil76@gmail.com")!)
                 NavigationLink("Send feedback or report an app bug") { FeedbackScreen() }
-            }
-            Section("Account data") {
-                Button("Delete account", role: .destructive) { showDelete = true }.disabled(waiting)
             }
         }.navigationTitle("Privacy & Security")
             .sheet(isPresented: $showDelete) { DeleteAccountScreen(model: model, member: member) }
@@ -4411,11 +4503,12 @@ struct DeleteAccountScreen: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
     @State private var password = ""
+    @FocusState private var passwordFocused: Bool
     @State private var confirmed = false
     @State private var waiting = false
     @State private var errorText: String?
 
-    private func clearConfirmation() { password = ""; confirmed = false }
+    private func clearConfirmation() { passwordFocused = false; password = ""; confirmed = false }
 
     var body: some View {
         NavigationStack {
@@ -4424,10 +4517,30 @@ struct DeleteAccountScreen: View {
                     Text("This deletes your account, posts, messages, sessions and related records from the active service on both iPhone and the web. Other members’ reports may retain selected evidence for safety or legal reasons, and protected backups may persist. You can’t undo account deletion.")
                     SecureField("Current account password",text:$password).textContentType(.password)
                         .accessibilityIdentifier("account-deletion-password").disabled(waiting)
-                    Toggle("I understand this permanently deletes my account.",isOn:$confirmed)
-                        .accessibilityIdentifier("account-deletion-confirmed").disabled(waiting)
-                    Link("Forgot your password?",destination:URL(string:"https://joingiver.ca/reset-password")!)
-                    Link("Account deletion support",destination:URL(string:"https://joingiver.ca/support")!)
+                        .focused($passwordFocused).submitLabel(.done)
+                        .onSubmit { passwordFocused = false }
+                    // Use one explicit, fully tappable confirmation checkbox.
+                    // The password guard and destructive submit remain separate.
+                    Button {
+                        confirmed.toggle()
+                    } label: {
+                        HStack(alignment: .center, spacing: 12) {
+                            Image(systemName: confirmed ? "checkmark.square.fill" : "square")
+                                .font(.system(size: 24))
+                                .foregroundStyle(confirmed ? GiverColors.accent : Color.secondary)
+                                .accessibilityHidden(true)
+                            Text("I understand this permanently deletes my account.")
+                                .foregroundStyle(.primary)
+                            Spacer(minLength: 0)
+                        }
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("I understand this permanently deletes my account.")
+                    .accessibilityValue(confirmed ? "Confirmed" : "Not confirmed")
+                    .accessibilityIdentifier("account-deletion-confirmed")
+                    .disabled(waiting)
                     if let errorText { Text(errorText).foregroundStyle(.red).accessibilityIdentifier("account-deletion-error") }
                 }
                 Section {
@@ -4449,9 +4562,19 @@ struct DeleteAccountScreen: View {
                         }
                     }.accessibilityIdentifier("account-deletion-submit").disabled(waiting || !confirmed || password.isEmpty || password.utf16.count > 128)
                 }
+                Section("Help") {
+                    Link("Forgot your password?",destination:URL(string:"https://joingiver.ca/reset-password")!)
+                    Link("Account deletion support",destination:URL(string:"https://joingiver.ca/support")!)
+                }
             }.navigationTitle("Delete account").navigationBarTitleDisplayMode(.inline)
+                .scrollDismissesKeyboard(.interactively)
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) { Button("Cancel") { clearConfirmation(); dismiss() }.disabled(waiting) }
+                    ToolbarItemGroup(placement: .keyboard) {
+                        Spacer()
+                        Button("Done") { passwordFocused = false }
+                            .accessibilityIdentifier("account-deletion-keyboard-done")
+                    }
                 }.interactiveDismissDisabled(waiting)
                 .onDisappear { clearConfirmation() }
                 .onChange(of:scenePhase) { _, phase in if phase == .background { clearConfirmation() } }
@@ -4470,6 +4593,7 @@ final class GiverPreviewProtocol: URLProtocol, @unchecked Sendable {
     private static var previewKeywords:[[String:String]] = []
     private static var previewMusicReply=false
     private static var previewDeleted=false
+    private static var previewLoginSignedIn=false
     private static var previewReaction: String? = ProcessInfo.processInfo.arguments.contains("--giver-preview-reaction-unknown") ? "future-kind" : nil
     private static func reactionFixture(_ post: [String:Any], mutate: Bool = false, selection: String? = nil) -> [String:Any] {
         profileLock.lock(); defer { profileLock.unlock() }
@@ -4669,9 +4793,16 @@ final class GiverPreviewProtocol: URLProtocol, @unchecked Sendable {
             } else {
                 Self.profileLock.lock(); Self.previewDeleted=true; Self.profileLock.unlock(); data=["ok":true]
             }
+        case "/api/auth/login" where ProcessInfo.processInfo.arguments.contains("--giver-preview-login-eye"):
+            let input=(try? JSONSerialization.jsonObject(with:requestBytes()) as? [String:Any]) ?? [:]
+            if request.httpMethod=="POST", Set(input.keys)==Set(["login","password"]),
+               input["login"] as? String=="testviewer",input["password"] as? String=="valid synthetic login password" {
+                Self.profileLock.lock(); Self.previewLoginSignedIn=true;Self.profileLock.unlock()
+                data=["ok":true]
+            } else { status=401;data=["error":"Those sign-in details did not match."] }
         case "/api/me":
-            Self.profileLock.lock(); let deleted=Self.previewDeleted; Self.profileLock.unlock()
-            let signedOut = deleted || ProcessInfo.processInfo.arguments.contains("--giver-preview-recovery") || ProcessInfo.processInfo.arguments.contains("--giver-preview-feedback")
+            Self.profileLock.lock(); let deleted=Self.previewDeleted;let loginSignedIn=Self.previewLoginSignedIn; Self.profileLock.unlock()
+            let signedOut = deleted || (ProcessInfo.processInfo.arguments.contains("--giver-preview-login-eye") && !loginSignedIn) || ProcessInfo.processInfo.arguments.contains("--giver-preview-recovery") || ProcessInfo.processInfo.arguments.contains("--giver-preview-feedback")
             data = ["user": signedOut ? NSNull() as Any : owner as Any, "csrf":"fixture-only"]
         case "/api/tiktok/resolve-share", "/api/facebook/resolve-share":
             data = ["url":NSNull()]
