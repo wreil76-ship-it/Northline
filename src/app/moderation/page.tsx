@@ -26,6 +26,7 @@ type QueueItem = {
   post_id: string | null;
   post_removed: boolean | null;
   media_id: string | null;
+  community_gif_id?:string|null;
   extra_photo_ids?: string[];
   media_mime: string | null;
   message_evidence: string | null;
@@ -57,10 +58,11 @@ export default function ModerationPage() {
   const [counts, setCounts] = useState<Counts | null>(null);
   const [refresh, setRefresh] = useState(0);
   const [busy, setBusy] = useState(false);
+  const [gifPreview,setGifPreview]=useState<string|null>(null);
 
   useEffect(() => {
     let cancelled = false;
-    setReports([]);
+    setReports([]);setGifPreview(null);
     setLoaded(false);
     setHasMore(false);
     if (!canReview) { setNotes({}); setCounts(null); return; }
@@ -84,7 +86,7 @@ export default function ModerationPage() {
 
   async function act(id: string, action: string) {
     if (busy) return;
-    if (["remove", "suspend"].includes(action) && !window.confirm(action === "remove" ? "Remove this reported post?" : "Suspend this reported account?")) return;
+    if (["remove", "suspend"].includes(action) && !window.confirm(action === "remove" ? "Remove this reported item?" : "Suspend this reported account?")) return;
     setError("");
     setBusy(true);
     try {
@@ -156,11 +158,12 @@ export default function ModerationPage() {
           </div>
           <p className="small muted">{report.target_type} report{report.target_handle ? " · target @" + report.target_handle : ""} · {readableDate(report.created_at)}</p>
           <details className="small muted"><summary>Reporter (staff only)</summary>@{report.reporter_handle}</details>
-          <p>{report.message_evidence ? "Reported direct message" : report.post_body || (report.post_id ? "Reported post" : "Profile report")}</p>
+          <p>{report.message_evidence ? "Reported direct message" : report.target_type==="community_gif"?"Reported community GIF":report.post_body || (report.post_id ? "Reported post" : "Profile report")}</p>
           {report.edited_at ? <p className="small muted">Edited {readableDate(report.edited_at)}</p> : null}
           {report.post_edits?.length ? <details className="small muted"><summary>Earlier post text (staff only)</summary>
             {report.post_edits.map((edit, index) => <div key={index}><p>Replaced {readableDate(edit.replaced_at)}</p><p className="dm-body">{edit.body}</p></div>)}
           </details> : null}
+          {report.community_gif_id&&["open","reviewing"].includes(report.status)?gifPreview===report.id?<div><img className="media" src={"/api/community-gifs/"+encodeURIComponent(report.community_gif_id)+"?report="+encodeURIComponent(report.id)} alt="Reported community GIF"/><button className="ghost" onClick={()=>setGifPreview(null)}>Close preview</button></div>:<button className="ghost" onClick={()=>setGifPreview(report.id)}>Show reported GIF</button>:null}
           {report.media_id && !report.post_removed ? <div className="media"><PostAttachment id={report.media_id} reportId={report.id} kind={report.media_mime === "video/mp4" ? "video" : "image"} /></div> : null}
           {!report.post_removed ? report.extra_photo_ids?.map(id => <div className="media" key={id}><PostAttachment id={id} reportId={report.id} kind="image" /></div>) : null}
           {report.message_evidence ? <p className="dm-body">{report.message_evidence}</p> : null}
@@ -175,8 +178,8 @@ export default function ModerationPage() {
               </label>
               <div className="row">
                 <button className="ghost" disabled={busy || report.status === "reviewing"} onClick={() => act(report.id, "review")}>Mark reviewing</button>
-                {report.post_id ? <button className="ghost" disabled={busy} onClick={() => act(report.id, "hide")}>Hide post</button> : null}
-                {report.post_id ? <button className="danger" disabled={busy} onClick={() => act(report.id, "remove")}>Remove post</button> : null}
+                {report.post_id||report.community_gif_id ? <button className="ghost" disabled={busy} onClick={() => act(report.id, "hide")}>Hide {report.community_gif_id?"GIF":"post"}</button> : null}
+                {report.post_id||report.community_gif_id ? <button className="danger" disabled={busy} onClick={() => act(report.id, "remove")}>Remove {report.community_gif_id?"GIF":"post"}</button> : null}
                 <button className="ghost" disabled={busy || !report.target_handle || (notes[report.id] || "").trim().length < 4} onClick={() => act(report.id, "warn")}>Warn user</button>
                 <button className="danger" disabled={busy || !report.target_handle || (notes[report.id] || "").trim().length < 4} onClick={() => act(report.id, "suspend")}>Suspend account</button>
                 <button className="ghost" disabled={busy || (notes[report.id] || "").trim().length < 4} onClick={() => act(report.id, "dismiss")}>Dismiss</button>

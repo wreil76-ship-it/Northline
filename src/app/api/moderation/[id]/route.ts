@@ -30,10 +30,11 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
       status: string;
       category: string;
       message_id: string|null;
-    }>("select id, target_post_id, target_user_id, status, category, message_id from reports where id = $1 for update", [id]);
+      community_gif_media_id:string|null;
+    }>("select id, target_post_id, target_user_id, status, category, message_id,community_gif_media_id from reports where id = $1 for update", [id]);
     if (!report) return error("Report not found.", 404);
     if(report.category!==CHILD_SAFETY_REPORT_CATEGORY){
-      const [held]=await query("select 1 where exists(select 1 from posts where id=$1 and safety_quarantined) or exists(select 1 from direct_messages where id=$2 and safety_quarantined)",[report.target_post_id,report.message_id]);
+      const [held]=await query("select 1 where exists(select 1 from posts where id=$1 and safety_quarantined) or exists(select 1 from direct_messages where id=$2 and safety_quarantined) or exists(select 1 from media where id=$3 and safety_quarantined) or exists(select 1 from community_gifs where media_id=$3 and safety_reported)",[report.target_post_id,report.message_id,report.community_gif_media_id]);
       if(held)return error("Report not found.",404);
     }
     if (report.category === CHILD_SAFETY_REPORT_CATEGORY) {
@@ -44,13 +45,18 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
       return error("This report is already closed. Refresh the queue.", 409);
     }
     if ((action === "warn" || action === "suspend") && !report.target_user_id) return error("Account no longer available for this report.", 404);
-    if ((action === "hide" || action === "remove") && !report.target_post_id) return error("Choose an account action for this report.", 400);
+    if ((action === "hide" || action === "remove") && !report.target_post_id && !report.community_gif_media_id) return error("Choose an account action for this report.", 400);
 
     if (action === "review") {
       await query("update reports set status = 'reviewing', moderator_id = $2 where id = $1", [id, session.user.id]);
       return json({ ok: true });
     }
 
+    if(action==="remove"&&report.community_gif_media_id)await query("delete from media where id=$1 and community_gif and not safety_quarantined",[report.community_gif_media_id]);
+    if(action==="hide"&&report.community_gif_media_id){
+      await query("update community_gifs set listed=false,credit=false,title='',tags='{}' where media_id=$1",[report.community_gif_media_id]);
+      await query("update media set review_status='rejected' where id=$1 and community_gif and not safety_quarantined",[report.community_gif_media_id]);
+    }
     if (action === "hide" && report.target_post_id) {
       await query("update posts set hidden = true where id = $1", [report.target_post_id]);
     }
@@ -71,9 +77,9 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
 
     const outcome =
       action === "remove"
-        ? "Post removed"
+        ? (report.community_gif_media_id?"GIF removed":"Post removed")
         : action === "hide"
-          ? "Post hidden"
+          ? (report.community_gif_media_id?"GIF hidden":"Post hidden")
           : action === "warn"
             ? "User warned"
             : action === "suspend"

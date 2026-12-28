@@ -207,7 +207,7 @@ export async function loadOpenReports(): Promise<AdminReport[]> {
      left join users target on target.id = r.target_user_id
      where r.status in ('open', 'reviewing') and r.category<>'child_safety'
        and not exists(select 1 from posts held where held.id=r.target_post_id and held.safety_quarantined)
-       and not exists(select 1 from direct_messages held where held.id=r.message_id and held.safety_quarantined)
+       and not exists(select 1 from direct_messages held where held.id=r.message_id and held.safety_quarantined) and not exists(select 1 from media held where held.id=r.community_gif_media_id and held.safety_quarantined) and not exists(select 1 from community_gifs cg where cg.media_id=r.community_gif_media_id and cg.safety_reported)
      order by r.created_at desc
      limit 50`,
   );
