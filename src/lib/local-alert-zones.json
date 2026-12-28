@@ -1,0 +1,2077 @@
+[
+  {
+    "id": "fea1-1939",
+    "province": "AB",
+    "name": "Airdrie - Cochrane - Olds - Sundre"
+  },
+  {
+    "id": "fea1-1910",
+    "province": "AB",
+    "name": "Banff National Park"
+  },
+  {
+    "id": "fea1-2063",
+    "province": "AB",
+    "name": "Bonnyville - St. Paul - Cold Lake - Lac La Biche"
+  },
+  {
+    "id": "fea1-1972",
+    "province": "AB",
+    "name": "Brooks - Strathmore - Vulcan"
+  },
+  {
+    "id": "fea1-1997",
+    "province": "AB",
+    "name": "Cardston - Fort Macleod - Magrath"
+  },
+  {
+    "id": "fea1-1961",
+    "province": "AB",
+    "name": "City of Calgary"
+  },
+  {
+    "id": "fea1-2140",
+    "province": "AB",
+    "name": "City of Edmonton - St. Albert - Sherwood Park"
+  },
+  {
+    "id": "fea1-1989",
+    "province": "AB",
+    "name": "Crowsnest Pass - Pincher Creek - Waterton Lakes Nat. Park"
+  },
+  {
+    "id": "fea1-2056",
+    "province": "AB",
+    "name": "Cypress Hills Provincial Park - Foremost"
+  },
+  {
+    "id": "fea1-2141",
+    "province": "AB",
+    "name": "Drayton Valley - Devon - Rimbey - Pigeon Lake"
+  },
+  {
+    "id": "fea1-1947",
+    "province": "AB",
+    "name": "Drumheller - Three Hills"
+  },
+  {
+    "id": "fea1-2236",
+    "province": "AB",
+    "name": "Fort Chipewyan - Wood Buffalo National Park"
+  },
+  {
+    "id": "fea1-2247",
+    "province": "AB",
+    "name": "Fort McMurray - Fort MacKay"
+  },
+  {
+    "id": "fea1-2128",
+    "province": "AB",
+    "name": "Fort Saskatchewan - Vegreville - Redwater - Smoky Lake"
+  },
+  {
+    "id": "fea1-2161",
+    "province": "AB",
+    "name": "Grande Prairie - Beaverlodge - Valleyview"
+  },
+  {
+    "id": "fea1-2020",
+    "province": "AB",
+    "name": "Hanna - Coronation - Oyen"
+  },
+  {
+    "id": "fea1-2196",
+    "province": "AB",
+    "name": "High Level - Rainbow Lake - Fort Vermilion - Mackenzie Hwy"
+  },
+  {
+    "id": "fea1-2171",
+    "province": "AB",
+    "name": "Hinton - Grande Cache"
+  },
+  {
+    "id": "fea1-1894",
+    "province": "AB",
+    "name": "Jasper National Park"
+  },
+  {
+    "id": "fea1-1915",
+    "province": "AB",
+    "name": "Kananaskis - Canmore"
+  },
+  {
+    "id": "fea1-2149",
+    "province": "AB",
+    "name": "Leduc - Camrose - Wetaskiwin - Tofield"
+  },
+  {
+    "id": "fea1-2006",
+    "province": "AB",
+    "name": "Lethbridge - Taber - Milk River"
+  },
+  {
+    "id": "fea1-2038",
+    "province": "AB",
+    "name": "Medicine Hat - Bow Island - Suffield"
+  },
+  {
+    "id": "fea1-1898",
+    "province": "AB",
+    "name": "Nordegg - Forestry Trunk Road Highway 734"
+  },
+  {
+    "id": "fea1-1962",
+    "province": "AB",
+    "name": "Okotoks - High River - Claresholm"
+  },
+  {
+    "id": "fea1-2209",
+    "province": "AB",
+    "name": "Peace River - Fairview - High Prairie - Manning"
+  },
+  {
+    "id": "fea1-1920",
+    "province": "AB",
+    "name": "Red Deer - Ponoka - Innisfail - Stettler"
+  },
+  {
+    "id": "fea1-1903",
+    "province": "AB",
+    "name": "Rocky Mountain House - Caroline"
+  },
+  {
+    "id": "fea1-2178",
+    "province": "AB",
+    "name": "Slave Lake"
+  },
+  {
+    "id": "fea1-2117",
+    "province": "AB",
+    "name": "Spruce Grove - Morinville - Mayerthorpe - Evansburg"
+  },
+  {
+    "id": "fea1-2227",
+    "province": "AB",
+    "name": "Wabasca - Peerless Lake - Gift Lake - Cadotte Lake"
+  },
+  {
+    "id": "fea1-2104",
+    "province": "AB",
+    "name": "Westlock - Barrhead - Athabasca"
+  },
+  {
+    "id": "fea1-2187",
+    "province": "AB",
+    "name": "Whitecourt - Edson - Fox Creek - Swan Hills"
+  },
+  {
+    "id": "fea1-2388",
+    "province": "BC",
+    "name": "100 Mile"
+  },
+  {
+    "id": "fea1-2370",
+    "province": "BC",
+    "name": "Arrow Lakes - Slocan Lake"
+  },
+  {
+    "id": "fea1-2420",
+    "province": "BC",
+    "name": "Atlin"
+  },
+  {
+    "id": "fea1-2394",
+    "province": "BC",
+    "name": "B.C. Peace River"
+  },
+  {
+    "id": "fea1-2371",
+    "province": "BC",
+    "name": "Boundary"
+  },
+  {
+    "id": "fea1-2800",
+    "province": "BC",
+    "name": "Bulkley Valley and the Lakes District"
+  },
+  {
+    "id": "fea1-2385",
+    "province": "BC",
+    "name": "Cariboo"
+  },
+  {
+    "id": "fea1-2320",
+    "province": "BC",
+    "name": "Central Coast - coastal sections"
+  },
+  {
+    "id": "fea1-2321",
+    "province": "BC",
+    "name": "Central Coast - inland sections"
+  },
+  {
+    "id": "fea1-2384",
+    "province": "BC",
+    "name": "Chilcotin"
+  },
+  {
+    "id": "fea1-2415",
+    "province": "BC",
+    "name": "Dease Lake"
+  },
+  {
+    "id": "fea1-2382",
+    "province": "BC",
+    "name": "East Columbia"
+  },
+  {
+    "id": "fea1-2374",
+    "province": "BC",
+    "name": "East Kootenay"
+  },
+  {
+    "id": "fea1-2309",
+    "province": "BC",
+    "name": "East Vancouver Island"
+  },
+  {
+    "id": "fea1-2377",
+    "province": "BC",
+    "name": "Elk Valley"
+  },
+  {
+    "id": "fea1-2399",
+    "province": "BC",
+    "name": "Fort Nelson"
+  },
+  {
+    "id": "fea1-2359",
+    "province": "BC",
+    "name": "Fraser Canyon"
+  },
+  {
+    "id": "fea1-2345",
+    "province": "BC",
+    "name": "Fraser Valley"
+  },
+  {
+    "id": "fea1-2319",
+    "province": "BC",
+    "name": "Greater Victoria"
+  },
+  {
+    "id": "fea1-2302",
+    "province": "BC",
+    "name": "Haida Gwaii"
+  },
+  {
+    "id": "fea1-2326",
+    "province": "BC",
+    "name": "Howe Sound"
+  },
+  {
+    "id": "fea1-2318",
+    "province": "BC",
+    "name": "Inland Vancouver Island"
+  },
+  {
+    "id": "fea1-2380",
+    "province": "BC",
+    "name": "Kinbasket"
+  },
+  {
+    "id": "fea1-2373",
+    "province": "BC",
+    "name": "Kootenay Lake"
+  },
+  {
+    "id": "fea1-3029",
+    "province": "BC",
+    "name": "Manning - Skagit Valley"
+  },
+  {
+    "id": "fea1-2398",
+    "province": "BC",
+    "name": "McGregor"
+  },
+  {
+    "id": "fea1-2331",
+    "province": "BC",
+    "name": "Metro Vancouver"
+  },
+  {
+    "id": "fea1-2400",
+    "province": "BC",
+    "name": "Muncho Lake Park - Stone Mountain Park"
+  },
+  {
+    "id": "fea1-2363",
+    "province": "BC",
+    "name": "Nicola"
+  },
+  {
+    "id": "fea1-2407",
+    "province": "BC",
+    "name": "North Coast - coastal sections"
+  },
+  {
+    "id": "fea1-2410",
+    "province": "BC",
+    "name": "North Coast - inland sections"
+  },
+  {
+    "id": "fea1-2379",
+    "province": "BC",
+    "name": "North Columbia"
+  },
+  {
+    "id": "fea1-2378",
+    "province": "BC",
+    "name": "North Thompson"
+  },
+  {
+    "id": "fea1-2304",
+    "province": "BC",
+    "name": "North Vancouver Island"
+  },
+  {
+    "id": "fea1-2365",
+    "province": "BC",
+    "name": "Okanagan Valley"
+  },
+  {
+    "id": "fea1-2797",
+    "province": "BC",
+    "name": "Prince George"
+  },
+  {
+    "id": "fea1-2369",
+    "province": "BC",
+    "name": "Shuswap"
+  },
+  {
+    "id": "fea1-2364",
+    "province": "BC",
+    "name": "Similkameen"
+  },
+  {
+    "id": "fea1-2362",
+    "province": "BC",
+    "name": "South Thompson"
+  },
+  {
+    "id": "fea1-2357",
+    "province": "BC",
+    "name": "Southern Gulf Islands"
+  },
+  {
+    "id": "fea1-2796",
+    "province": "BC",
+    "name": "Stuart - Nechako"
+  },
+  {
+    "id": "fea1-2322",
+    "province": "BC",
+    "name": "Sunshine Coast"
+  },
+  {
+    "id": "fea1-2381",
+    "province": "BC",
+    "name": "West Columbia"
+  },
+  {
+    "id": "fea1-2372",
+    "province": "BC",
+    "name": "West Kootenay"
+  },
+  {
+    "id": "fea1-2314",
+    "province": "BC",
+    "name": "West Vancouver Island"
+  },
+  {
+    "id": "fea1-2325",
+    "province": "BC",
+    "name": "Whistler"
+  },
+  {
+    "id": "fea1-2801",
+    "province": "BC",
+    "name": "Williston"
+  },
+  {
+    "id": "fea1-2389",
+    "province": "BC",
+    "name": "Yellowhead"
+  },
+  {
+    "id": "fea1-2383",
+    "province": "BC",
+    "name": "Yoho Park - Kootenay Park"
+  },
+  {
+    "id": "fea1-1435",
+    "province": "MB",
+    "name": "Arborg - Hecla - Fisher River - Gypsumville - Ashern"
+  },
+  {
+    "id": "fea1-1492",
+    "province": "MB",
+    "name": "Berens River - Little Grand Rapids - Bloodvein - Atikaki"
+  },
+  {
+    "id": "fea1-1415",
+    "province": "MB",
+    "name": "Bissett - Victoria Beach - Nopiming Prov. Park - Pine Falls"
+  },
+  {
+    "id": "fea1-1351",
+    "province": "MB",
+    "name": "Brandon - Neepawa - Carberry - Treherne"
+  },
+  {
+    "id": "fea1-1496",
+    "province": "MB",
+    "name": "Brochet"
+  },
+  {
+    "id": "fea1-1510",
+    "province": "MB",
+    "name": "Churchill"
+  },
+  {
+    "id": "fea1-1375",
+    "province": "MB",
+    "name": "City of Winnipeg"
+  },
+  {
+    "id": "fea1-1443",
+    "province": "MB",
+    "name": "Dauphin - Russell - Roblin - Winnipegosis"
+  },
+  {
+    "id": "fea1-1394",
+    "province": "MB",
+    "name": "Dugald - Beausejour - Grand Beach"
+  },
+  {
+    "id": "fea1-1507",
+    "province": "MB",
+    "name": "Flin Flon - Cranberry Portage - Snow Lake"
+  },
+  {
+    "id": "fea1-1512",
+    "province": "MB",
+    "name": "Gillam"
+  },
+  {
+    "id": "fea1-1432",
+    "province": "MB",
+    "name": "Grand Rapids - Waterhen"
+  },
+  {
+    "id": "fea1-1514",
+    "province": "MB",
+    "name": "Island Lake - Oxford House - Gods Lake"
+  },
+  {
+    "id": "fea1-1367",
+    "province": "MB",
+    "name": "Killarney - Pilot Mound - Manitou"
+  },
+  {
+    "id": "fea1-759",
+    "province": "MB",
+    "name": "Lake Manitoba"
+  },
+  {
+    "id": "fea1-757",
+    "province": "MB",
+    "name": "Lake Winnipeg - north basin"
+  },
+  {
+    "id": "fea1-758",
+    "province": "MB",
+    "name": "Lake Winnipeg - south basin"
+  },
+  {
+    "id": "fea1-754",
+    "province": "MB",
+    "name": "Lake Winnipegosis"
+  },
+  {
+    "id": "fea1-1498",
+    "province": "MB",
+    "name": "Lynn Lake - Leaf Rapids - Pukatawagan"
+  },
+  {
+    "id": "fea1-1361",
+    "province": "MB",
+    "name": "Melita - Boissevain - Turtle Mountain Provincial Park"
+  },
+  {
+    "id": "fea1-1454",
+    "province": "MB",
+    "name": "Minnedosa - Riding Mountain National Park"
+  },
+  {
+    "id": "fea1-1399",
+    "province": "MB",
+    "name": "Morden - Winkler - Altona - Morris"
+  },
+  {
+    "id": "fea1-1485",
+    "province": "MB",
+    "name": "Norway House - Cross Lake - Wabowden"
+  },
+  {
+    "id": "fea1-1491",
+    "province": "MB",
+    "name": "Poplar River"
+  },
+  {
+    "id": "fea1-1386",
+    "province": "MB",
+    "name": "Portage la Prairie - Headingley - Brunkild - Carman"
+  },
+  {
+    "id": "fea1-1376",
+    "province": "MB",
+    "name": "Selkirk - Gimli - Stonewall - Woodlands"
+  },
+  {
+    "id": "fea1-1513",
+    "province": "MB",
+    "name": "Shamattawa"
+  },
+  {
+    "id": "fea1-1429",
+    "province": "MB",
+    "name": "Sprague - Northwest Angle Provincial Forest"
+  },
+  {
+    "id": "fea1-1466",
+    "province": "MB",
+    "name": "Ste. Rose - McCreary - Alonsa - Gladstone"
+  },
+  {
+    "id": "fea1-1406",
+    "province": "MB",
+    "name": "Steinbach - St. Adolphe - Emerson - Vita - Richer"
+  },
+  {
+    "id": "fea1-1476",
+    "province": "MB",
+    "name": "Swan River - Duck Mountain - Porcupine Provincial Forest"
+  },
+  {
+    "id": "fea1-1497",
+    "province": "MB",
+    "name": "Tadoule Lake"
+  },
+  {
+    "id": "fea1-1472",
+    "province": "MB",
+    "name": "The Pas - Wanless - Westray - Clearwater Lake Prov. Park"
+  },
+  {
+    "id": "fea1-1502",
+    "province": "MB",
+    "name": "Thompson - Nelson House - Split Lake"
+  },
+  {
+    "id": "fea1-1344",
+    "province": "MB",
+    "name": "Virden - Souris"
+  },
+  {
+    "id": "fea1-1421",
+    "province": "MB",
+    "name": "Whiteshell - Lac du Bonnet - Pinawa"
+  },
+  {
+    "id": "fea1-1511",
+    "province": "MB",
+    "name": "York"
+  },
+  {
+    "id": "fea1-833",
+    "province": "NB",
+    "name": "Acadian Peninsula"
+  },
+  {
+    "id": "fea1-831",
+    "province": "NB",
+    "name": "Bathurst and Chaleur Region"
+  },
+  {
+    "id": "fea1-826",
+    "province": "NB",
+    "name": "Campbellton and Restigouche County"
+  },
+  {
+    "id": "fea1-825",
+    "province": "NB",
+    "name": "Edmundston and Madawaska County"
+  },
+  {
+    "id": "fea1-810",
+    "province": "NB",
+    "name": "Fredericton and Southern York County"
+  },
+  {
+    "id": "fea1-824",
+    "province": "NB",
+    "name": "Fundy National Park"
+  },
+  {
+    "id": "fea1-829",
+    "province": "NB",
+    "name": "Grand Falls and Victoria County"
+  },
+  {
+    "id": "fea1-812",
+    "province": "NB",
+    "name": "Grand Lake and Queens County"
+  },
+  {
+    "id": "fea1-816",
+    "province": "NB",
+    "name": "Grand Manan and Coastal Charlotte County"
+  },
+  {
+    "id": "fea1-819",
+    "province": "NB",
+    "name": "Kent County"
+  },
+  {
+    "id": "fea1-823",
+    "province": "NB",
+    "name": "Kouchibouguac National Park"
+  },
+  {
+    "id": "fea1-832",
+    "province": "NB",
+    "name": "Miramichi and area"
+  },
+  {
+    "id": "fea1-820",
+    "province": "NB",
+    "name": "Moncton and Southeast New Brunswick"
+  },
+  {
+    "id": "fea1-830",
+    "province": "NB",
+    "name": "Mount Carleton - Renous Highway"
+  },
+  {
+    "id": "fea1-811",
+    "province": "NB",
+    "name": "Oromocto and Sunbury County"
+  },
+  {
+    "id": "fea1-814",
+    "province": "NB",
+    "name": "Saint John and County"
+  },
+  {
+    "id": "fea1-815",
+    "province": "NB",
+    "name": "St. Stephen and Northern Charlotte County"
+  },
+  {
+    "id": "fea1-818",
+    "province": "NB",
+    "name": "Stanley - Doaktown - Blackville Area"
+  },
+  {
+    "id": "fea1-813",
+    "province": "NB",
+    "name": "Sussex - Kennebecasis Valley and Kings County"
+  },
+  {
+    "id": "fea1-817",
+    "province": "NB",
+    "name": "Woodstock and Carleton County"
+  },
+  {
+    "id": "fea1-853",
+    "province": "NL",
+    "name": "Avalon Peninsula North"
+  },
+  {
+    "id": "fea1-854",
+    "province": "NL",
+    "name": "Avalon Peninsula Southeast"
+  },
+  {
+    "id": "fea1-858",
+    "province": "NL",
+    "name": "Avalon Peninsula Southwest"
+  },
+  {
+    "id": "fea1-868",
+    "province": "NL",
+    "name": "Bay St. George"
+  },
+  {
+    "id": "fea1-871",
+    "province": "NL",
+    "name": "Bay of Exploits"
+  },
+  {
+    "id": "fea1-872",
+    "province": "NL",
+    "name": "Bonavista North"
+  },
+  {
+    "id": "fea1-873",
+    "province": "NL",
+    "name": "Bonavista Peninsula"
+  },
+  {
+    "id": "fea1-869",
+    "province": "NL",
+    "name": "Buchans and the interior"
+  },
+  {
+    "id": "fea1-861",
+    "province": "NL",
+    "name": "Burgeo - Ramea"
+  },
+  {
+    "id": "fea1-859",
+    "province": "NL",
+    "name": "Burin Peninsula"
+  },
+  {
+    "id": "fea1-884",
+    "province": "NL",
+    "name": "Cartwright to Black Tickle"
+  },
+  {
+    "id": "fea1-862",
+    "province": "NL",
+    "name": "Channel-Port aux Basques and vicinity"
+  },
+  {
+    "id": "fea1-892",
+    "province": "NL",
+    "name": "Churchill Falls and vicinity"
+  },
+  {
+    "id": "fea1-891",
+    "province": "NL",
+    "name": "Churchill Valley"
+  },
+  {
+    "id": "fea1-874",
+    "province": "NL",
+    "name": "Clarenville and vicinity"
+  },
+  {
+    "id": "fea1-860",
+    "province": "NL",
+    "name": "Connaigre"
+  },
+  {
+    "id": "fea1-865",
+    "province": "NL",
+    "name": "Corner Brook and vicinity"
+  },
+  {
+    "id": "fea1-866",
+    "province": "NL",
+    "name": "Deer Lake - Humber Valley"
+  },
+  {
+    "id": "fea1-890",
+    "province": "NL",
+    "name": "Eagle River"
+  },
+  {
+    "id": "fea1-875",
+    "province": "NL",
+    "name": "Gander and vicinity"
+  },
+  {
+    "id": "fea1-870",
+    "province": "NL",
+    "name": "Grand Falls-Windsor and vicinity"
+  },
+  {
+    "id": "fea1-876",
+    "province": "NL",
+    "name": "Green Bay - White Bay"
+  },
+  {
+    "id": "fea1-867",
+    "province": "NL",
+    "name": "Gros Morne"
+  },
+  {
+    "id": "fea1-887",
+    "province": "NL",
+    "name": "Hopedale and vicinity"
+  },
+  {
+    "id": "fea1-893",
+    "province": "NL",
+    "name": "Labrador City and Wabush"
+  },
+  {
+    "id": "fea1-888",
+    "province": "NL",
+    "name": "Nain and vicinity"
+  },
+  {
+    "id": "fea1-883",
+    "province": "NL",
+    "name": "Norman Bay to Lodge Bay"
+  },
+  {
+    "id": "fea1-878",
+    "province": "NL",
+    "name": "Northern Peninsula East"
+  },
+  {
+    "id": "fea1-879",
+    "province": "NL",
+    "name": "Parson's Pond - Hawke's Bay"
+  },
+  {
+    "id": "fea1-880",
+    "province": "NL",
+    "name": "Port Saunders and the Straits"
+  },
+  {
+    "id": "fea1-886",
+    "province": "NL",
+    "name": "Postville - Makkovik"
+  },
+  {
+    "id": "fea1-882",
+    "province": "NL",
+    "name": "Red Bay to L'Anse-au-Clair"
+  },
+  {
+    "id": "fea1-885",
+    "province": "NL",
+    "name": "Rigolet and vicinity"
+  },
+  {
+    "id": "fea1-855",
+    "province": "NL",
+    "name": "St. John's and vicinity"
+  },
+  {
+    "id": "fea1-877",
+    "province": "NL",
+    "name": "Terra Nova"
+  },
+  {
+    "id": "fea1-889",
+    "province": "NL",
+    "name": "Upper Lake Melville"
+  },
+  {
+    "id": "fea1-786",
+    "province": "NS",
+    "name": "Annapolis County"
+  },
+  {
+    "id": "fea1-802",
+    "province": "NS",
+    "name": "Antigonish County"
+  },
+  {
+    "id": "fea1-794",
+    "province": "NS",
+    "name": "Colchester County - Cobequid Bay"
+  },
+  {
+    "id": "fea1-797",
+    "province": "NS",
+    "name": "Colchester County - Truro and south"
+  },
+  {
+    "id": "fea1-795",
+    "province": "NS",
+    "name": "Colchester County North"
+  },
+  {
+    "id": "fea1-792",
+    "province": "NS",
+    "name": "Cumberland County - Minas Shore"
+  },
+  {
+    "id": "fea1-793",
+    "province": "NS",
+    "name": "Cumberland County North and Cobequid Pass"
+  },
+  {
+    "id": "fea1-787",
+    "province": "NS",
+    "name": "Digby County"
+  },
+  {
+    "id": "fea1-801",
+    "province": "NS",
+    "name": "Guysborough County"
+  },
+  {
+    "id": "fea1-799",
+    "province": "NS",
+    "name": "Halifax County - east of Porters Lake"
+  },
+  {
+    "id": "fea1-798",
+    "province": "NS",
+    "name": "Halifax Metro and Halifax County West"
+  },
+  {
+    "id": "fea1-796",
+    "province": "NS",
+    "name": "Hants County"
+  },
+  {
+    "id": "fea1-805",
+    "province": "NS",
+    "name": "Inverness County - Mabou and north"
+  },
+  {
+    "id": "fea1-804",
+    "province": "NS",
+    "name": "Inverness County - south of Mabou"
+  },
+  {
+    "id": "fea1-785",
+    "province": "NS",
+    "name": "Kings County"
+  },
+  {
+    "id": "fea1-788",
+    "province": "NS",
+    "name": "Lunenburg County"
+  },
+  {
+    "id": "fea1-800",
+    "province": "NS",
+    "name": "Pictou County"
+  },
+  {
+    "id": "fea1-789",
+    "province": "NS",
+    "name": "Queens County"
+  },
+  {
+    "id": "fea1-803",
+    "province": "NS",
+    "name": "Richmond County"
+  },
+  {
+    "id": "fea1-790",
+    "province": "NS",
+    "name": "Shelburne County"
+  },
+  {
+    "id": "fea1-807",
+    "province": "NS",
+    "name": "Sydney Metro and Cape Breton County"
+  },
+  {
+    "id": "fea1-806",
+    "province": "NS",
+    "name": "Victoria County"
+  },
+  {
+    "id": "fea1-791",
+    "province": "NS",
+    "name": "Yarmouth County"
+  },
+  {
+    "id": "fea1-2483",
+    "province": "NT",
+    "name": "Aklavik Region"
+  },
+  {
+    "id": "fea1-2461",
+    "province": "NT",
+    "name": "Colville Lake"
+  },
+  {
+    "id": "fea1-2460",
+    "province": "NT",
+    "name": "Deline"
+  },
+  {
+    "id": "fea1-2459",
+    "province": "NT",
+    "name": "Fort Good Hope Region"
+  },
+  {
+    "id": "fea1-2455",
+    "province": "NT",
+    "name": "Ft. Liard Region including Nahanni Butte - Sambaa K'e"
+  },
+  {
+    "id": "fea1-2465",
+    "province": "NT",
+    "name": "Ft. Providence Region including Kakisa - Chan Lake"
+  },
+  {
+    "id": "fea1-2470",
+    "province": "NT",
+    "name": "Ft. Resolution Region including Hwy. 6"
+  },
+  {
+    "id": "fea1-2456",
+    "province": "NT",
+    "name": "Ft. Simpson Region including Jean Marie River"
+  },
+  {
+    "id": "fea1-2468",
+    "province": "NT",
+    "name": "Hay River Region including Enterprise"
+  },
+  {
+    "id": "fea1-2484",
+    "province": "NT",
+    "name": "Inuvik Region"
+  },
+  {
+    "id": "fea1-2471",
+    "province": "NT",
+    "name": "Lutsel K'e Region"
+  },
+  {
+    "id": "fea1-2458",
+    "province": "NT",
+    "name": "Norman Wells - Tulita Region"
+  },
+  {
+    "id": "fea1-2467",
+    "province": "NT",
+    "name": "North Slave Region including Wekweeti - Whati - Behchoko"
+  },
+  {
+    "id": "fea1-2480",
+    "province": "NT",
+    "name": "Paulatuk"
+  },
+  {
+    "id": "fea1-2475",
+    "province": "NT",
+    "name": "Sachs Harbour"
+  },
+  {
+    "id": "fea1-2485",
+    "province": "NT",
+    "name": "South Delta Region including Ft. McPherson - Tsiigehtchic"
+  },
+  {
+    "id": "fea1-2469",
+    "province": "NT",
+    "name": "Thebacha Region including Ft. Smith - Salt River Reserve"
+  },
+  {
+    "id": "fea1-2482",
+    "province": "NT",
+    "name": "Tuktoyaktuk - East Channel Region"
+  },
+  {
+    "id": "fea1-2477",
+    "province": "NT",
+    "name": "Ulukhaktok"
+  },
+  {
+    "id": "fea1-2457",
+    "province": "NT",
+    "name": "Wrigley Region"
+  },
+  {
+    "id": "fea1-2466",
+    "province": "NT",
+    "name": "Yellowknife Region"
+  },
+  {
+    "id": "fea1-2515",
+    "province": "NU",
+    "name": "Arctic Bay"
+  },
+  {
+    "id": "fea1-2502",
+    "province": "NU",
+    "name": "Arviat"
+  },
+  {
+    "id": "fea1-2499",
+    "province": "NU",
+    "name": "Baker Lake"
+  },
+  {
+    "id": "fea1-2488",
+    "province": "NU",
+    "name": "Cambridge Bay"
+  },
+  {
+    "id": "fea1-2504",
+    "province": "NU",
+    "name": "Chesterfield Inlet"
+  },
+  {
+    "id": "fea1-2517",
+    "province": "NU",
+    "name": "Clyde River"
+  },
+  {
+    "id": "fea1-2511",
+    "province": "NU",
+    "name": "Coral Harbour"
+  },
+  {
+    "id": "fea1-2495",
+    "province": "NU",
+    "name": "Gjoa Haven"
+  },
+  {
+    "id": "fea1-2534",
+    "province": "NU",
+    "name": "Grise Fiord"
+  },
+  {
+    "id": "fea1-2508",
+    "province": "NU",
+    "name": "Igloolik"
+  },
+  {
+    "id": "fea1-2522",
+    "province": "NU",
+    "name": "Iqaluit"
+  },
+  {
+    "id": "fea1-2523",
+    "province": "NU",
+    "name": "Kimmirut"
+  },
+  {
+    "id": "fea1-2524",
+    "province": "NU",
+    "name": "Kinngait"
+  },
+  {
+    "id": "fea1-2496",
+    "province": "NU",
+    "name": "Kugaaruk"
+  },
+  {
+    "id": "fea1-2490",
+    "province": "NU",
+    "name": "Kugluktuk"
+  },
+  {
+    "id": "fea1-2509",
+    "province": "NU",
+    "name": "Naujaat"
+  },
+  {
+    "id": "fea1-2521",
+    "province": "NU",
+    "name": "Pangnirtung"
+  },
+  {
+    "id": "fea1-2516",
+    "province": "NU",
+    "name": "Pond Inlet"
+  },
+  {
+    "id": "fea1-2520",
+    "province": "NU",
+    "name": "Qikiqtarjuaq"
+  },
+  {
+    "id": "fea1-2503",
+    "province": "NU",
+    "name": "Rankin Region including Whale Cove"
+  },
+  {
+    "id": "fea1-2532",
+    "province": "NU",
+    "name": "Resolute"
+  },
+  {
+    "id": "fea1-2513",
+    "province": "NU",
+    "name": "Sanikiluaq"
+  },
+  {
+    "id": "fea1-2506",
+    "province": "NU",
+    "name": "Sanirajak"
+  },
+  {
+    "id": "fea1-2492",
+    "province": "NU",
+    "name": "Taloyoak"
+  },
+  {
+    "id": "fea1-1218",
+    "province": "ON",
+    "name": "Algonquin"
+  },
+  {
+    "id": "fea1-1300",
+    "province": "ON",
+    "name": "Atikokan - Upsala - Quetico"
+  },
+  {
+    "id": "fea1-1170",
+    "province": "ON",
+    "name": "Attawapiskat"
+  },
+  {
+    "id": "fea1-1229",
+    "province": "ON",
+    "name": "Bancroft - Bon Echo Park"
+  },
+  {
+    "id": "fea1-1211",
+    "province": "ON",
+    "name": "Barrie - Orillia - Midland"
+  },
+  {
+    "id": "fea1-1191",
+    "province": "ON",
+    "name": "Belleville - Quinte - Northumberland"
+  },
+  {
+    "id": "fea1-1173",
+    "province": "ON",
+    "name": "Big Trout Lake - Sachigo Lake"
+  },
+  {
+    "id": "fea1-1201",
+    "province": "ON",
+    "name": "Brockville - Leeds and Grenville"
+  },
+  {
+    "id": "fea1-1215",
+    "province": "ON",
+    "name": "Burk's Falls - Bayfield Inlet"
+  },
+  {
+    "id": "fea1-1327",
+    "province": "ON",
+    "name": "Chapleau - Gogama"
+  },
+  {
+    "id": "fea1-1248",
+    "province": "ON",
+    "name": "City of Hamilton"
+  },
+  {
+    "id": "fea1-1245",
+    "province": "ON",
+    "name": "City of Ottawa"
+  },
+  {
+    "id": "fea1-1291",
+    "province": "ON",
+    "name": "City of Thunder Bay"
+  },
+  {
+    "id": "fea1-1185",
+    "province": "ON",
+    "name": "City of Toronto"
+  },
+  {
+    "id": "fea1-1206",
+    "province": "ON",
+    "name": "Cornwall - Morrisburg"
+  },
+  {
+    "id": "fea1-1285",
+    "province": "ON",
+    "name": "Dryden - Ignace"
+  },
+  {
+    "id": "fea1-1263",
+    "province": "ON",
+    "name": "Dufferin - Innisfil"
+  },
+  {
+    "id": "fea1-1153",
+    "province": "ON",
+    "name": "Dunnville - Caledonia - Haldimand"
+  },
+  {
+    "id": "fea1-1163",
+    "province": "ON",
+    "name": "Elgin"
+  },
+  {
+    "id": "fea1-1317",
+    "province": "ON",
+    "name": "Elliot Lake - Ranger Lake"
+  },
+  {
+    "id": "fea1-1288",
+    "province": "ON",
+    "name": "Fort Frances - Rainy Lake"
+  },
+  {
+    "id": "fea1-1182",
+    "province": "ON",
+    "name": "Fort Hope - Webequie"
+  },
+  {
+    "id": "fea1-1171",
+    "province": "ON",
+    "name": "Fort Severn"
+  },
+  {
+    "id": "fea1-1296",
+    "province": "ON",
+    "name": "Geraldton - Manitouwadge - Hornepayne"
+  },
+  {
+    "id": "fea1-1316",
+    "province": "ON",
+    "name": "Greater Sudbury and vicinity"
+  },
+  {
+    "id": "fea1-1249",
+    "province": "ON",
+    "name": "Grey - Bruce"
+  },
+  {
+    "id": "fea1-1226",
+    "province": "ON",
+    "name": "Haliburton"
+  },
+  {
+    "id": "fea1-1267",
+    "province": "ON",
+    "name": "Halton - Peel"
+  },
+  {
+    "id": "fea1-1254",
+    "province": "ON",
+    "name": "Huron - Perth"
+  },
+  {
+    "id": "fea1-1321",
+    "province": "ON",
+    "name": "Kapuskasing - Hearst"
+  },
+  {
+    "id": "fea1-1282",
+    "province": "ON",
+    "name": "Kenora - Nestor Falls"
+  },
+  {
+    "id": "fea1-1197",
+    "province": "ON",
+    "name": "Kingston - Prince Edward"
+  },
+  {
+    "id": "fea1-1330",
+    "province": "ON",
+    "name": "Kirkland Lake - Temiskaming Shores - Temagami"
+  },
+  {
+    "id": "fea1-1292",
+    "province": "ON",
+    "name": "Lake Nipigon - Wabakimi"
+  },
+  {
+    "id": "fea1-1160",
+    "province": "ON",
+    "name": "London - Middlesex"
+  },
+  {
+    "id": "fea1-1336",
+    "province": "ON",
+    "name": "Manitoulin - Blind River - Killarney"
+  },
+  {
+    "id": "fea1-1318",
+    "province": "ON",
+    "name": "Moosonee - Fort Albany"
+  },
+  {
+    "id": "fea1-1272",
+    "province": "ON",
+    "name": "Niagara"
+  },
+  {
+    "id": "fea1-1306",
+    "province": "ON",
+    "name": "Nipigon - Marathon - Superior North"
+  },
+  {
+    "id": "fea1-1333",
+    "province": "ON",
+    "name": "North Bay - West Nipissing"
+  },
+  {
+    "id": "fea1-1166",
+    "province": "ON",
+    "name": "Oxford - Brant"
+  },
+  {
+    "id": "fea1-1221",
+    "province": "ON",
+    "name": "Parry Sound - Muskoka"
+  },
+  {
+    "id": "fea1-1172",
+    "province": "ON",
+    "name": "Peawanuck"
+  },
+  {
+    "id": "fea1-1232",
+    "province": "ON",
+    "name": "Peterborough - Kawartha Lakes"
+  },
+  {
+    "id": "fea1-1179",
+    "province": "ON",
+    "name": "Pickle Lake - Wunnummin Lake"
+  },
+  {
+    "id": "fea1-1237",
+    "province": "ON",
+    "name": "Prescott and Russell"
+  },
+  {
+    "id": "fea1-1276",
+    "province": "ON",
+    "name": "Red Lake - Ear Falls"
+  },
+  {
+    "id": "fea1-1238",
+    "province": "ON",
+    "name": "Renfrew - Pembroke - Barry's Bay"
+  },
+  {
+    "id": "fea1-1176",
+    "province": "ON",
+    "name": "Sandy Lake - Pikangikum"
+  },
+  {
+    "id": "fea1-1154",
+    "province": "ON",
+    "name": "Sarnia - Lambton"
+  },
+  {
+    "id": "fea1-1312",
+    "province": "ON",
+    "name": "Sault Ste. Marie - Superior East"
+  },
+  {
+    "id": "fea1-1152",
+    "province": "ON",
+    "name": "Simcoe - Delhi - Norfolk"
+  },
+  {
+    "id": "fea1-1279",
+    "province": "ON",
+    "name": "Sioux Lookout - Savant Lake"
+  },
+  {
+    "id": "fea1-1242",
+    "province": "ON",
+    "name": "Smiths Falls - Lanark - Sharbot Lake"
+  },
+  {
+    "id": "fea1-1194",
+    "province": "ON",
+    "name": "Stirling - Tweed - South Frontenac"
+  },
+  {
+    "id": "fea1-1303",
+    "province": "ON",
+    "name": "Superior West"
+  },
+  {
+    "id": "fea1-1324",
+    "province": "ON",
+    "name": "Timmins - Cochrane"
+  },
+  {
+    "id": "fea1-1259",
+    "province": "ON",
+    "name": "Waterloo - Wellington"
+  },
+  {
+    "id": "fea1-1309",
+    "province": "ON",
+    "name": "Wawa - White River - Pukaskwa"
+  },
+  {
+    "id": "fea1-1157",
+    "province": "ON",
+    "name": "Windsor - Essex - Chatham-Kent"
+  },
+  {
+    "id": "fea1-1186",
+    "province": "ON",
+    "name": "York - Durham"
+  },
+  {
+    "id": "fea1-835",
+    "province": "PE",
+    "name": "Kings County P.E.I."
+  },
+  {
+    "id": "fea1-837",
+    "province": "PE",
+    "name": "Prince County P.E.I."
+  },
+  {
+    "id": "fea1-836",
+    "province": "PE",
+    "name": "Queens County P.E.I."
+  },
+  {
+    "id": "fea1-914",
+    "province": "QC",
+    "name": "Abitibi"
+  },
+  {
+    "id": "fea1-1092",
+    "province": "QC",
+    "name": "Akulivik"
+  },
+  {
+    "id": "fea1-1025",
+    "province": "QC",
+    "name": "Amqui - Matapédia Valley"
+  },
+  {
+    "id": "fea1-1052",
+    "province": "QC",
+    "name": "Anticosti"
+  },
+  {
+    "id": "fea1-1102",
+    "province": "QC",
+    "name": "Aupaluk"
+  },
+  {
+    "id": "fea1-1044",
+    "province": "QC",
+    "name": "Baie-Comeau"
+  },
+  {
+    "id": "fea1-1077",
+    "province": "QC",
+    "name": "Beauce"
+  },
+  {
+    "id": "fea1-1051",
+    "province": "QC",
+    "name": "Blanc-Sablon"
+  },
+  {
+    "id": "fea1-1012",
+    "province": "QC",
+    "name": "Charlevoix"
+  },
+  {
+    "id": "fea1-1050",
+    "province": "QC",
+    "name": "Chevery"
+  },
+  {
+    "id": "fea1-986",
+    "province": "QC",
+    "name": "Chibougamau"
+  },
+  {
+    "id": "fea1-1061",
+    "province": "QC",
+    "name": "Drummondville - Bois-Francs"
+  },
+  {
+    "id": "fea1-1066",
+    "province": "QC",
+    "name": "Eastern Townships"
+  },
+  {
+    "id": "fea1-985",
+    "province": "QC",
+    "name": "Fermont"
+  },
+  {
+    "id": "fea1-1041",
+    "province": "QC",
+    "name": "Forillon National Park - Gaspé - Percé"
+  },
+  {
+    "id": "fea1-1031",
+    "province": "QC",
+    "name": "Gaspésie National Park - Murdochville"
+  },
+  {
+    "id": "fea1-905",
+    "province": "QC",
+    "name": "Gatineau"
+  },
+  {
+    "id": "fea1-1094",
+    "province": "QC",
+    "name": "Inukjuak"
+  },
+  {
+    "id": "fea1-1091",
+    "province": "QC",
+    "name": "Ivujivik"
+  },
+  {
+    "id": "fea1-982",
+    "province": "QC",
+    "name": "James Bay and La Grande River"
+  },
+  {
+    "id": "fea1-1084",
+    "province": "QC",
+    "name": "Kamouraska - Rivière-du-Loup - Trois-Pistoles"
+  },
+  {
+    "id": "fea1-1105",
+    "province": "QC",
+    "name": "Kangiqsualujjuaq"
+  },
+  {
+    "id": "fea1-1099",
+    "province": "QC",
+    "name": "Kangiqsujuaq - Raglan Lake"
+  },
+  {
+    "id": "fea1-1101",
+    "province": "QC",
+    "name": "Kangirsuk"
+  },
+  {
+    "id": "fea1-1104",
+    "province": "QC",
+    "name": "Kuujjuaq"
+  },
+  {
+    "id": "fea1-1096",
+    "province": "QC",
+    "name": "Kuujjuarapik"
+  },
+  {
+    "id": "fea1-983",
+    "province": "QC",
+    "name": "LG Quatre - Laforge and Fontanges"
+  },
+  {
+    "id": "fea1-995",
+    "province": "QC",
+    "name": "La Tuque"
+  },
+  {
+    "id": "fea1-925",
+    "province": "QC",
+    "name": "La Vérendrye Wildlife Reserve"
+  },
+  {
+    "id": "fea1-990",
+    "province": "QC",
+    "name": "Lac-Saint-Jean"
+  },
+  {
+    "id": "fea1-946",
+    "province": "QC",
+    "name": "Lachute - Saint-Jérôme"
+  },
+  {
+    "id": "fea1-962",
+    "province": "QC",
+    "name": "Lanaudière"
+  },
+  {
+    "id": "fea1-943",
+    "province": "QC",
+    "name": "Laurentians"
+  },
+  {
+    "id": "fea1-1015",
+    "province": "QC",
+    "name": "Laurentians Wildlife Reserve"
+  },
+  {
+    "id": "fea1-1003",
+    "province": "QC",
+    "name": "Les Escoumins - Forestville"
+  },
+  {
+    "id": "fea1-998",
+    "province": "QC",
+    "name": "Manicouagan River"
+  },
+  {
+    "id": "fea1-911",
+    "province": "QC",
+    "name": "Matagami"
+  },
+  {
+    "id": "fea1-1024",
+    "province": "QC",
+    "name": "Matane"
+  },
+  {
+    "id": "fea1-966",
+    "province": "QC",
+    "name": "Mauricie"
+  },
+  {
+    "id": "fea1-950",
+    "province": "QC",
+    "name": "Metro Montréal - Laval"
+  },
+  {
+    "id": "fea1-1048",
+    "province": "QC",
+    "name": "Minganie"
+  },
+  {
+    "id": "fea1-931",
+    "province": "QC",
+    "name": "Mont-Laurier"
+  },
+  {
+    "id": "fea1-940",
+    "province": "QC",
+    "name": "Mont-Tremblant Park - Saint-Michel-des-Saints"
+  },
+  {
+    "id": "fea1-1081",
+    "province": "QC",
+    "name": "Montmagny - L'Islet"
+  },
+  {
+    "id": "fea1-1049",
+    "province": "QC",
+    "name": "Natashquan"
+  },
+  {
+    "id": "fea1-1038",
+    "province": "QC",
+    "name": "New Carlisle - Chandler"
+  },
+  {
+    "id": "fea1-987",
+    "province": "QC",
+    "name": "Parent - Gouin Reservoir"
+  },
+  {
+    "id": "fea1-928",
+    "province": "QC",
+    "name": "Pontiac"
+  },
+  {
+    "id": "fea1-1093",
+    "province": "QC",
+    "name": "Puvirnituq"
+  },
+  {
+    "id": "fea1-1100",
+    "province": "QC",
+    "name": "Quaqtaq"
+  },
+  {
+    "id": "fea1-973",
+    "province": "QC",
+    "name": "Québec"
+  },
+  {
+    "id": "fea1-1035",
+    "province": "QC",
+    "name": "Restigouche - Bonaventure"
+  },
+  {
+    "id": "fea1-1055",
+    "province": "QC",
+    "name": "Richelieu Valley - Saint-Hyacinthe"
+  },
+  {
+    "id": "fea1-1020",
+    "province": "QC",
+    "name": "Rimouski - Mont-Joli"
+  },
+  {
+    "id": "fea1-1006",
+    "province": "QC",
+    "name": "Saguenay"
+  },
+  {
+    "id": "fea1-1028",
+    "province": "QC",
+    "name": "Sainte-Anne-des-Monts - Grande-Vallée"
+  },
+  {
+    "id": "fea1-1098",
+    "province": "QC",
+    "name": "Salluit"
+  },
+  {
+    "id": "fea1-984",
+    "province": "QC",
+    "name": "Schefferville"
+  },
+  {
+    "id": "fea1-1045",
+    "province": "QC",
+    "name": "Sept-Îles - Port-Cartier"
+  },
+  {
+    "id": "fea1-1103",
+    "province": "QC",
+    "name": "Tasiujaq"
+  },
+  {
+    "id": "fea1-922",
+    "province": "QC",
+    "name": "Témiscamingue"
+  },
+  {
+    "id": "fea1-1089",
+    "province": "QC",
+    "name": "Témiscouata"
+  },
+  {
+    "id": "fea1-1095",
+    "province": "QC",
+    "name": "Umiujaq"
+  },
+  {
+    "id": "fea1-934",
+    "province": "QC",
+    "name": "Upper Gatineau - Lièvre - Papineau"
+  },
+  {
+    "id": "fea1-955",
+    "province": "QC",
+    "name": "Vaudreuil - Soulanges - Huntingdon"
+  },
+  {
+    "id": "fea1-908",
+    "province": "QC",
+    "name": "Waskaganish"
+  },
+  {
+    "id": "fea1-1053",
+    "province": "QC",
+    "name": "Îles-de-la-Madeleine"
+  },
+  {
+    "id": "fea1-1605",
+    "province": "SK",
+    "name": "Assiniboia - Gravelbourg - Coronach"
+  },
+  {
+    "id": "fea1-1671",
+    "province": "SK",
+    "name": "Carlyle - Oxbow - Carnduff - Bienfait - Stoughton"
+  },
+  {
+    "id": "fea1-1567",
+    "province": "SK",
+    "name": "City of Regina"
+  },
+  {
+    "id": "fea1-1701",
+    "province": "SK",
+    "name": "City of Saskatoon"
+  },
+  {
+    "id": "fea1-1876",
+    "province": "SK",
+    "name": "Cree Lake - Key Lake"
+  },
+  {
+    "id": "fea1-1625",
+    "province": "SK",
+    "name": "Estevan - Weyburn - Radville - Milestone"
+  },
+  {
+    "id": "fea1-1870",
+    "province": "SK",
+    "name": "Fond-du-Lac - Stony Rapids"
+  },
+  {
+    "id": "fea1-1588",
+    "province": "SK",
+    "name": "Fort Qu'Appelle - Indian Head - Lumsden - Pilot Butte"
+  },
+  {
+    "id": "fea1-1684",
+    "province": "SK",
+    "name": "Hudson Bay - Porcupine Plain"
+  },
+  {
+    "id": "fea1-1770",
+    "province": "SK",
+    "name": "Humboldt - Wynyard - Wadena - Lanigan - Foam Lake"
+  },
+  {
+    "id": "fea1-1688",
+    "province": "SK",
+    "name": "Kamsack - Canora - Preeceville"
+  },
+  {
+    "id": "fea1-1824",
+    "province": "SK",
+    "name": "Kindersley - Rosetown - Biggar - Wilkie - Macklin"
+  },
+  {
+    "id": "fea1-1873",
+    "province": "SK",
+    "name": "La Loche - Clearwater River Prov. Park - Cluff Lake"
+  },
+  {
+    "id": "fea1-1857",
+    "province": "SK",
+    "name": "La Ronge - Prince Albert Nat. Park - Narrow Hills Prov. Park"
+  },
+  {
+    "id": "fea1-1524",
+    "province": "SK",
+    "name": "Leader - Gull Lake"
+  },
+  {
+    "id": "fea1-1734",
+    "province": "SK",
+    "name": "Martensville - Warman - Rosthern - Delisle - Wakaw"
+  },
+  {
+    "id": "fea1-1794",
+    "province": "SK",
+    "name": "Meadow Lake - Big River - Green Lake - Pierceland"
+  },
+  {
+    "id": "fea1-1717",
+    "province": "SK",
+    "name": "Melfort - Tisdale - Nipawin - Carrot River"
+  },
+  {
+    "id": "fea1-1568",
+    "province": "SK",
+    "name": "Moose Jaw - Pense - Central Butte - Craik"
+  },
+  {
+    "id": "fea1-1656",
+    "province": "SK",
+    "name": "Moosomin - Grenfell - Kipling - Wawota"
+  },
+  {
+    "id": "fea1-1752",
+    "province": "SK",
+    "name": "Outlook - Watrous - Hanley - Imperial - Dinsmore"
+  },
+  {
+    "id": "fea1-1863",
+    "province": "SK",
+    "name": "Pelican Narrows - Cumberland House - Creighton"
+  },
+  {
+    "id": "fea1-1702",
+    "province": "SK",
+    "name": "Prince Albert - Shellbrook - Spiritwood - Duck Lake"
+  },
+  {
+    "id": "fea1-1551",
+    "province": "SK",
+    "name": "Shaunavon - Maple Creek - Val Marie - Cypress Hills"
+  },
+  {
+    "id": "fea1-1878",
+    "province": "SK",
+    "name": "Southend - Brabant Lake - Kinoosao"
+  },
+  {
+    "id": "fea1-1536",
+    "province": "SK",
+    "name": "Swift Current - Herbert - Cabri - Kyle - Lucky Lake"
+  },
+  {
+    "id": "fea1-1800",
+    "province": "SK",
+    "name": "The Battlefords - Unity - Maidstone - St. Walburg"
+  },
+  {
+    "id": "fea1-1869",
+    "province": "SK",
+    "name": "Uranium City - Camsell Portage"
+  },
+  {
+    "id": "fea1-1877",
+    "province": "SK",
+    "name": "Wollaston Lake - Collins Bay"
+  },
+  {
+    "id": "fea1-1642",
+    "province": "SK",
+    "name": "Yorkton - Melville - Esterhazy"
+  },
+  {
+    "id": "fea1-1854",
+    "province": "SK",
+    "name": "Île à la Crosse - Buffalo Narrows - Beauval"
+  },
+  {
+    "id": "fea1-2435",
+    "province": "YT",
+    "name": "Beaver Creek"
+  },
+  {
+    "id": "fea1-2433",
+    "province": "YT",
+    "name": "Dawson"
+  },
+  {
+    "id": "fea1-2448",
+    "province": "YT",
+    "name": "Dempster"
+  },
+  {
+    "id": "fea1-2444",
+    "province": "YT",
+    "name": "Faro - Ross River"
+  },
+  {
+    "id": "fea1-2438",
+    "province": "YT",
+    "name": "Haines Junction"
+  },
+  {
+    "id": "fea1-2437",
+    "province": "YT",
+    "name": "Kluane Lake"
+  },
+  {
+    "id": "fea1-2434",
+    "province": "YT",
+    "name": "Mayo"
+  },
+  {
+    "id": "fea1-2449",
+    "province": "YT",
+    "name": "Old Crow"
+  },
+  {
+    "id": "fea1-2436",
+    "province": "YT",
+    "name": "Pelly - Carmacks"
+  },
+  {
+    "id": "fea1-2439",
+    "province": "YT",
+    "name": "Whitehorse"
+  }
+]
