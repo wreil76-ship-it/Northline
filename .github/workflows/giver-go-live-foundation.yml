@@ -1,0 +1,50 @@
+name: Giv’er Go Live safety foundation
+on:
+  pull_request:
+    paths:
+      - 'migrations/125_go_live_reservations.sql'
+      - 'src/lib/go-live-*.ts'
+      - 'src/app/go-live/**'
+      - 'src/app/api/go-live/**'
+      - 'scripts/verify-go-live-pilot.mjs'
+      - 'scripts/verify-go-live-local-provider.mjs'
+      - 'package*.json'
+      - '.github/workflows/giver-go-live-foundation.yml'
+permissions:
+  contents: read
+jobs:
+  synthetic-go-live:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+      - run: npm ci && npm run typecheck && npm run build
+      - name: Install fixture browser
+        run: |
+          mkdir -p "$RUNNER_TEMP/giver-live-browser"
+          npm install --prefix "$RUNNER_TEMP/giver-live-browser" --no-save --package-lock=false playwright@1.64.1
+          "$RUNNER_TEMP/giver-live-browser/node_modules/.bin/playwright" install chromium --with-deps
+      - name: Verify disabled entry, grants and reservations in isolation
+        run: PLAYWRIGHT_DRIVER_PATH="$RUNNER_TEMP/giver-live-browser" node scripts/verify-go-live-pilot.mjs
+  local-provider-synthetic:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+      - run: npm ci
+      - name: Install pinned local-only provider and browser
+        run: |
+          mkdir -p "$RUNNER_TEMP/go-livekit" "$RUNNER_TEMP/giver-live-browser"
+          curl --fail --silent --show-error --location https://github.com/livekit/livekit/releases/download/v1.14.1/livekit_1.14.1_linux_amd64.tar.gz -o "$RUNNER_TEMP/go-livekit/livekit.tar.gz"
+          echo "29343c0fec9fd0ef87e68fd339eb7aae4b8c9c22217db7b5695bb0290f91eb54  $RUNNER_TEMP/go-livekit/livekit.tar.gz" | sha256sum -c
+          tar -xzf "$RUNNER_TEMP/go-livekit/livekit.tar.gz" -C "$RUNNER_TEMP/go-livekit" livekit-server
+          npm install --prefix "$RUNNER_TEMP/giver-live-browser" --no-save --package-lock=false playwright@1.64.1
+          "$RUNNER_TEMP/giver-live-browser/node_modules/.bin/playwright" install chromium --with-deps
+      - name: Test official localhost SFU with silent and canvas-only fixtures
+        run: LOCAL_LIVEKIT_BINARY="$RUNNER_TEMP/go-livekit/livekit-server" PLAYWRIGHT_DRIVER_PATH="$RUNNER_TEMP/giver-live-browser" node scripts/verify-go-live-local-provider.mjs
