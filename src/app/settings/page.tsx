@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { useMe } from "@/components/AppFrame";
+import { AccountDeletionForm } from "@/components/AccountDeletionForm";
 import { RecoveryCodesPanel } from "@/components/RecoveryCodes";
 import { EngagementPreference } from "@/components/EngagementTracker";
 import { ExternalVideoPreference } from "@/components/ExternalVideoPreference";
@@ -18,7 +19,6 @@ export default function SettingsPage() {
   const [error, setError] = useState("");
   const [sessions, setSessions] = useState<SessionRow[]>([]);
   const [requests, setRequests] = useState<Array<{ handle: string; displayName: string; avatarColor: string; avatarUrl: string | null }>>([]);
-  const [confirm, setConfirm] = useState("");
   const [unusedCodes, setUnusedCodes] = useState<number | null>(null);
   const [currentPassword, setCurrentPassword] = useState("");
   const [freshCodes, setFreshCodes] = useState<string[]>([]);
@@ -321,15 +321,7 @@ export default function SettingsPage() {
         <a className="ghost" href="/community-gifs" style={{display:"inline-block",width:"fit-content"}}>Manage my GIF uploads</a>
         <a className="ghost" href="/api/export" style={{ display: "inline-block", width: "fit-content" }}>Export my data (JSON)</a>
         <p className="small muted">Deletion removes your account, posts, messages, sessions and related records from the active service. Other members’ reports may retain selected evidence for safety or legal reasons, and protected backups may persist. Read the <a href="/charter">Privacy &amp; Safety Charter</a> for details.</p>
-        <input className="field" placeholder={`Type ${me.handle} to confirm`} value={confirm} onChange={(e) => setConfirm(e.target.value)} />
-        <button className="danger" onClick={async () => {
-          try {
-            await api("/api/account", { method: "DELETE", body: JSON.stringify({ confirm }) });
-            window.location.href = "/";
-          } catch (err) {
-            setError((err as Error).message);
-          }
-        }}>Delete my account</button>
+        <AccountDeletionForm key={me.id} onDeleted={() => { window.location.href = "/"; }}/>
       </div>
     </>
   );

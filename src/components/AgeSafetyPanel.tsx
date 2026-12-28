@@ -3,10 +3,10 @@ import Link from "next/link";
 import { useState } from "react";
 import { api, ensureCsrf } from "@/lib/client";
 import type {AgePolicy} from "@/lib/age-policy";
+import { AccountDeletionForm } from "./AccountDeletionForm";
 import { RecoveryCodesPanel } from "./RecoveryCodes";
-export function AgeSafetyPanel({policy,handle,refresh,logout}:{policy:AgePolicy;handle:string;refresh:()=>Promise<void>;logout:()=>Promise<void>}) {
+export function AgeSafetyPanel({policy,refresh,logout}:{policy:AgePolicy;refresh:()=>Promise<void>;logout:()=>Promise<void>}) {
   const [eligibility,setEligibility]=useState("");
-  const [confirm,setConfirm]=useState("");
   const [recoveryPassword,setRecoveryPassword]=useState("");
   const [recoveryCodes,setRecoveryCodes]=useState<string[]>([]);
   const [busy,setBusy]=useState(false);
@@ -25,15 +25,7 @@ export function AgeSafetyPanel({policy,handle,refresh,logout}:{policy:AgePolicy;
     } catch(e) {setError((e as Error).message);}
     finally {setRecoveryPassword("");setBusy(false);}
   }
-  async function removeAccount() {
-    setBusy(true); setError("");
-    try {
-      await ensureCsrf();
-      await api("/api/account", { method:"DELETE", body:JSON.stringify({confirm}) });
-      await refresh();
-    } catch (e) { setError((e as Error).message); }
-    finally { setConfirm(""); setBusy(false); }
-  }
+
 
 return <main className="charter" id="main">
   <div className="spread"><h1>Giv’er</h1><button className="ghost" onClick={()=>void logout()}>Sign out</button></div>
@@ -52,9 +44,7 @@ return <main className="charter" id="main">
         <label>Current password<input className="field" type="password" autoComplete="current-password" value={recoveryPassword} onChange={e=>setRecoveryPassword(e.target.value)}/></label>
         <button className="ghost" disabled={busy || !recoveryPassword}>Regenerate recovery codes</button>
       </form>}
-      <p>To permanently delete your account and associated active records, type your handle. This cannot be undone.</p>
-      <label>Confirm handle<input className="field" value={confirm} onChange={e=>setConfirm(e.target.value)} autoComplete="off"/></label>
-      <button className="ghost" disabled={busy || confirm!==handle} onClick={()=>void removeAccount()}>Permanently delete account</button>
+      <AccountDeletionForm onDeleted={refresh}/>
     </section>
 
 {error?<p className="error" role="alert">{error}</p>:null}

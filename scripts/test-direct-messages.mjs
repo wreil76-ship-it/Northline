@@ -152,7 +152,7 @@ try {
 
   const exported = await bob("/api/export");
   assert.equal(exported.data.directMessages.length, 4);
-  assert.equal((await alice("/api/account", "DELETE", { confirm: "alice" })).status, 200);
+  assert.equal((await alice("/api/account", "DELETE", { password: "test-app-password1", confirmed: true })).status, 200);
   assert.equal((await bob("/api/export")).data.directMessages.length, 1);
   assert.equal((await bob("/api/messages/alice")).status, 404);
   console.log("Direct messaging integration checks passed.");

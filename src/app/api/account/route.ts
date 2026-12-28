@@ -1,22 +1,45 @@
 import { isResponse, requireUser } from "@/lib/guard";
-import { withTransaction } from "@/lib/db";
+import { sqlOne, withTransaction } from "@/lib/db";
 import { lockChildSafetyHoldGate } from "@/lib/child-safety-holds";
 import { lockFounderState } from "@/lib/founder-badges";
 import { forgetEngagement } from "@/lib/engagement";
 import { clearSessionCookie, error, json, readJson } from "@/lib/http";
 import { deleteUpload } from "@/lib/uploads";
+import { hashToken, verifyPassword } from "@/lib/crypto";
+import { clientIp, rateLimitRetryAfter } from "@/lib/rate-limit";
+import { sessionExpired } from "@/lib/limits";
 
 export async function DELETE(request: Request) {
   const session = await requireUser(request, { mutate: true, accountOnly: true });
   if (isResponse(session)) return session;
   const body = await readJson(request);
-  if (body?.confirm !== session.user.handle) {
-    return error("Type your handle to confirm deletion.", 400);
+  // Never use a request-supplied handle or ID to choose the account. Older
+  // clients fail closed and can still complete deletion in the signed-in web UI.
+  const password = typeof body?.password === "string" ? body.password : "";
+  if (!body || body.confirmed !== true || !password || password.length > 128 ||
+      Object.keys(body).some(key => key !== "password" && key !== "confirmed")) {
+    return error("Account deletion requires your current password and confirmation. Open https://joingiver.ca/settings in your browser, sign in and choose Delete my account.", 400);
+  }
+  // Atomic admission across sessions and IPs, before expensive scrypt. Store
+  // only pseudonymous rate-limit keys, never the supplied password or body.
+  const retryAfter = await rateLimitRetryAfter([
+    { bucket: `account-delete:${hashToken(session.user.id)}`, limit: 5, windowMs: 15 * 60_000 },
+    { bucket: `account-delete-ip:${hashToken(clientIp(request))}`, limit: 30, windowMs: 15 * 60_000 },
+  ]);
+  if (retryAfter !== null) return json({error:"Too many account deletion attempts. Try again later."}, 429, {"retry-after":String(retryAfter)});
+  const credential = await sqlOne<{password_hash:string}>("select password_hash from users where id=$1 and suspended=false", [session.user.id]);
+  if (!credential || !(await verifyPassword(password, credential.password_hash))) {
+    return error("That password did not match.", 403);
   }
   const owned = await withTransaction(async (query) => {
     await lockChildSafetyHoldGate(query);
     await lockFounderState(query);
-    await query("select id from users where id=$1 for update",[session.user.id]);
+    // Serialize with password reset, suspension and deletion. Recheck both
+    // the verified hash and this specific active session before any mutation.
+    const [account] = await query<{password_hash:string}>("select password_hash from users where id=$1 and suspended=false for update", [session.user.id]);
+    if (!account || account.password_hash !== credential.password_hash) return null;
+    const [active] = await query<{created_at:string;last_seen_at:string}>("select created_at,last_seen_at from sessions where id=$1 and user_id=$2 and revoked_at is null for update", [session.sessionId,session.user.id]);
+    if (!active || sessionExpired(active.created_at, active.last_seen_at)) return null;
     // Preserve only the explicitly selected quarantined rows; normal account/cascade deletion stays unchanged.
     const files=await query<{ id:string }>("select id from media where owner_id=$1 and not safety_quarantined",[session.user.id]);
     // Descendants of a retained root must still follow the ordinary account-deletion cascade.
@@ -46,6 +69,7 @@ export async function DELETE(request: Request) {
     await query("delete from users where id = $1", [session.user.id]);
     return files;
   });
+  if (!owned) return error("Your session or password changed. Sign in again and confirm deletion.", 403);
   for (const row of owned) await deleteUpload(row.id);
   const response = json({ ok: true });
   clearSessionCookie(response, request);

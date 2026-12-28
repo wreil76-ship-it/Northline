@@ -1,5 +1,8 @@
 // Isolated synthetic DB and actual local Next/Chromium entry points, no production accounts or provider traffic.
 import assert from "node:assert/strict";
+import { hashPassword } from "../src/lib/crypto.ts";
+const fixturePassword = randomBytes(12).toString("base64url")+"A1";
+const fixtureHash = await hashPassword(fixturePassword);
 import sharp from "sharp";
 import { PGlite } from "@electric-sql/pglite";
 import { randomUUID,randomBytes,createHash } from "node:crypto";
@@ -19,7 +22,7 @@ try {
  for(const label of ["owner","moderator","reviewer","author","viewer","blocker","private","keyword","bodymute","contributor","ordinary","reporter","reportertwo","quota","draftuser","draftother"]){
    const handle="gif"+label,id=randomUUID(),token=randomBytes(32).toString("base64url");
    users[label]={id,handle,token,cookies:new Map([["nl_session",token]])};
-   await db.query("insert into users(id,handle,display_name,email,password_hash,province,visibility,role,age_band,age_declared_at,created_at) values($1,$2,$3,$4,'fixture-only','Ontario, Canada',$5,$6,'adult',now(),now()-interval '48 hours')",[id,handle,"Synthetic "+label,handle+"@fixture.invalid",label==="private"?"approved":"public",["owner","moderator","reviewer"].includes(label)?"moderator":"user"]);
+   await db.query("insert into users(id,handle,display_name,email,password_hash,province,visibility,role,age_band,age_declared_at,created_at) values($1,$2,$3,$4,$7,'Ontario, Canada',$5,$6,'adult',now(),now()-interval '48 hours')",[id,handle,"Synthetic "+label,handle+"@fixture.invalid",label==="private"?"approved":"public",["owner","moderator","reviewer"].includes(label)?"moderator":"user",fixtureHash]);
    await db.query("insert into sessions(user_id,token_hash) values($1,$2)",[id,createHash("sha256").update(token).digest("hex")]);
  }
 } finally {await db.close();}
@@ -236,18 +239,18 @@ try{
  // reporter deletion cascades its report and does not hide a public GIF.
  const childGif=(await upload(contributor,{delay:18})).id;await review(owner,childGif);
  await call(ordinary,"/api/reports","POST",{targetType:"community_gif",gifId:childGif,category:"spam"},201);
- await call(ordinary,"/api/account","DELETE",{confirm:ordinary.handle});
+ await call(ordinary,"/api/account","DELETE",{password:fixturePassword,confirmed:true});
  assert.ok((await search(viewer)).items.some(g=>g.id===childGif));
  assert.ok(!(await call(moderator,"/api/moderation?category=spam")).reports.some(r=>r.community_gif_id===childGif));
  await call(reporter,"/api/reports","POST",{targetType:"community_gif",gifId:childGif,category:"child_safety"},201);
- await call(reporter,"/api/account","DELETE",{confirm:reporter.handle});
+ await call(reporter,"/api/account","DELETE",{password:fixturePassword,confirmed:true});
  assert.equal((await call(contributor,"/api/me")).user.handle,contributor.handle);
  const cases=(await call(owner,"/api/moderation?category=child_safety")).reports;
  let retained;for(const item of cases){const candidate=await call(owner,"/api/admin/child-safety-holds?report="+item.id);if(candidate.attachments?.some(a=>a.id===childGif))retained=item;}
  assert.ok(retained,"anonymous referral remains triageable");assert.equal(retained.reporter_handle,"");assert.equal(retained.community_gif_id,null);await bytes(contributor,childGif,"",404);
  const now=Date.now(),held=await call(owner,"/api/admin/child-safety-holds","POST",{action:"create",reportId:retained.id,mediaIds:[childGif],authority:"Synthetic authority",rationale:"Synthetic necessary animation",lawfulUntil:new Date(now+3*86400000).toISOString().slice(0,10),reviewOn:new Date(now+86400000).toISOString().slice(0,10),confirmed:true},201);
  await call(owner,"/api/admin/child-safety-holds","POST",{action:"dispose",caseId:held.caseId,authority:"Synthetic authority",rationale:"Synthetic disposition",earlyReleaseBasis:"Synthetic approval",confirmed:true});await bytes(contributor,childGif,"",404);
- const noHoldGif=(await upload(contributor,{delay:19})).id;await review(owner,noHoldGif);await call(reportertwo,"/api/reports","POST",{targetType:"community_gif",gifId:noHoldGif,category:"child_safety"},201);await call(reportertwo,"/api/account","DELETE",{confirm:reportertwo.handle});
+ const noHoldGif=(await upload(contributor,{delay:19})).id;await review(owner,noHoldGif);await call(reportertwo,"/api/reports","POST",{targetType:"community_gif",gifId:noHoldGif,category:"child_safety"},201);await call(reportertwo,"/api/account","DELETE",{password:fixturePassword,confirmed:true});
  const casesTwo=(await call(owner,"/api/moderation?category=child_safety")).reports;let noHold;for(const item of casesTwo.filter(x=>["open","reviewing"].includes(x.status))){const candidate=await call(owner,"/api/admin/child-safety-holds?report="+item.id);if(candidate.attachments?.some(a=>a.id===noHoldGif))noHold=item;}
  assert.ok(noHold);await call(owner,"/api/admin/child-safety-holds","POST",{action:"dismiss",reportId:noHold.id,rationale:"Synthetic no-hold review",confirmed:true});await bytes(contributor,noHoldGif,"",404);assert.ok(!(await call(owner,"/api/moderation?category=child_safety")).reports.some(x=>x.id===noHold.id));
  const pending=(await upload(contributor,{delay:20})).id;

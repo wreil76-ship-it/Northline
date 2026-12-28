@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import { hashPassword } from "../src/lib/crypto.ts";
+const fixturePassword = randomBytes(12).toString("base64url")+"A1";
+const fixtureHash = await hashPassword(fixturePassword);
 import { PGlite } from "@electric-sql/pglite";
 import { randomUUID, randomBytes, createHash, createHmac } from "node:crypto";
 import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
@@ -30,7 +33,7 @@ try {
   }
   for(const name of names){
     ids[name]=randomUUID();tokens[name]=randomBytes(32).toString("base64url");
-    await db.query("insert into users(id,handle,display_name,email,password_hash,role,created_at,age_band,age_declared_at) values($1,$2,$2,$3,'fixture-only',$4,now()-interval '3 days','adult',now())",[ids[name],name,name+"@example.invalid",name==="mod"?"moderator":"user"]);
+    await db.query("insert into users(id,handle,display_name,email,password_hash,role,created_at,age_band,age_declared_at) values($1,$2,$2,$3,$5,$4,now()-interval '3 days','adult',now())",[ids[name],name,name+"@example.invalid",name==="mod"?"moderator":"user",fixtureHash]);
     await db.query("insert into sessions(user_id,token_hash) values($1,$2)",[ids[name],createHash("sha256").update(tokens[name]).digest("hex")]);
   }
   const salt=randomBytes(32).toString("hex");
@@ -139,7 +142,7 @@ try {
     await admin.page.getByText("Today's active members",{exact:true}).waitFor();
     await admin.ctx.close();
   }
-  await req("member1","/api/account","DELETE",{confirm:"member1"});
+  await req("member1","/api/account","DELETE",{password:fixturePassword,confirmed:true});
   assert.ok((await day()).members>=5); // anonymous totals remain, member code removed.
   success=true;
   console.log("Engagement: consent, role boundaries, CSRF, privacy signals, aggregation, duplicate suppression, own export, deletion and optional mobile browser passed.");

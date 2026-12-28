@@ -93,6 +93,6 @@ assert(!JSON.stringify(own.data).includes("Synthetic earlier DM"));
 assert.equal((await req(minor,"/api/recovery-codes")).status,200);
 assert.equal((await req(minor,"/api/recovery-codes","POST",{password:PASSWORD})).status,200);
 const del=await login("legacyunder");await req(del,"/api/age/declaration","POST",{eligibility:"ineligible"});
-assert.equal((await req(del,"/api/account","DELETE",{confirm:"legacyunder"})).status,200);
+assert.equal((await req(del,"/api/account","DELETE",{password:PASSWORD,confirmed:true})).status,200);
 assert.equal((await req(del,"/api/me")).data.user,null);
 console.log("Adults-only server gate: old-client denial, private declaration, no profile or DM exposure, recovery/export/deletion and owner reservation.");
