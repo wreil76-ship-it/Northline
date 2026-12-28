@@ -53,6 +53,8 @@ public final class MainActivity extends ComponentActivity {
     private String jukeboxOwner;
     private EditText cabinDraft;
     private String cabinDraftOwner;
+    private EditText accountDeletionPassword;
+    private CheckBox accountDeletionConfirmation;
     private void stopSectionTimer(){if(sectionTimer!=null)sectionHandler.removeCallbacks(sectionTimer);sectionTimer=null;}
     private boolean hasActiveDraft(View view){
         if(view instanceof EditText&&(((EditText)view).length()>0||view.hasFocus()||selectedPhotos((EditText)view)))return true;
@@ -891,6 +893,7 @@ public final class MainActivity extends ComponentActivity {
             @Override public void handleOnBackPressed(){
                 if(busy)return;
                 if(viewer==null){ if(currentTitle.equals("Forgot password"))loginScreen();else finish();return; }
+                if(currentTitle.equals("Delete account")){leaveAccountDeletion();return;}
                 if(!Contract.normalAccess(viewer)){restrictedScreen();return;}
                 if(currentTitle.equals("Edit Profile")&&profileEditor!=null){leaveEditor(profileEditor);return;}
                 if(currentTitle.isEmpty())moveTaskToBack(true);else home();
@@ -899,7 +902,7 @@ public final class MainActivity extends ComponentActivity {
         loginScreen();
     }
     @Override protected void onResume(){super.onResume();foreground=true;scheduleVideoScan();if(musicSession!=null)musicSession.startPresence();}
-    @Override protected void onPause(){foreground=false;if(musicSession!=null)musicSession.suspend();closeNativeClip();pausePhotoUi();videoHandler.removeCallbacks(videoScan);for(VideoCard card:new java.util.ArrayList<>(videoCards))card.stop(false);super.onPause();}
+    @Override protected void onPause(){clearAccountDeletionFields();foreground=false;if(musicSession!=null)musicSession.suspend();closeNativeClip();pausePhotoUi();videoHandler.removeCallbacks(videoScan);for(VideoCard card:new java.util.ArrayList<>(videoCards))card.stop(false);super.onPause();}
     @Override protected void onDestroy() {
         stopSectionTimer();leaveMusicRoom();musicExecutor.shutdown();cancelAnchor();clearVideoCards();clearPhotoUi();preservedPhotoDrafts.clear();destroyed=true;clipExecutor.shutdown();photoExecutor.shutdownNow();profileEditor=null;photoPickerTarget=null; executor.shutdownNow(); avatarExecutor.shutdownNow(); super.onDestroy();
     }
@@ -982,6 +985,7 @@ public final class MainActivity extends ComponentActivity {
     }
     private void screen(String title,boolean nav,boolean secure){screen(title,nav,secure,"screen:"+title);}
     private void screen(String title,boolean nav,boolean secure,String key) {
+        clearAccountDeletionFields();accountDeletionPassword=null;accountDeletionConfirmation=null;
         stopSectionTimer();leaveMusicRoom();preservePhotosForScreen(key);clearPhotoUi();jukeboxFields=null;jukeboxOwner=null;cabinDraft=null;cabinDraftOwner=null;if(!preservingScreen)cancelAnchor();postMarkers.clear();routeKey=key;
         clearVideoCards();profileEditor=null;photoPickerTarget=null;currentTitle=title;avatarExecutor.getQueue().clear();
         if(secure)getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
@@ -1924,14 +1928,34 @@ public final class MainActivity extends ComponentActivity {
         });
     }
     private void logout(){load(()->{api.logout();return new JSONObject();},r->{viewer=null;loginScreen();});}
+    private void clearAccountDeletionFields(){
+        if(accountDeletionPassword!=null)accountDeletionPassword.setText("");
+        if(accountDeletionConfirmation!=null)accountDeletionConfirmation.setChecked(false);
+    }
+    private void leaveAccountDeletion(){
+        clearAccountDeletionFields();if(viewer==null)loginScreen();else if(Contract.normalAccess(viewer))privacy();else restrictedScreen();
+    }
     private void deleteAccount(){
-        if(viewer==null)return;String handle=viewer.optString("handle");EditText typed=field("Type "+handle+" to confirm",1,false);
-        new AlertDialog.Builder(this).setTitle("Permanently delete your account?")
-            .setMessage("This removes your account and posts. Moderation evidence and protected backups may remain under the privacy policy.")
-            .setView(typed).setNegativeButton("Cancel",null).setPositiveButton("Delete account",(d,w)->{
-                if(!handle.equals(typed.getText().toString())){status.setText("Handle did not match.");return;}
-                load(()->{api.deleteAccount(handle);return new JSONObject();},r->{getSharedPreferences("giver-external-video",MODE_PRIVATE).edit().remove(videoPreferenceKey(viewer.optString("id"),false)).remove(videoPreferenceKey(viewer.optString("id"),true)).apply();viewer=null;loginScreen();status.setText("Account deleted.");});
-            }).show();
+        if(viewer==null||busy)return;String owner=viewer.optString("id");
+        // Separate secure screen: no automatic submit, no saved/recreated password.
+        screen("Delete account",false,true);
+        add(content,label("Permanently delete your account? This removes your account, posts, messages and sessions. Other members’ reports and protected backups may remain under the privacy policy. You cannot undo this.",16,TEXT));
+        EditText typed=field("Current account password",1,true);typed.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(128)});add(content,typed);accountDeletionPassword=typed;
+        CheckBox confirmed=new CheckBox(this);confirmed.setText("I understand this permanently deletes my account.");confirmed.setTextColor(TEXT);confirmed.setSaveEnabled(false);add(content,confirmed);accountDeletionConfirmation=confirmed;
+        Button submit=button("Permanently delete my account",()->{
+            if(viewer==null||!owner.equals(viewer.optString("id"))||typed.length()==0||!confirmed.isChecked())return;
+            final String password=typed.getText().toString();clearAccountDeletionFields();
+            load(()->{api.deleteAccount(owner,password,true);return new JSONObject();},r->{getSharedPreferences("giver-external-video",MODE_PRIVATE).edit().remove(videoPreferenceKey(owner,false)).remove(videoPreferenceKey(owner,true)).apply();viewer=null;loginScreen();status.setText("Account deleted.");});
+        },true);submit.setEnabled(false);add(content,submit);
+        Runnable update=()->submit.setEnabled(typed.length()>0&&confirmed.isChecked());
+        typed.addTextChangedListener(new android.text.TextWatcher(){
+            public void beforeTextChanged(CharSequence text,int start,int count,int after){}
+            public void onTextChanged(CharSequence text,int start,int before,int count){update.run();}
+            public void afterTextChanged(android.text.Editable e){}
+        });confirmed.setOnCheckedChangeListener((v,checked)->update.run());
+        add(content,button("Cancel",this::leaveAccountDeletion,false));
+        add(content,button("Forgot password",()->site("/reset-password"),false));
+        add(content,button("Account deletion support",()->site("/support"),false));
     }
     private void confirm(String title,String msg,Runnable action){
         new AlertDialog.Builder(this).setTitle(title).setMessage(msg).setNegativeButton("Cancel",null).setPositiveButton("Confirm",(d,w)->{if(!busy)action.run();}).show();

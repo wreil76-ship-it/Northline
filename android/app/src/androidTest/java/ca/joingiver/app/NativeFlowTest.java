@@ -25,6 +25,7 @@ public class NativeFlowTest {
         volatile JSONObject submitted,cabinSubmitted,queuedSong,privacySubmitted,reported; volatile boolean photoFixture,failSecondPhotoOnce,videoFixture,failVideoPublishOnce;
         volatile int videoUploads;final java.util.Set<String> videoHeads=java.util.concurrent.ConcurrentHashMap.newKeySet(),videoRanges=java.util.concurrent.ConcurrentHashMap.newKeySet();final java.util.concurrent.ConcurrentHashMap<String,Integer> photoReadCounts=new java.util.concurrent.ConcurrentHashMap<>(); volatile int photoUploadCalls,photoSuccesses; final java.util.Set<String> photoReads=java.util.concurrent.ConcurrentHashMap.newKeySet(); final java.util.concurrent.ConcurrentHashMap<String,byte[]> photoUploads=new java.util.concurrent.ConcurrentHashMap<>(); volatile int publishAttempts; volatile boolean piiMode,muted,blocked,hideLists,indexable=true; volatile String vis="public",mentionPolicy="everyone",replyPolicy="everyone",dmPolicy="following"; volatile boolean request1=true,request2=true,keywordMuted; final java.util.concurrent.ConcurrentHashMap<String,String> kinds=new java.util.concurrent.ConcurrentHashMap<>(); volatile boolean booksJoined,musicJoined,parityFixture,hideAppleTrack;volatile int roomHeartbeats,roomLeaves,trackThreadReads;final java.util.concurrent.ConcurrentHashMap<String,Long> roomSequences=new java.util.concurrent.ConcurrentHashMap<>(); volatile int cabinReads,newsReads,jukeboxReads;
         volatile boolean profileOpened, radar, pinned, followed, portraitRequested;
+        volatile boolean deletionSucceeded,sessionCleared,restrictedAccount;volatile int deletionAttempts;
         volatile String postBody="Synthetic Canadian post",resolveUrl;
         volatile int resolveRequests,legacyRequests,repairPreviews,repairConfirms,feedRequests;
         volatile boolean multiFeed,dropEarlier,failNextReaction,repairConflictOnce,reactionFixture;
@@ -37,7 +38,7 @@ public class NativeFlowTest {
         volatile byte[] uploaded;volatile boolean failPhotoOnce;
         volatile String ownDeadline=java.time.Instant.now().plusSeconds(300).toString();
         JSONObject ownPost() throws Exception {return GiverApi.json("id",ORIGINAL,"body",ownBody,"hidden",false,"removed",false,"author",viewer(),"replyToId",JSONObject.NULL,"editUntil",ownDeadline,"editedAt",ownEdited==null?JSONObject.NULL:ownEdited); }
-        JSONObject viewer() throws Exception {return GiverApi.json("id",VIEWER,"handle","testviewer","displayName",name,"bio",bio,"province",province,"avatarId",avatarId==null?JSONObject.NULL:avatarId,"agePolicy",GiverApi.json("access","normal"),"visibility",vis,"hideFollowLists",hideLists,"searchIndexable",indexable,"mentionPolicy",mentionPolicy,"replyPolicy",replyPolicy,"dmPolicy",dmPolicy);}
+        JSONObject viewer() throws Exception {return GiverApi.json("id",VIEWER,"handle","testviewer","displayName",name,"bio",bio,"province",province,"avatarId",avatarId==null?JSONObject.NULL:avatarId,"agePolicy",GiverApi.json("access",restrictedAccount?"ineligible":"normal"),"visibility",vis,"hideFollowLists",hideLists,"searchIndexable",indexable,"mentionPolicy",mentionPolicy,"replyPolicy",replyPolicy,"dmPolicy",dmPolicy);}
         JSONObject actor() throws Exception {return GiverApi.json("id",ACTOR,"handle","testactor","displayName","Test actor","founderBadge",true,"avatarId",ORIGINAL);}
         JSONObject post() throws Exception {return GiverApi.json("id",POST,"body",postBody,"hidden",false,"removed",false,"author",actor(),"reaction",JSONObject.NULL,"likeCount",2,"replyCount",0,"quote",GiverApi.json("id",ORIGINAL,"body","Synthetic original","authorName","Test actor","unavailable",false,"removed",false,"hidden",false));}
         JSONArray feedPosts()throws Exception {
@@ -171,6 +172,11 @@ public class NativeFlowTest {
                 assertEquals("fixture-token",token);assertTrue(keywordMuted);keywordMuted=false;return GiverApi.json("ok",true);
             }
             if(path.equals("/api/auth/login"))return GiverApi.json("ok",true);
+            if(path.equals("/api/account")&&method.equals("DELETE")){
+                deletionAttempts++;assertEquals("fixture-token",token);assertEquals(2,payload.length());assertTrue(payload.getBoolean("confirmed"));assertFalse(payload.has("confirm"));
+                if(!"valid synthetic deletion password".equals(payload.getString("password")))throw new GiverApi.Failure(403,"That password did not match.");
+                deletionSucceeded=true;return GiverApi.json("ok",true);
+            }
             if(path.equals("/api/me")&&method.equals("PATCH")){
                 assertEquals("fixture-token",token);
                 if(payload.has("visibility")){
@@ -288,7 +294,7 @@ public class NativeFlowTest {
             photo.eraseColor(0xff4c7396);java.io.ByteArrayOutputStream out=new java.io.ByteArrayOutputStream();
             photo.compress(android.graphics.Bitmap.CompressFormat.PNG,100,out);photo.recycle();return out.toByteArray();
         }
-        @Override public void clear(){}
+        @Override public void clear(){sessionCleared=true;}
     }
     private View find(View root,String text,boolean hint){
         if(root.getVisibility()!=View.VISIBLE)return null;
@@ -1014,6 +1020,29 @@ public class NativeFlowTest {
             click(scenario,"Load Apple Music player");awaitText(scenario,"Silent Apple player mock");assertEquals(2,loads.get());
             fixture.hideAppleTrack=true;scenario.onActivity(a->invokeRoom(room(a),"verifySelectedTrack"));awaitText(scenario,"This track discussion is no longer available.");assertEquals(2,releases.get());
             click(scenario,"Home");awaitText(scenario,"Synthetic Canadian post");scenario.onActivity(a->assertNull(room(a)));assertTrue(fixture.trackThreadReads>=2);
+        }
+    }
+    @Test public void deletionRequiresPasswordAndConfirmationInNormalAndRestrictedAccountControls()throws Exception{
+        for(boolean restricted:new boolean[]{false,true}){
+            Fixture fixture=new Fixture();fixture.restrictedAccount=restricted;
+            try(ActivityScenario<MainActivity> scenario=ActivityScenario.launch(MainActivity.class)){
+                scenario.onActivity(a->{try{Field f=MainActivity.class.getDeclaredField("api");f.setAccessible(true);f.set(a,new GiverApi(fixture));}catch(Exception e){throw new AssertionError(e);}});
+                edit(scenario,"Handle or email","testviewer");edit(scenario,"Password","synthetic password");click(scenario,"Sign in");
+                if(!restricted){awaitText(scenario,"Synthetic Canadian post");click(scenario,"Privacy");awaitText(scenario,"Delete account");}
+                else awaitText(scenario,"Delete account");
+                fixture.sessionCleared=false;
+                click(scenario,"Delete account");awaitText(scenario,"Permanently delete my account");
+                String title="Permanently delete my account",hint="Current account password",confirm="I understand this permanently deletes my account.";
+                scenario.onActivity(a->{EditText password=(EditText)find(a.getWindow().getDecorView(),hint,true);assertNotNull(password);assertFalse(password.isSaveEnabled());assertTrue(password.getTransformationMethod() instanceof android.text.method.PasswordTransformationMethod);assertFalse(findClickable(a.getWindow().getDecorView(),title).isEnabled());});
+                edit(scenario,hint,"valid synthetic deletion password");scenario.onActivity(a->assertFalse(findClickable(a.getWindow().getDecorView(),title).isEnabled()));
+                click(scenario,confirm);click(scenario,"Cancel");awaitText(scenario,"Delete account");assertEquals(0,fixture.deletionAttempts);
+                click(scenario,"Delete account");awaitText(scenario,title);scenario.onActivity(a->assertEquals("",((EditText)find(a.getWindow().getDecorView(),hint,true)).getText().toString()));
+                edit(scenario,hint,"wrong synthetic deletion password");click(scenario,confirm);click(scenario,title);awaitText(scenario,"That password did not match.");
+                assertEquals(1,fixture.deletionAttempts);assertFalse(fixture.sessionCleared);assertFalse(fixture.deletionSucceeded);
+                scenario.onActivity(a->{assertEquals("",((EditText)find(a.getWindow().getDecorView(),hint,true)).getText().toString());assertFalse(findClickable(a.getWindow().getDecorView(),title).isEnabled());});
+                edit(scenario,hint,"valid synthetic deletion password");click(scenario,confirm);click(scenario,title);awaitText(scenario,"Account deleted.");
+                assertEquals(2,fixture.deletionAttempts);assertTrue(fixture.deletionSucceeded);assertTrue(fixture.sessionCleared);
+            }
         }
     }
     @Test public void existingAccountPostsAndOpensAuthorizedReactionActor()throws Exception{
