@@ -38,7 +38,8 @@ public final class MainActivity extends ComponentActivity {
     private static final int BG=0xff10141b, CARD=0xff181f28, TEXT=0xfff3f5f8, MUTED=0xffaab6c4, RED=0xffb84150, ACCENT=0xffff7c88, LINE=0xff303945, GOLD=0xffffd675, GOLD_INK=0xff30200a;
     private final ExecutorService executor=Executors.newSingleThreadExecutor();
     private final java.util.concurrent.ThreadPoolExecutor avatarExecutor=new java.util.concurrent.ThreadPoolExecutor(2,2,30,java.util.concurrent.TimeUnit.SECONDS,new java.util.concurrent.ArrayBlockingQueue<>(24),new java.util.concurrent.ThreadPoolExecutor.DiscardPolicy());
-    private GiverApi api=new GiverApi();
+    private static java.util.function.Function<android.content.Context,GiverApi> apiFactory=GiverApi::new;
+    private GiverApi api;
     private JSONObject viewer;
     private LinearLayout root, content;
     private TextView status;
@@ -887,7 +888,7 @@ public final class MainActivity extends ComponentActivity {
     private interface Render { void show(JSONObject data); }
 
     @Override public void onCreate(Bundle saved) {
-        super.onCreate(saved);
+        super.onCreate(saved);api=apiFactory.apply(getApplicationContext());
         photoPicker=registerForActivityResult(new ActivityResultContracts.GetContent(),this::onProfilePhotoPicked);
         postPhotoPicker=registerForActivityResult(new ActivityResultContracts.PickMultipleVisualMedia(4),this::onPostPhotosPicked);
         postVideoPicker=registerForActivityResult(new ActivityResultContracts.PickVisualMedia(),this::onPostVideoPicked);
@@ -901,7 +902,7 @@ public final class MainActivity extends ComponentActivity {
                 if(currentTitle.isEmpty())moveTaskToBack(true);else home();
             }
         });
-        loginScreen();
+        if(api.mayRestoreSession())restoreSessionScreen();else loginScreen();
     }
     @Override protected void onResume(){super.onResume();foreground=true;scheduleVideoScan();if(musicSession!=null)musicSession.startPresence();}
     @Override protected void onPause(){setLoginPasswordVisible(false);clearAccountDeletionFields();foreground=false;if(musicSession!=null)musicSession.suspend();closeNativeClip();pausePhotoUi();videoHandler.removeCallbacks(videoScan);for(VideoCard card:new java.util.ArrayList<>(videoCards))card.stop(false);super.onPause();}
@@ -1087,6 +1088,20 @@ public final class MainActivity extends ComponentActivity {
         String action=visible?"Hide password":"Show password";
         loginPasswordEye.setContentDescription(action);loginPasswordEye.setImageDrawable(navigationIcon(action,TEXT));
     }
+    private void restoreSessionScreen(){
+        viewer=null;screen("Restoring session",false,true);
+        add(content,label("Checking your saved sign-in with Giv’er. Your password is never stored by the app.",16,MUTED));
+        add(content,button("Retry",this::restoreSessionScreen,false));
+        add(content,button("Sign in instead",()->load(()->{api.clear();return new JSONObject();},r->loginScreen()),false));
+        load(()->{
+            try{return GiverApi.json("member",api.me());}
+            catch(GiverApi.Failure failure){if(failure.status==401)return GiverApi.json("expired",true);throw failure;}
+        },result->{
+            JSONObject restored=result.optJSONObject("member");
+            if(restored==null){loginScreen();status.setText("Your session expired. Please sign in again.");return;}
+            viewer=restored;if(Contract.normalAccess(restored))home();else restrictedScreen();
+        });
+    }
     private void loginScreen(){
         screen("🇨🇦 Giv’er",false,true);add(content,label("Canada’s social network",16,MUTED));space(content,16);
         EditText login=field("Handle or email",1,false);login.setAutofillHints(View.AUTOFILL_HINT_USERNAME);
@@ -1108,7 +1123,7 @@ public final class MainActivity extends ComponentActivity {
         add(content,button("Create account on website",()->site("/"),false));
         add(content,button("Forgot password",this::forgot,false));
         add(content,button("Privacy and support",()->site("/support"),false));
-        add(content,label("Use your existing Giv’er account. This early build stores the session only in memory.",13,MUTED));
+        add(content,label("Use your existing Giv’er account. Your expiring sign-in is kept encrypted when secure device storage is available; your password is not saved by the app.",13,MUTED));
     }
     private void forgot(){
         screen("Forgot password",false,true);EditText email=field("Email address",1,false);email.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS);add(content,email);
@@ -1953,7 +1968,10 @@ public final class MainActivity extends ComponentActivity {
             if(count==0)add(content,label("No muted phrases.",15,MUTED));
         });
     }
-    private void logout(){load(()->{api.logout();return new JSONObject();},r->{viewer=null;loginScreen();});}
+    private void logout(){load(()->{
+        boolean revoked=true;try{api.logout();}catch(GiverApi.Failure failure){revoked=failure.status==401;}catch(Exception ignored){revoked=false;}
+        return GiverApi.json("revoked",revoked);
+    },r->{viewer=null;loginScreen();if(!r.optBoolean("revoked"))status.setText("Signed out on this device. Server revocation could not be confirmed; use Sessions on another signed-in device.");});}
     private void clearAccountDeletionFields(){
         if(accountDeletionPassword!=null)accountDeletionPassword.setText("");
         if(accountDeletionConfirmation!=null)accountDeletionConfirmation.setChecked(false);
