@@ -1,0 +1,28 @@
+name: Giv'er isolated podcast worker proof
+
+on:
+  pull_request:
+    paths:
+      - 'media-worker/**'
+      - '.github/workflows/giver-podcast-worker-proof.yml'
+      - 'docs/toronto-podcast-worker-plan.md'
+permissions:
+  contents: read
+jobs:
+  loopback-silence-proof:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Require local audio tools
+        run: |
+          node --version
+          command -v ffmpeg
+          command -v ffprobe
+      - name: Verify synthetic isolated worker protocol and hour-long silence
+        run: |
+          node --check media-worker/prototype.mjs
+          node --check media-worker/verify.mjs
+          node media-worker/verify.mjs
