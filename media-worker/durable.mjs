@@ -91,17 +91,18 @@ export function createWorkerAuthority({url,callbackKey,tls,fixture=false}){
  if(target.pathname!==CALLBACK||target.search||target.hash||target.username||target.password||(!local&&target.protocol!=="https:"))throw Error("Exact canonical authority endpoint required");
  if(!local&&(!tls?.key||!tls?.cert||!tls?.ca))throw Error("Authority mutual TLS required");
  const key=checkedKey(callbackKey,"Authority callback key");
+ const tlsCopy=local?null:{key:Buffer.from(tls.key),cert:Buffer.from(tls.cert),ca:Buffer.from(tls.ca)};
  const authority=scope=>new Promise(resolve=>{
   const body=Buffer.from(JSON.stringify(scope)),time=String(Date.now()),nonce=randomBytes(16).toString("hex");
   const headers={"content-type":"application/json","content-length":String(body.length),"x-giver-worker-time":time,"x-giver-worker-nonce":nonce,"x-giver-worker-auth":mac(key,JSON.stringify(["POST",CALLBACK,time,nonce,sha(body)]))};
   let finished=false;const finish=value=>{if(finished)return;finished=true;clearTimeout(deadline);resolve(value===true);};
-  const req=(local?httpRequest:httpsRequest)(target,{method:"POST",headers,agent:false,...(!local?{key:tls.key,cert:tls.cert,ca:tls.ca,rejectUnauthorized:true,minVersion:"TLSv1.2"}:{})},res=>{
+  const req=(local?httpRequest:httpsRequest)(target,{method:"POST",headers,agent:false,...(!local?{...tlsCopy,rejectUnauthorized:true,minVersion:"TLSv1.2"}:{})},res=>{
    if(res.statusCode!==200||res.headers["content-encoding"]){res.destroy();finish(false);return;}let size=0,parts=[];
    res.on("data",part=>{size+=part.length;if(size>1024){res.destroy();finish(false);}else parts.push(part);});res.on("error",()=>finish(false));res.on("end",()=>{try{const data=JSON.parse(Buffer.concat(parts).toString("utf8"));finish(Object.keys(data).length===1&&data.allowed===true);}catch{finish(false);}});
   });
   const deadline=setTimeout(()=>{req.destroy();finish(false);},3000);deadline.unref();req.on("error",()=>finish(false));req.end(body);
  });
- authorities.set(authority,{local,key});return authority;
+ authorities.set(authority,{local,key,dispose:()=>{key.fill(0);tlsCopy?.key.fill(0);}});return authority;
 }
 export async function createDurableWorker({root,requestKey,storageKey,authority,monthlyBytes=LIMITS.monthly,fixture=false,tls,encryptedScratch=false}){
  const local=fixture===true,adapter=authorities.get(authority);
@@ -213,7 +214,7 @@ export async function createDurableWorker({root,requestKey,storageKey,authority,
    receivingId=id;let job;
    try{
     if(!await allowed(scope("upload",{length:Number(len)})))return noStore(res,403);
-    if(await freeBytes(root)<LIMITS.free||await availableMemory()<LIMITS.ram)return noStore(res,507);
+    if(await freeBytes(root)<LIMITS.free||await availableMemory()<LIMITS.ram||[...jobs.values()].filter(j=>j.state!=="purged").length>=LIMITS.objects||(await readdir(scratch)).length>=2)return noStore(res,507);
     if(await present(scratchPath(id))||await present(objectPath(id)))throw Error("Asset ID already exists");
     job={version:1,id,state:"receiving",length:Number(len),capability:protectCapability(encryption,id,capability)};
     await saveJob(job);await mkdir(scratchPath(id),{mode:0o700});await syncDir(scratch);
@@ -259,6 +260,6 @@ export async function createDurableWorker({root,requestKey,storageKey,authority,
  const options={maxHeaderSize:8192,requestTimeout:95_000,headersTimeout:10_000};
  server=local?createHttpServer(options,handle):createHttpsServer({...options,key:tls.key,cert:tls.cert,ca:tls.ca,requestCert:true,rejectUnauthorized:true,minVersion:"TLSv1.2"},handle);
  server.maxConnections=12;server.keepAliveTimeout=3000;
- return {server,async listen(){if(unusable())throw Error("Worker unavailable");await new Promise((resolve,reject)=>{server.once("error",reject);server.listen(local?0:tls.port,local?"127.0.0.1":tls.host,resolve);});return (local?"http://127.0.0.1:":"https://"+tls.host+":")+server.address().port;},async close(){closed=true;pressure?.abort();await new Promise(resolve=>server.close(()=>resolve()));await activeTask.catch(()=>{});await controlQueue;await unlock();auth.fill(0);encryption.fill(0);adapter?.key.fill(0);}};
+ return {server,async listen(){if(unusable())throw Error("Worker unavailable");await new Promise((resolve,reject)=>{server.once("error",reject);server.listen(local?0:tls.port,local?"127.0.0.1":tls.host,resolve);});return (local?"http://127.0.0.1:":"https://"+tls.host+":")+server.address().port;},async close(){closed=true;pressure?.abort();await new Promise(resolve=>server.close(()=>resolve()));await activeTask.catch(()=>{});await controlQueue;await unlock();auth.fill(0);encryption.fill(0);adapter?.dispose();}};
 }
 
