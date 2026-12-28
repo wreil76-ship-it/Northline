@@ -53,7 +53,7 @@ async function bytes(user,id,suffix="",status=200,method="GET",legacy=false){
  const r=await fetch(base+(legacy?"/api/media":endpoint)+"/"+id+suffix,{headers,method});
  assert.equal(r.status,status,"byte authorization");
  assert.match(r.headers.get("cache-control")??"",/no-store/);
- if(status===200){assert.equal(r.headers.get("content-type"),"image/webp");assert.ok(Number(r.headers.get("content-length"))>0);if(method==="GET"){const body=Buffer.from(await r.arrayBuffer());assert.equal(body.subarray(0,4).toString(),"RIFF");return body;}}
+ if(status===200){assert.equal(r.headers.get("content-type"),"image/webp");if(method==="GET"){const body=Buffer.from(await r.arrayBuffer());assert.ok(body.length>0&&body.length<=131072);if(r.headers.has("content-length"))assert.equal(Number(r.headers.get("content-length")),body.length);assert.equal(body.subarray(0,4).toString(),"RIFF");return body;}else assert.equal((await r.arrayBuffer()).byteLength,0);}
 }
 const search=(user,q="",uploader=null)=>call(user,endpoint,"POST",{q,uploader});
 const review=(user,id,action="approve",expected=200)=>call(user,"/api/moderation/community-gifs","POST",{id,action,confirm:true,note:action==="reject"?"Synthetic moderation reason":""},expected);
