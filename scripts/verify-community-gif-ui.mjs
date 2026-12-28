@@ -1,5 +1,6 @@
 // Isolated synthetic DB and actual local Next/Chromium entry points, no production accounts or provider traffic.
 import assert from "node:assert/strict";
+import sharp from "sharp";
 import { PGlite } from "@electric-sql/pglite";
 import { randomUUID,randomBytes,createHash } from "node:crypto";
 import { mkdtemp,readdir,readFile,rm } from "node:fs/promises";
@@ -15,7 +16,7 @@ const db=new PGlite(join(dir,"db")),users={};
 try {
  await db.exec("create table schema_migrations (name text primary key)");
  for(const f of (await readdir("migrations")).filter(x=>x.endsWith(".sql")).sort()){await db.exec(await readFile(join("migrations",f),"utf8"));await db.query("insert into schema_migrations(name) values($1)",[f]);}
- for(const label of ["owner","moderator","author","viewer","blocker","private"]){
+ for(const label of ["owner","moderator","author","viewer","blocker","private","keyword","bodymute","contributor","ordinary","reporter","reportertwo","quota"]){
    const handle="gif"+label,id=randomUUID(),token=randomBytes(32).toString("base64url");
    users[label]={id,handle,token,cookies:new Map([["nl_session",token]])};
    await db.query("insert into users(id,handle,display_name,email,password_hash,province,visibility,role,age_band,age_declared_at,created_at) values($1,$2,$3,$4,'fixture-only','Ontario, Canada',$5,$6,'adult',now(),now()-interval '48 hours')",[id,handle,"Synthetic "+label,handle+"@fixture.invalid",label==="private"?"approved":"public",["owner","moderator"].includes(label)?"moderator":"user"]);
@@ -48,7 +49,7 @@ const endpoint="/api/community-gifs";
 async function upload(user,{listed=true,credit=true,rights=true,delay=10,title="Happy dance",expect=201}={}){
  const f=new FormData();f.set("file",new Blob([gif(delay)],{type:"image/gif"}),"synthetic.gif");f.set("contribute",String(listed));f.set("credit",String(credit));f.set("rights",String(rights));f.set("title",title);f.set("tags",'["happy","dance"]');
  const jar=user.cookies;const r=await fetch(base+endpoint,{method:"POST",body:f,headers:{cookie:[...jar].map(([k,v])=>k+"="+v).join("; "),origin:base,"sec-fetch-site":"same-origin","x-csrf-token":decodeURIComponent(jar.get("nl_csrf")??"")}});
- const result=await r.json();assert.equal(r.status,expect,JSON.stringify(result));return result;
+ const result=await r.json();if(expect!==null)assert.equal(r.status,expect,JSON.stringify(result));return {...result,status:r.status};
 }
 async function bytes(user,id,suffix="",status=200,method="GET",legacy=false){
  const headers=user?{cookie:[...user.cookies].map(([k,v])=>k+"="+v).join("; ")}:{};
@@ -62,7 +63,7 @@ const review=(user,id,action="approve",expected=200)=>call(user,"/api/moderation
 
 try{
  await start();for(const user of Object.values(users))await call(user,"/api/me");
- const {owner,moderator,author,viewer,blocker,private:priv}=users;
+ const {owner,moderator,author,viewer,blocker,private:priv,keyword,bodymute,contributor,ordinary,reporter,reportertwo,quota}=users;
  browser=await chromium.launch({headless:true,args:["--no-sandbox","--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1, EXCLUDE localhost"]});
  const ctx=await browser.newContext({viewport:{width:390,height:780},serviceWorkers:"block"});
  let external=0,plays=0;
@@ -88,6 +89,18 @@ try{
  const reused=(await call(viewer,"/api/posts","POST",{body:"Synthetic reuse",communityGifId:id},201)).post;assert.equal(reused.communityGif.id,id);
  const quote=(await call(viewer,"/api/posts","POST",{body:"Synthetic quote",communityGifId:id,quoteOfId:source.id},201)).post;assert.equal(quote.communityGif.id,id);assert.equal(quote.quote.communityGif.id,id);
  const reply=(await call(viewer,"/api/posts","POST",{body:"Synthetic reply",communityGifId:id,replyToId:source.id},201)).post;assert.equal(reply.communityGif.id,id);
+ const quoteMuted=(await call(viewer,"/api/posts","POST",{body:"Synthetic linked quote",quoteOfId:reused.id},201)).post;
+ await call(keyword,"/api/keywords","POST",{phrase:"dance"});
+ assert.deepEqual((await search(keyword,"dance",author.handle)).items,[]);
+ assert.equal((await call(keyword,"/api/posts/"+source.id)).post.communityGif,null);assert.equal((await call(keyword,"/api/posts/"+quote.id)).post.quote.communityGif,null);
+ assert.deepEqual((await call(keyword,"/api/users/"+author.handle+"?tab=media")).posts,[]);
+ await bytes(keyword,id,"",404);await bytes(keyword,id,"?post="+source.id,404);await bytes(keyword,id,"?post="+source.id,404,"HEAD");
+ await call(bodymute,"/api/keywords","POST",{phrase:"Synthetic reuse"});
+ assert.equal((await search(bodymute,"dance")).items[0].id,id);await bytes(bodymute,id);
+ assert.equal((await call(bodymute,"/api/posts/"+reused.id)).post.communityGif,null);
+ assert.equal((await call(bodymute,"/api/posts/"+quoteMuted.id)).post.quote.communityGif,null);
+ assert.ok(!(await call(bodymute,"/api/users/"+viewer.handle+"?tab=media")).posts.some(p=>p.id===reused.id));await bytes(bodymute,id,"?post="+reused.id,404);
+
  await call(blocker,"/api/users/"+author.handle+"/relate","POST",{action:"block"});
  const blockedThread=await call(blocker,"/api/posts/"+reused.id);assert.equal(blockedThread.post.communityGif,null);await bytes(blocker,id,"",404);
  await ctx.clearCookies();await ctx.addCookies([{name:"nl_session",value:viewer.token,url:base}]);await page.goto(base);
@@ -104,12 +117,16 @@ try{
  assert.equal(external,0,"community library did not contact provider");
  await page.goto(base+"/community-gifs?uploader="+author.handle);await page.getByText("GIFs uploaded by @"+author.handle,{exact:false}).waitFor();
  await page.getByText("Happy dance",{exact:true}).first().waitFor();
+ await call(viewer,"/api/reports","POST",{targetType:"community_gif",gifId:id,category:"spam"},201);
+ const ordinaryBefore=(await call(moderator,"/api/moderation?category=spam")).reports[0];await bytes(moderator,id,"?report="+ordinaryBefore.id);
  // Withdraw public listing: other posts stay but no GIF IDs, no byte access.
  await call(author,endpoint+"/"+id+"?unlist=1","DELETE");
  assert.deepEqual((await search(viewer)).items,[]);
  const after=(await call(viewer,"/api/posts/"+reused.id)).post;assert.equal(after.communityGif??null,null);
  const ownAfter=(await call(author,"/api/posts/"+source.id)).post;assert.equal(ownAfter.communityGif.id,id);assert.equal(ownAfter.communityGif.uploadedBy,null);
  await bytes(viewer,id,"",404);await bytes(viewer,id,"?post="+source.id);
+ await bytes(moderator,id,"?report="+ordinaryBefore.id,404);
+ const withdrawn=(await call(moderator,"/api/moderation?category=spam")).reports.find(x=>x.id===ordinaryBefore.id);assert.equal(withdrawn.community_gif_id,null);assert.equal(withdrawn.community_gif_actionable,true);
  // Private owner upload: no review/byte or public search until attached.
  await upload(priv,{listed:false,credit:false,rights:false,delay:15,expect:400});
  const ownPrivate=(await upload(priv,{listed:false,credit:false,delay:15})).id;
@@ -123,8 +140,56 @@ try{
  await call(viewer,"/api/reports","POST",{targetType:"community_gif",gifId:ownPrivate,postId:privatePost.id,category:"child_safety"},201);
  await bytes(viewer,ownPrivate,"?post="+privatePost.id,404);await bytes(priv,ownPrivate,"",404);assert.equal((await call(viewer,"/api/posts/"+privatePost.id)).post.communityGif,null);
  await ctx.close();
+ // Reporter account deletion must not orphan a hidden child referral. Ordinary
+ // reporter deletion cascades its report and does not hide a public GIF.
+ const childGif=(await upload(contributor,{delay:18})).id;await review(owner,childGif);
+ await call(ordinary,"/api/reports","POST",{targetType:"community_gif",gifId:childGif,category:"spam"},201);
+ await call(ordinary,"/api/account","DELETE",{confirm:ordinary.handle});
+ assert.ok((await search(viewer)).items.some(g=>g.id===childGif));
+ assert.ok(!(await call(moderator,"/api/moderation?category=spam")).reports.some(r=>r.community_gif_id===childGif));
+ await call(reporter,"/api/reports","POST",{targetType:"community_gif",gifId:childGif,category:"child_safety"},201);
+ await call(reporter,"/api/account","DELETE",{confirm:reporter.handle});
+ assert.equal((await call(contributor,"/api/me")).user.handle,contributor.handle);
+ const cases=(await call(owner,"/api/moderation?category=child_safety")).reports;
+ let retained;for(const item of cases){const candidate=await call(owner,"/api/admin/child-safety-holds?report="+item.id);if(candidate.attachments?.some(a=>a.id===childGif))retained=item;}
+ assert.ok(retained,"anonymous referral remains triageable");assert.equal(retained.reporter_handle,"");assert.equal(retained.community_gif_id,null);await bytes(contributor,childGif,"",404);
+ const now=Date.now(),held=await call(owner,"/api/admin/child-safety-holds","POST",{action:"create",reportId:retained.id,mediaIds:[childGif],authority:"Synthetic authority",rationale:"Synthetic necessary animation",lawfulUntil:new Date(now+3*86400000).toISOString().slice(0,10),reviewOn:new Date(now+86400000).toISOString().slice(0,10),confirmed:true},201);
+ await call(owner,"/api/admin/child-safety-holds","POST",{action:"dispose",caseId:held.caseId,authority:"Synthetic authority",rationale:"Synthetic disposition",earlyReleaseBasis:"Synthetic approval",confirmed:true});await bytes(contributor,childGif,"",404);
+ const noHoldGif=(await upload(contributor,{delay:19})).id;await review(owner,noHoldGif);await call(reportertwo,"/api/reports","POST",{targetType:"community_gif",gifId:noHoldGif,category:"child_safety"},201);await call(reportertwo,"/api/account","DELETE",{confirm:reportertwo.handle});
+ const casesTwo=(await call(owner,"/api/moderation?category=child_safety")).reports;let noHold;for(const item of casesTwo.filter(x=>["open","reviewing"].includes(x.status))){const candidate=await call(owner,"/api/admin/child-safety-holds?report="+item.id);if(candidate.attachments?.some(a=>a.id===noHoldGif))noHold=item;}
+ assert.ok(noHold);await call(owner,"/api/admin/child-safety-holds","POST",{action:"dismiss",reportId:noHold.id,rationale:"Synthetic no-hold review",confirmed:true});await bytes(contributor,noHoldGif,"",404);assert.ok(!(await call(owner,"/api/moderation?category=child_safety")).reports.some(x=>x.id===noHold.id));
+ const pending=(await upload(contributor,{delay:20})).id;
+ await call(contributor,"/api/me","PATCH",{visibility:"approved"});
+ await bytes(owner,pending,"?review=1",404);await review(owner,pending,"approve",404);
+ await call(contributor,"/api/me","PATCH",{visibility:"public"});await bytes(owner,pending,"?review=1",404);
+ // Self moderation denied; emergency pause preserves owner removal only.
+ const ownModerator=(await upload(moderator,{delay:21})).id;await bytes(moderator,ownModerator,"?review=1",404);await review(moderator,ownModerator,"approve",404);
+ await stop();env.GIVER_COMMUNITY_GIFS_ENABLED="0";await start();
+ const paused=await call(moderator,endpoint);assert.equal(paused.enabled,false);assert.equal(paused.items[0].id,ownModerator);assert.equal(paused.items[0].title,"");assert.deepEqual(paused.items[0].tags,[]);
+ await bytes(moderator,ownModerator,"",404);await call(moderator,endpoint,"POST",{q:""},404);await upload(moderator,{delay:22,expect:404});
+ await call(moderator,endpoint+"/"+ownModerator,"DELETE");assert.deepEqual((await call(moderator,endpoint)).items,[]);
+ await stop();env.GIVER_COMMUNITY_GIFS_ENABLED="1";await start();
  // Reopen only the disposable fixture, fill quotas with original normalized fixture bytes (no real data).
- const payload=await bytes(author,id);await stop();const check=new PGlite(join(dir,"db"));
+ const payload=await bytes(author,id);
+ const png=await sharp({create:{width:32,height:32,channels:3,background:"#123456"}}).png().toBuffer();
+ async function ordinaryUpload(user,path="/api/media"){
+   const f=new FormData();f.set("file",new Blob([png],{type:"image/png"}),"synthetic.png");const jar=user.cookies;
+   const r=await fetch(base+path,{method:"POST",body:f,headers:{cookie:[...jar].map(([k,v])=>k+"="+v).join("; "),origin:base,"sec-fetch-site":"same-origin","x-csrf-token":decodeURIComponent(jar.get("nl_csrf")??"")}});return {...await r.json(),status:r.status};
+ }
+ const originalAvatar=await ordinaryUpload(owner,"/api/me/avatar");assert.equal(originalAvatar.status,201);
+ await stop();let admissionDb=new PGlite(join(dir,"db"));let count;try{count=(await admissionDb.query("select count(*)::int as n from media")).rows[0].n;}finally{await admissionDb.close();}
+ env.MAX_MEDIA_COUNT=String(count+1);await start();
+ const race=await Promise.all([ordinaryUpload(owner),upload(quota,{delay:25,expect:null})]);assert.deepEqual(race.map(x=>x.status).sort(),[201,507]);
+ const replaced=await ordinaryUpload(owner,"/api/me/avatar");assert.equal(replaced.status,201);assert.notEqual(replaced.avatarId,originalAvatar.avatarId);
+ await stop();admissionDb=new PGlite(join(dir,"db"));let usedBytes;
+ try{const [usage]=(await admissionDb.query("select count(*)::int as n,coalesce(sum(octet_length(bytes)),0)::int as bytes from media")).rows;assert.equal(usage.n,count+1);usedBytes=usage.bytes;assert.equal((await admissionDb.query("select 1 from media where id=$1",[originalAvatar.avatarId])).rows.length,0);}finally{await admissionDb.close();}
+ delete env.MAX_MEDIA_COUNT;
+ const photoSize=(await sharp(png).rotate().resize({width:1600,height:1600,fit:"inside",withoutEnlargement:true}).webp({quality:82}).toBuffer()).length;
+ env.MAX_MEDIA_BYTES=String(usedBytes+Math.max(photoSize,payload.length)+8);await start();
+ const byteRace=await Promise.all([ordinaryUpload(owner),upload(quota,{delay:26,expect:null})]);assert.deepEqual(byteRace.map(x=>x.status).sort(),[201,507]);
+ await stop();admissionDb=new PGlite(join(dir,"db"));try{const [usage]=(await admissionDb.query("select count(*)::int as n,coalesce(sum(octet_length(bytes)),0)::int as bytes from media")).rows;assert.equal(usage.n,count+2);assert.ok(usage.bytes<=Number(env.MAX_MEDIA_BYTES));}finally{await admissionDb.close();}
+ delete env.MAX_MEDIA_BYTES;
+ const check=new PGlite(join(dir,"db"));
  let pendingQuota;
  try{
    for(let i=0;i<10;i++){const x=randomUUID();await check.query("insert into media(id,owner_id,mime,bytes,width,height,review_status,community_gif) values($1,$2,'image/webp',$3,1,1,'pending',true)",[x,blocker.id,payload]);await check.query("insert into community_gifs(media_id,sha256,frames,duration_ms) values($1,$2,2,240)",[x,randomBytes(32).toString("hex")]);}
@@ -136,5 +201,5 @@ try{
    await full.query("insert into rate_events(bucket,created_at) select 'community-gif-global-daily',now() from generate_series(1,500)");
  }finally{await full.close();}
  await start();await upload(viewer,{delay:24,expect:507});await bytes(author,id,"",429);await bytes(author,id,"",200,"HEAD");await bytes(moderator,pendingQuota,"?review=1",200);
- console.log("Actual Chromium community GIF composer: explicit rights/listing/tag/upload, no external providers or autoplay request, search/preview/attach, uploader gallery, standalone reuse. API quote/reply, block, unlist source remains private-to-post, private draft review, approved follower, unauthorized reuse and child report fail closed. Exact member/global storage capacity and daily public playback cap deny further requests; separate staff review reserve still works.");
+ console.log("Actual Chromium community GIF composer: explicit rights/listing/tag/upload, no external providers or autoplay request, search/preview/attach, uploader gallery, standalone reuse. API quote/reply, block, unlist source remains private-to-post, private draft review, approved follower, unauthorized reuse and child report fail closed. Exact member/global storage capacity and daily public playback cap deny further requests; separate staff review reserve still works. Reporter deletion, keyword parity, withdrawal, self-review, emergency pause management, and concurrent shared count/byte admission verified.");
 }catch(e){console.error(log.slice(-18000));throw e;}finally{await browser?.close();await stop();await rm(dir,{recursive:true,force:true});}

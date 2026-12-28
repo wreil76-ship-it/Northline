@@ -22,6 +22,8 @@ create index posts_community_gif_idx on posts(community_gif_id) where community_
 alter table reports drop constraint reports_target_type_check;
 alter table reports add constraint reports_target_type_check check(target_type in ('post','profile','message','community_gif'));
 alter table reports add column community_gif_media_id uuid references media(id) on delete set null;
+-- Optional exact context pointer, not a copy or retention of post contents.
+alter table reports add column community_gif_post_id uuid references posts(id) on delete set null;
 create unique index reports_one_normal_per_gif on reports(reporter_id,community_gif_media_id) where community_gif_media_id is not null and category<>'child_safety';
 create unique index reports_one_child_per_gif on reports(reporter_id,community_gif_media_id) where community_gif_media_id is not null and category='child_safety';
 alter table child_safety_holds drop constraint child_safety_holds_target_type_check;

@@ -13,7 +13,7 @@ function date(value:unknown): string|null {
   return value;
 }
 type Case = {id:string;report_ref:string;target_type:string;report_id:string|null;post_id:string|null;message_id:string|null;review_on:string;revision_id:string|null;state:string;authority:string;rationale:string;lawful_until:string;created_at:string;updated_at:string;released_at:string|null};
-type Report = {id:string;target_type:string;target_post_id:string|null;message_id:string|null;category:string;status:string;reporter_id:string|null;target_user_id:string|null;community_gif_media_id?:string|null};
+type Report = {id:string;target_type:string;target_post_id:string|null;message_id:string|null;category:string;status:string;reporter_id:string|null;target_user_id:string|null;community_gif_media_id?:string|null;community_gif_post_id?:string|null};
 type Outcome = {status:number;error?:string;caseId?:string;state?:string};
 const fail=(status:number,error:string):Outcome=>({status,error});
 export async function lockChildSafetyHoldGate(query:SqlQuery) {
@@ -39,7 +39,7 @@ export async function holdCandidate(ref:string){
   if(!validHoldRef(ref))return null;
   const existing=await sqlOne(`${summarySql} where report_ref=$1`,[ref]);
   if(existing)return {existing};
-  const report=await sqlOne<Report>("select id,target_type,target_post_id,message_id,category,status,reporter_id,target_user_id,community_gif_media_id from reports where id=$1 and category='child_safety'",[ref]);
+  const report=await sqlOne<Report>("select id,target_type,target_post_id,message_id,category,status,reporter_id,target_user_id,community_gif_media_id,community_gif_post_id from reports where id=$1 and category='child_safety'",[ref]);
   if(!report||!["open","reviewing"].includes(report.status))return null;
   if(report.target_type==="post"){
     if(!report.target_post_id)return {reportRef:ref,targetType:report.target_type,available:false,attachments:[]};
@@ -74,7 +74,7 @@ export async function createHold(actor:string,input:Record<string,unknown>):Prom
     await lockChildSafetyHoldGate(query);
     const [prior]=await query("select id from child_safety_holds where report_ref=$1",[input.reportId]);
     if(prior)return fail(409,"A safeguarding case already exists for this report.");
-    const [report]=await query<Report>("select id,target_type,target_post_id,message_id,category,status,reporter_id,target_user_id,community_gif_media_id from reports where id=$1 for update",[input.reportId]);
+    const [report]=await query<Report>("select id,target_type,target_post_id,message_id,category,status,reporter_id,target_user_id,community_gif_media_id,community_gif_post_id from reports where id=$1 for update",[input.reportId]);
     if(!report||report.category!=="child_safety"||!["open","reviewing"].includes(report.status))return fail(404,"Case unavailable.");
     let postId:string|null=null,messageId:string|null=null; const attachments:{id:string;mime:string;position:number}[]=[]; let revisionId:string|null=null,evidenceVersion='not_applicable'; const attribution:Record<string,unknown>={reporterId:report.reporter_id,targetUserId:report.target_user_id};
     if(report.target_type==="post"){
@@ -99,7 +99,7 @@ export async function createHold(actor:string,input:Record<string,unknown>):Prom
       if(selected.length!==1||selected[0]!==report.community_gif_media_id)return fail(400,"Select the exact reported GIF asset.");
       const [m]=await query<{id:string;mime:string;owner_id:string}>(`select m.id,m.mime,m.owner_id from media m join community_gifs g on g.media_id=m.id where m.id=$1 and m.community_gif and not m.safety_quarantined and g.safety_reported for update of m,g`,[selected[0]]);
       if(!m)return fail(409,"The selected GIF is no longer available.");
-      Object.assign(attribution,{contributorId:m.owner_id});attachments.push({id:m.id,mime:m.mime,position:1});
+      Object.assign(attribution,{contributorId:m.owner_id,contextPostId:report.community_gif_post_id??null});attachments.push({id:m.id,mime:m.mime,position:1});
     }else if(report.target_type==="message"){
       if(selected.length!==0)return fail(400,"This message has no eligible attachment.");
       const [m]=report.message_id?await query<{id:string;sender_id:string;recipient_id:string}>("select id,sender_id,recipient_id from direct_messages where id=$1 and not safety_quarantined for update",[report.message_id]):[];
@@ -187,7 +187,7 @@ export async function disposeHold(actor:string,input:Record<string,unknown>):Pro
       await query("delete from posts where id=$1 and safety_quarantined and author_id is null",[row.post_id]);
     }
     for(const item of attachments)await query("delete from media where id=$1 and safety_quarantined",[item.media_id]);
-    await query(`update reports set message_evidence=null,details='',target_post_id=null,message_id=null,target_user_id=null,
+    await query(`update reports set message_evidence=null,details='',target_post_id=null,message_id=null,target_user_id=null,community_gif_post_id=null,
       status='resolved',outcome='Safety case closed',moderator_note=null,resolved_at=now() where id=$1`,[row.report_id]);
     await query("delete from reports where id=$1 and reporter_id is null",[row.report_id]);
     await event(query,row.id,actor,"disposition",row.lawful_until,row.review_on,authority,rationale,early);
@@ -221,6 +221,7 @@ export async function dismissWithoutHold(actor:string,input:Record<string,unknow
     if(report.community_gif_media_id)await query("delete from media where id=$1 and community_gif and not safety_quarantined and exists(select 1 from community_gifs g where g.media_id=media.id and g.safety_reported)",[report.community_gif_media_id]);
     await query("insert into child_safety_no_hold_decisions(report_ref,actor_ref,reason) values($1,$2,$3)",[input.reportId,actor,reason]);
     await query("update reports set status='resolved',outcome='Safety report reviewed; no hold required',details='',moderator_note=null,resolved_at=now() where id=$1",[input.reportId]);
+    await query("delete from reports where id=$1 and target_type='community_gif' and reporter_id is null",[input.reportId]);
     return {status:200,state:"dismissed"};
   });
 }

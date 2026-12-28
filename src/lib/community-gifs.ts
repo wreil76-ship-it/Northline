@@ -1,7 +1,7 @@
 import { sql,withTransaction,type SqlQuery } from "./db";
 import { lockChildSafetyHoldGate } from "./child-safety-holds";
 import { COMMUNITY_GIF_LIMITS as L,processCommunityGif } from "./community-gif-input";
-import { MAX_MEDIA_BYTES,MAX_MEDIA_COUNT } from "./limits";
+import {lockedMediaStorageWouldExceed} from "./media-capacity";
 import { detectPii } from "./pii";
 import { publicAgeSql } from "./age-policy";
 
@@ -21,11 +21,17 @@ export function communityLabels(title:unknown,tags:unknown,listed:boolean){
  return {title:t,tags:[...new Set(parsed as string[])]};
 }
 export const communitySearchTerm=(q:unknown)=>label(q,45,true);
+const keywordAllowed=(viewer:string,text:string)=>`not exists(select 1 from muted_keywords mk where mk.user_id=${viewer} and position(lower(mk.phrase) in lower(${text}))>0)`;
+const assetKeywords=(viewer:string)=>`(not g.listed or ${keywordAllowed(viewer,"g.title||' '||array_to_string(g.tags,' ')")})`;
 const unblocked=(viewer:string,owner:string)=>`not exists(select 1 from blocks b where (b.blocker_id=${viewer} and b.blocked_id=${owner}) or (b.blocker_id=${owner} and b.blocked_id=${viewer}))
  and not exists(select 1 from mutes mu where mu.muter_id=${viewer} and mu.muted_id=${owner})`;
+const postReadable=(viewer:string)=>`not p.hidden and not p.removed and not p.safety_quarantined and not a.suspended and ${publicAgeSql("a")}
+ and (a.visibility='public' or a.id=${viewer} or exists(select 1 from follows f where f.follower_id=${viewer} and f.followee_id=a.id and f.status='accepted'))
+ and ${unblocked(viewer,"a.id")} and ${keywordAllowed(viewer,"p.body")}`;
+const pendingReviewable=`((g.listed and u.visibility='public') or exists(select 1 from posts cp where cp.community_gif_id=m.id and cp.author_id=m.owner_id and not cp.hidden and not cp.removed and not cp.safety_quarantined))`;
 // Same eligibility for search, direct library bytes, and cross-member reuse.
 export const libraryVisible=(viewer:string)=>`m.community_gif and not m.safety_quarantined and not g.safety_reported and g.listed and m.review_status='approved'
- and u.visibility='public' and not u.suspended and ${publicAgeSql("u")} and ${unblocked(viewer,"u.id")} and not exists(select 1 from muted_keywords mk where mk.user_id=${viewer} and position(lower(mk.phrase) in lower(g.title||' '||array_to_string(g.tags,' ')))>0)`;
+ and u.visibility='public' and not u.suspended and ${publicAgeSql("u")} and ${unblocked(viewer,"u.id")} and ${assetKeywords(viewer)}`;
 export type CommunityGifView={id:string;title:string;tags:string[];uploadedBy:string|null;width:number;height:number};
 export async function searchCommunityGifs(viewer:string,term:string,handle:string|null){
  return sql<CommunityGifView>(`select m.id,g.title,g.tags,case when g.credit then u.handle else null end as "uploadedBy",m.width,m.height
@@ -34,10 +40,10 @@ export async function searchCommunityGifs(viewer:string,term:string,handle:strin
  and ($3::text is null or (g.credit and u.handle=$3))
  order by g.created_at desc,m.id desc limit 12`,[viewer,term,handle]);
 }
-export async function ownCommunityGifs(viewer:string){
- return sql(`select m.id,g.listed,g.credit,g.title,g.tags,m.width,m.height,m.review_status as status,g.created_at as "createdAt"
+export async function ownCommunityGifs(viewer:string,paused=false){
+ return sql(`select m.id,g.listed,case when $2 then false else g.credit end as credit,case when $2 then '' else g.title end as title,case when $2 then '{}'::text[] else g.tags end as tags,m.review_status as status,g.created_at as "createdAt"
  from community_gifs g join media m on m.id=g.media_id where m.owner_id=$1 and m.community_gif and not m.safety_quarantined and not g.safety_reported
- order by g.created_at desc,m.id desc limit 10`,[viewer]);
+ order by g.created_at desc,m.id desc limit 10`,[viewer,paused]);
 }
 const uploadState=globalThis as unknown as {giverCommunityGifDecoding?:boolean};
 export async function uploadCommunityGif(viewer:string,input:Buffer,opts:{listed:boolean;credit:boolean;title:string;tags:string[]}){
@@ -52,12 +58,10 @@ export async function uploadCommunityGif(viewer:string,input:Buffer,opts:{listed
    if(!u||u.suspended||u.age_band!=="adult"||(opts.listed&&u.visibility!=="public"))return {status:403,error:"Only an eligible public account may contribute to the community library."};
    const [duplicate]=await query("select 1 from community_gifs g join media m on m.id=g.media_id where m.owner_id=$1 and g.sha256=$2",[viewer,processed.sha256]);
    if(duplicate)return {status:409,error:"You have already uploaded this GIF. Manage your uploads instead."};
-   const [usage]=await query<{mine:number;total:number;bytes:string;all_count:number;all_bytes:string}>(`select count(*) filter(where community_gif and owner_id=$1)::int as mine,
-    count(*) filter(where community_gif)::int as total,coalesce(sum(octet_length(bytes)) filter(where community_gif),0)::text as bytes,
-    count(*)::int as all_count,coalesce(sum(octet_length(bytes)),0)::text as all_bytes from media`,[viewer]);
+   const [usage]=await query<{mine:number;total:number;bytes:string}>(`select count(*) filter(where community_gif and owner_id=$1)::int as mine,
+    count(*) filter(where community_gif)::int as total,coalesce(sum(octet_length(bytes)) filter(where community_gif),0)::text as bytes from media`,[viewer]);
    if(usage.mine>=L.perMember)return {status:409,error:"Your GIF upload limit is reached. Remove an unused GIF first."};
-   if(usage.total>=L.globalCount||Number(usage.bytes)+processed.bytes.length>L.globalBytes||usage.all_count>=MAX_MEDIA_COUNT||
-    Number(usage.all_bytes)+processed.bytes.length>MAX_MEDIA_BYTES)return {status:507,error:"Community GIF storage is full. Try again later."};
+   if(usage.total>=L.globalCount||Number(usage.bytes)+processed.bytes.length>L.globalBytes||await lockedMediaStorageWouldExceed(query,processed.bytes.length))return {status:507,error:"Community GIF storage is full. Try again later."};
    const [m]=await query<{id:string}>(`insert into media(owner_id,mime,bytes,width,height,metadata_stripped,review_status,community_gif)
      values($1,'image/webp',$2,$3,$4,true,'pending',true) returning id`,[viewer,processed.bytes,processed.width,processed.height]);
    await query(`insert into community_gifs(media_id,listed,credit,title,tags,sha256,frames,duration_ms)
@@ -90,14 +94,12 @@ export async function readCommunityGifBytes(viewer:string,id:string,head:boolean
     from community_gifs g join media m on m.id=g.media_id join users u on u.id=m.owner_id
     where m.id=$2 and m.community_gif and not m.safety_quarantined and not g.safety_reported and not u.suspended and ${publicAgeSql("u")}
     and (
-      ($4 and $6::uuid is null and m.review_status='pending' and m.owner_id<>$1 and (g.listed or exists(select 1 from posts cp where cp.community_gif_id=m.id and cp.author_id=m.owner_id and not cp.hidden and not cp.removed and not cp.safety_quarantined)))
-      or ($4 and $6::uuid is not null and exists(select 1 from reports r where r.id=$6 and r.community_gif_media_id=m.id and r.category<>'child_safety' and r.status in ('open','reviewing')))
-      or (not $4 and m.owner_id=$1 and m.review_status in ('pending','approved'))
-      or (not $4 and (${libraryVisible("$1")}))
-      or (not $4 and m.review_status='approved' and ${unblocked("$1","u.id")} and exists (
-       select 1 from posts p join users a on a.id=p.author_id where p.id=$5 and p.community_gif_id=m.id and p.author_id=m.owner_id
-       and not p.hidden and not p.removed and not p.safety_quarantined and not a.suspended and ${publicAgeSql("a")}
-       and (a.visibility='public' or a.id=$1 or exists(select 1 from follows f where f.follower_id=$1 and f.followee_id=a.id and f.status='accepted'))
+      ($4 and $6::uuid is null and m.review_status='pending' and m.owner_id<>$1 and ${pendingReviewable})
+      or ($4 and $6::uuid is not null and m.owner_id<>$1 and (${libraryVisible("$1")}) and exists(select 1 from reports r where r.id=$6 and r.community_gif_media_id=m.id and r.category<>'child_safety' and r.status in ('open','reviewing')))
+      or (not $4 and $5::uuid is null and ((m.owner_id=$1 and m.review_status in ('pending','approved')) or (${libraryVisible("$1")})))
+      or (not $4 and $5::uuid is not null and ${unblocked("$1","u.id")} and ${assetKeywords("$1")} and exists (
+       select 1 from posts p join users a on a.id=p.author_id where p.id=$5 and p.community_gif_id=m.id and ${postReadable("$1")}
+        and ((p.author_id=m.owner_id and (m.review_status='approved' or (m.review_status='pending' and m.owner_id=$1))) or (${libraryVisible("$1")}))
       ))
     ) for share of m,g,u`,[viewer,id,head,review,postId,reportId]);
    return m??null;
@@ -105,14 +107,14 @@ export async function readCommunityGifBytes(viewer:string,id:string,head:boolean
 }
 export async function communityReviewQueue(){
  return sql(`select m.id,g.listed,g.title,g.tags,u.handle,m.created_at as "createdAt",g.duration_ms as "durationMs" from community_gifs g join media m on m.id=g.media_id join users u on u.id=m.owner_id
- where m.community_gif and not m.safety_quarantined and not g.safety_reported and m.review_status='pending' and not u.suspended and (g.listed or exists(select 1 from posts cp where cp.community_gif_id=m.id and cp.author_id=m.owner_id and not cp.hidden and not cp.removed and not cp.safety_quarantined))
+ where m.community_gif and not m.safety_quarantined and not g.safety_reported and m.review_status='pending' and not u.suspended and ${pendingReviewable}
  order by m.created_at,m.id limit 20`);
 }
 export async function reviewCommunityGif(reviewer:string,id:string,approve:boolean,note:string){
  return withTransaction(async query=>{
    await lockChildSafetyHoldGate(query);
    const [m]=await query<{owner_id:string}>(`select m.owner_id from media m join community_gifs g on g.media_id=m.id join users u on u.id=m.owner_id
-    where not u.suspended and ${publicAgeSql("u")} and m.id=$1 and m.community_gif and not m.safety_quarantined and not g.safety_reported and m.review_status='pending' and (g.listed or exists(select 1 from posts cp where cp.community_gif_id=m.id and cp.author_id=m.owner_id and not cp.hidden and not cp.removed and not cp.safety_quarantined)) for update of m,g`,[id]);
+    where not u.suspended and ${publicAgeSql("u")} and m.id=$1 and m.community_gif and not m.safety_quarantined and not g.safety_reported and m.review_status='pending' and ${pendingReviewable} for update of m,g`,[id]);
    if(!m||m.owner_id===reviewer)return {status:404,error:"GIF unavailable; another moderator must review this upload."};
    if(!approve){
      await query("update community_gifs set listed=false,credit=false,title='',tags='{}' where media_id=$1",[id]);
@@ -125,17 +127,16 @@ export async function reviewCommunityGif(reviewer:string,id:string,approve:boole
 export async function reportCommunityGif(viewer:string,id:string,category:string,postId:string|null,staff:boolean){
  return withTransaction(async query=>{
    await lockChildSafetyHoldGate(query);
-   const [m]=await query<{owner_id:string}>(`select m.owner_id from media m join community_gifs g on g.media_id=m.id join users u on u.id=m.owner_id
+   const [m]=await query<{owner_id:string;context_post_id:string|null}>(`select m.owner_id,(select p.id from posts p join users a on a.id=p.author_id where p.id=$5 and p.community_gif_id=m.id and ${postReadable("$1")} and ${assetKeywords("$1")}) as context_post_id from media m join community_gifs g on g.media_id=m.id join users u on u.id=m.owner_id
     where m.id=$2 and m.community_gif and not m.safety_quarantined and not g.safety_reported and not u.suspended and ${publicAgeSql("u")}
-    and ((${libraryVisible("$1")}) or ($3='child_safety' and (m.owner_id=$1 or ($4 and m.review_status='pending' and (g.listed or exists(select 1 from posts cp where cp.community_gif_id=m.id and cp.author_id=m.owner_id and not cp.hidden and not cp.removed and not cp.safety_quarantined)))))
+    and ((${libraryVisible("$1")}) or ($3='child_safety' and (m.owner_id=$1 or ($4 and m.review_status='pending' and ${pendingReviewable})))
       or (m.review_status='approved' and ${unblocked("$1","u.id")} and exists(
        select 1 from posts p join users a on a.id=p.author_id where p.id=$5 and p.community_gif_id=m.id and p.author_id=m.owner_id
-       and not p.hidden and not p.removed and not p.safety_quarantined and not a.suspended and ${publicAgeSql("a")}
-       and (a.visibility='public' or a.id=$1 or exists(select 1 from follows f where f.follower_id=$1 and f.followee_id=a.id and f.status='accepted'))
+       and ${postReadable("$1")} and ${assetKeywords("$1")}
       ))) for update of m,g`,[viewer,id,category,staff,postId]);
    if(!m||(m.owner_id===viewer&&category!=="child_safety"))return {status:404,error:"GIF unavailable."};
-   const [inserted]=await query(`insert into reports(reporter_id,target_type,target_user_id,community_gif_media_id,category,details)
-    values($1,'community_gif',$2,$3,$4,'') on conflict do nothing returning id`,[viewer,m.owner_id,id,category]);
+   const [inserted]=await query(`insert into reports(reporter_id,target_type,target_user_id,community_gif_media_id,community_gif_post_id,category,details)
+    values($1,'community_gif',$2,$3,$4,$5,'') on conflict do nothing returning id`,[viewer,m.owner_id,id,m.context_post_id,category]);
    if(!inserted)return {status:409,error:"GIF already reported."};
    if(category==="child_safety")await query("update community_gifs set safety_reported=true,listed=false,credit=false,title='',tags='{}' where media_id=$1",[id]);
    return {status:201};
@@ -159,10 +160,8 @@ export async function postCommunityGif(viewer:string,id:string,postId:string):Pr
  case when g.listed and g.credit and u.visibility='public' then u.handle else null end as "uploadedBy",
  m.width,m.height,m.review_status as status
  from community_gifs g join media m on m.id=g.media_id join users u on u.id=m.owner_id join posts p on p.community_gif_id=m.id join users a on a.id=p.author_id
- where m.id=$2 and p.id=$3 and not p.hidden and not p.removed and not p.safety_quarantined and not a.suspended and ${publicAgeSql("a")}
- and (a.visibility='public' or a.id=$1 or exists(select 1 from follows f where f.follower_id=$1 and f.followee_id=a.id and f.status='accepted'))
- and ${unblocked("$1","a.id")} and m.community_gif and not m.safety_quarantined and not g.safety_reported and not u.suspended and ${publicAgeSql("u")}
- and ${unblocked("$1","u.id")}
+ where m.id=$2 and p.id=$3 and ${postReadable("$1")} and m.community_gif and not m.safety_quarantined and not g.safety_reported and not u.suspended and ${publicAgeSql("u")}
+ and ${unblocked("$1","u.id")} and ${assetKeywords("$1")}
  and (
    (m.owner_id=p.author_id and m.review_status='approved')
    or (m.owner_id=p.author_id and a.id=$1 and m.review_status='pending')
@@ -172,4 +171,4 @@ export async function postCommunityGif(viewer:string,id:string,postId:string):Pr
 
 export const communityMediaActivitySql=(viewer:string)=>communityGifsEnabled()?`exists(select 1 from community_gifs g join media m on m.id=g.media_id join users u on u.id=m.owner_id
  where g.media_id=p.community_gif_id and m.community_gif and not m.safety_quarantined and not g.safety_reported and not u.suspended and ${publicAgeSql("u")}
- and ${unblocked(viewer,"u.id")} and ((m.owner_id=p.author_id and m.review_status='approved') or (m.owner_id=p.author_id and p.author_id=${viewer} and m.review_status='pending') or (${libraryVisible(viewer)})))`:"false";
+ and ${unblocked(viewer,"u.id")} and ${assetKeywords(viewer)} and ${keywordAllowed(viewer,"p.body")} and ((m.owner_id=p.author_id and m.review_status='approved') or (m.owner_id=p.author_id and p.author_id=${viewer} and m.review_status='pending') or (${libraryVisible(viewer)})))`:"false";

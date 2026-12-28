@@ -7,8 +7,8 @@ import {communityGifsEnabled,communityLabels,communitySearchTerm,ownCommunityGif
 
 export async function GET(request:Request){
  const session=await requireUser(request);if(isResponse(session))return session;
- if(!communityGifsEnabled())return json({enabled:false,items:[]});
- return json({enabled:true,items:await ownCommunityGifs(session.user.id)});
+ const enabled=communityGifsEnabled();
+ return json({enabled,items:await ownCommunityGifs(session.user.id,!enabled)});
 }
 export async function POST(request:Request){
  const session=await requireUser(request,{mutate:true});if(isResponse(session))return session;

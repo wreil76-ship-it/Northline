@@ -26,7 +26,7 @@ export const HEAD=bytes;
 export async function DELETE(request:Request,context:Context){
  const session=await requireUser(request,{mutate:true});if(isResponse(session))return session;
  const {id}=await context.params;
- if(!communityGifsEnabled()||!validCommunityGif(id))return error("GIF unavailable.",404);
+ if(!validCommunityGif(id))return error("GIF unavailable.",404);
  const result=await removeCommunityGif(session.user.id,id,new URL(request.url).searchParams.get("unlist")==="1");
  return "error" in result?error(result.error??"GIF unavailable.",result.status):json({ok:true});
 }

@@ -2,7 +2,7 @@ import { isResponse, requireUser } from "@/lib/guard";
 import { error, json } from "@/lib/http";
 import { hitRateLimit } from "@/lib/rate-limit";
 import { processImage, readUploadedImage } from "@/lib/images";
-import { mediaStorageWouldExceed, saveProcessedMedia } from "@/lib/avatars";
+import { saveProcessedMedia } from "@/lib/avatars";
 
 export async function POST(request: Request) {
   const session = await requireUser(request, { mutate: true });
@@ -17,19 +17,16 @@ export async function POST(request: Request) {
   const processed = await processImage(uploaded.input, { width: 1600, height: 1600, fit: "inside" });
   if ("error" in processed) return error(processed.error, 400);
 
-  if (await mediaStorageWouldExceed(processed.output.length)) {
-    return error("Image storage is full. Try again later.", 507);
-  }
-
-  const savedId = await saveProcessedMedia({
+  const saved = await saveProcessedMedia({
     ownerId: session.user.id,
     bytes: processed.output,
     width: processed.width,
     height: processed.height,
   });
-  if (!savedId) return error("Could not save the image.", 500);
+  if(saved.full)return error("Image storage is full. Try again later.",507);
+  if (!saved.id) return error("Could not save the image.", 500);
   return json(
-    { id: savedId, metadataStripped: true, width: processed.width, height: processed.height },
+    { id: saved.id, metadataStripped: true, width: processed.width, height: processed.height },
     201,
   );
 }
