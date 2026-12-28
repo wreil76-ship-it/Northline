@@ -817,7 +817,7 @@ public class NativeFlowTest {
             click(scenario,confirm);clickInDraft(scenario,"Start a conversation","Full Send");awaitText(scenario,"Synthetic address cabin");assertTrue(fixture.cabinSubmitted.getBoolean("confirmPii"));
         }
     }
-    @Test public void sixReactionChoicesPreserveScrolledPostAndAllowUndo()throws Exception{
+    @Test public void eightReactionChoicesPreserveScrolledPostAndAllowUndo()throws Exception{
         Fixture fixture=new Fixture();fixture.multiFeed=true;String anchor=multiId(6);
         try(ActivityScenario<MainActivity> scenario=ActivityScenario.launch(MainActivity.class)){
             scenario.onActivity(a->{try{Field f=MainActivity.class.getDeclaredField("api");f.setAccessible(true);f.set(a,new GiverApi(fixture));}catch(Exception e){throw new AssertionError(e);}});
@@ -826,12 +826,12 @@ public class NativeFlowTest {
             scenario.onActivity(a->{android.widget.ScrollView scroll=scrollOf(a);scroll.scrollTo(0,scroll.getScrollY()+postOffset(a,anchor)+Math.round(24*a.getResources().getDisplayMetrics().density));
                 assertTrue(scroll.getScrollY()>0);assertEquals(anchor,firstVisiblePost(a));expected.set(postOffset(a,anchor));});
             awaitStableAnchor(scenario,anchor,expected.get());
-            String[] values={"like","love","laugh","wow","sad","cheer"},labels={"Like","Love","Laugh","Wow","Sad","Cheer"},emoji={"👍","❤️","😂","😮","😢","🙌"};
+            String[] values={"like","love","laugh","wow","sad","cheer","angry","skull"},labels={"Like","Love","Laugh","Wow","Sad","Cheer","Angry","Skull"},emoji={"👍","❤️","😂","😮","😢","🙌","😡","💀"};
             for(int i=0;i<values.length;i++){
                 clickPostControl(scenario,anchor,"Reactions ▾");clickDialogText(emoji[i]+" "+labels[i]+" · 0");
                 awaitPostControl(scenario,anchor,emoji[i]+" 1");awaitStableAnchor(scenario,anchor,expected.get());assertEquals(values[i],fixture.kinds.get(anchor));
             }
-            clickPostControl(scenario,anchor,"Reactions ▾");clickDialogText("🙌 Cheer · 1 (selected)");awaitPostControl(scenario,anchor,"👍 0");awaitStableAnchor(scenario,anchor,expected.get());assertNull(fixture.kinds.get(anchor));
+            clickPostControl(scenario,anchor,"Reactions ▾");clickDialogText("💀 Skull · 1 (selected)");awaitPostControl(scenario,anchor,"👍 0");awaitStableAnchor(scenario,anchor,expected.get());assertNull(fixture.kinds.get(anchor));
         }
     }
 

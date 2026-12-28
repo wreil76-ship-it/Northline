@@ -362,7 +362,7 @@ final class GiverApi {
         return write("/api/jukebox",json("title",safePublicBody(title),"artist",safePublicBody(artist),"link",music.url,"comment",safePublicBody(comment)));
     }
     JSONObject react(String id, String action, String reaction) throws Exception {
-        if(!java.util.Arrays.asList("reaction","boost","bookmark").contains(action)||("reaction".equals(action)&&reaction!=null&&!java.util.Arrays.asList("like","love","laugh","wow","sad","cheer").contains(reaction)))throw new Failure(400,"Unknown reaction.");
+        if(!java.util.Arrays.asList("reaction","boost","bookmark").contains(action)||("reaction".equals(action)&&reaction!=null&&!java.util.Arrays.asList("like","love","laugh","wow","sad","cheer","angry","skull").contains(reaction)))throw new Failure(400,"Unknown reaction.");
         return write("/api/posts/"+Contract.id(id)+"/react",json("action",action,"reaction",reaction==null?JSONObject.NULL:reaction));
     }
     JSONObject editPost(String id,String body,String expectedEditedAt,boolean confirmPii) throws Exception {
