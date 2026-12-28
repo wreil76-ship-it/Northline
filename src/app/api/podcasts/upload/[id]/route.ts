@@ -5,7 +5,7 @@ import { canUploadPodcasts,validPodcastRef,receivePodcast } from "@/lib/podcasts
 export const runtime="nodejs";
 export async function PUT(request:Request,{params}:{params:Promise<{id:string}>}){
  const session=await requireUser(request,{mutate:true});if(isResponse(session))return session;
- const {id}=await params;if(!validPodcastRef(id)||!canUploadPodcasts(session.user))return error("Upload draft unavailable.",404);
+ const {id}=await params;if(!validPodcastRef(id)||!await canUploadPodcasts(session.user))return error("Upload draft unavailable.",404);
  if(request.headers.get("x-giver-podcast-rights")!=="original-spoken-audio-authorized")return error("Confirm rights for this recording before uploading.",400);
  if(request.headers.get("content-type")!=="application/octet-stream")return error("Choose a supported audio file.",415);
  const retry=await rateLimitRetryAfter([{bucket:`podcast-upload:${session.user.id}`,limit:3,windowMs:86_400_000},{bucket:"podcast-upload-global",limit:6,windowMs:86_400_000}]);
