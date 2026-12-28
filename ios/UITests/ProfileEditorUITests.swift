@@ -171,6 +171,36 @@ final class ProfileEditorUITests: XCTestCase {
         XCTAssertFalse(repair.exists)
     }
 
+    @MainActor func testAccountDeletionRequiresPasswordAndConfirmation() {
+        for restricted in [false,true] {
+            let app=XCUIApplication()
+            app.launchArguments=["--giver-preview","--giver-preview-account-deletion",restricted ? "--giver-preview-ineligible" : "--giver-preview-privacy"]
+            app.launch()
+            let delete=app.buttons["Delete account"].firstMatch
+            for _ in 0..<8 where !delete.isHittable { app.swipeUp() }
+            XCTAssertTrue(delete.waitForExistence(timeout:20));delete.tap()
+            let password=app.secureTextFields["account-deletion-password"].firstMatch
+            XCTAssertTrue(password.waitForExistence(timeout:15))
+            let confirmed=app.switches["account-deletion-confirmed"].firstMatch, submit=app.buttons["account-deletion-submit"].firstMatch
+            for _ in 0..<3 where !submit.exists {app.swipeUp()}
+            XCTAssertFalse(submit.isEnabled)
+            if !password.isHittable { app.swipeDown() };password.tap();password.typeText("valid synthetic deletion password")
+            XCTAssertFalse(submit.isEnabled)
+            let cancel=app.buttons["Cancel"].firstMatch;cancel.tap()
+            for _ in 0..<8 where !delete.isHittable {app.swipeUp()};delete.tap()
+            XCTAssertTrue(password.waitForExistence(timeout:15));XCTAssertFalse(submit.isEnabled)
+            password.tap();password.typeText("wrong synthetic deletion password")
+            for _ in 0..<4 where !confirmed.isHittable {app.swipeUp()}
+            confirmed.coordinate(withNormalizedOffset:CGVector(dx:0.92,dy:0.5)).tap()
+            for _ in 0..<4 where !submit.isHittable {app.swipeUp()};XCTAssertTrue(submit.isEnabled);submit.tap()
+            XCTAssertTrue(app.staticTexts["account-deletion-error"].waitForExistence(timeout:15));XCTAssertFalse(submit.isEnabled)
+            for _ in 0..<4 where !password.isHittable {app.swipeDown()};password.tap();password.typeText("valid synthetic deletion password")
+            for _ in 0..<4 where !confirmed.isHittable {app.swipeUp()};confirmed.coordinate(withNormalizedOffset:CGVector(dx:0.92,dy:0.5)).tap()
+            for _ in 0..<4 where !submit.isHittable {app.swipeUp()};XCTAssertTrue(submit.isEnabled);submit.tap()
+            XCTAssertTrue(app.buttons["Sign in"].waitForExistence(timeout:20))
+            app.terminate()
+        }
+    }
     @MainActor func testNativePrivacyAndFollowRequestControls() {
         let app = XCUIApplication()
         app.launchArguments = ["--giver-preview","--giver-preview-privacy"]

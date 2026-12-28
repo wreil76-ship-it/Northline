@@ -4409,27 +4409,37 @@ struct DeleteAccountScreen: View {
     @ObservedObject var model: AppModel
     let member: Member
     @Environment(\.dismiss) private var dismiss
-    @State private var confirmation = ""
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var password = ""
+    @State private var confirmed = false
     @State private var waiting = false
     @State private var errorText: String?
+
+    private func clearConfirmation() { password = ""; confirmed = false }
 
     var body: some View {
         NavigationStack {
             Form {
                 Section {
                     Text("This deletes your account, posts, messages, sessions and related records from the active service on both iPhone and the web. Other members’ reports may retain selected evidence for safety or legal reasons, and protected backups may persist. You can’t undo account deletion.")
-                    TextField("Type \(member.handle) to confirm", text: $confirmation)
-                        .textInputAutocapitalization(.never).autocorrectionDisabled().disabled(waiting)
-                    if let errorText { Text(errorText).foregroundStyle(.red) }
+                    SecureField("Current account password",text:$password).textContentType(.password)
+                        .accessibilityIdentifier("account-deletion-password").disabled(waiting)
+                    Toggle("I understand this permanently deletes my account.",isOn:$confirmed)
+                        .accessibilityIdentifier("account-deletion-confirmed").disabled(waiting)
+                    Link("Forgot your password?",destination:URL(string:"https://joingiver.ca/reset-password")!)
+                    Link("Account deletion support",destination:URL(string:"https://joingiver.ca/support")!)
+                    if let errorText { Text(errorText).foregroundStyle(.red).accessibilityIdentifier("account-deletion-error") }
                 }
                 Section {
                     Button(waiting ? "Deleting…" : "Delete my account", role: .destructive) {
-                        waiting = true
+                        guard model.member?.id == member.id, confirmed, !password.isEmpty, password.utf16.count <= 128 else { return }
+                        let entered = password
+                        clearConfirmation(); waiting = true; errorText = nil
                         Task {
-                            defer { waiting = false }
+                            defer { waiting = false; clearConfirmation() }
                             do {
+                                try await model.api.deleteAccount(ownerID:member.id,password:entered,confirmed:true)
                                 NativePushCoordinator.shared.beginSignOut(member.id)
-                                try await model.api.deleteAccount(confirmation: confirmation)
                                 dismiss()
                                 model.member = nil
                             } catch {
@@ -4437,12 +4447,14 @@ struct DeleteAccountScreen: View {
                                 else { errorText = error.localizedDescription }
                             }
                         }
-                    }.disabled(waiting || confirmation != member.handle)
+                    }.accessibilityIdentifier("account-deletion-submit").disabled(waiting || !confirmed || password.isEmpty || password.utf16.count > 128)
                 }
             }.navigationTitle("Delete account").navigationBarTitleDisplayMode(.inline)
                 .toolbar {
-                    ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.disabled(waiting) }
+                    ToolbarItem(placement: .cancellationAction) { Button("Cancel") { clearConfirmation(); dismiss() }.disabled(waiting) }
                 }.interactiveDismissDisabled(waiting)
+                .onDisappear { clearConfirmation() }
+                .onChange(of:scenePhase) { _, phase in if phase == .background { clearConfirmation() } }
         }
     }
 }
@@ -4457,6 +4469,7 @@ final class GiverPreviewProtocol: URLProtocol, @unchecked Sendable {
     private static var pendingHandles:Set<String> = ["mayar","marcqc"]
     private static var previewKeywords:[[String:String]] = []
     private static var previewMusicReply=false
+    private static var previewDeleted=false
     private static var previewReaction: String? = ProcessInfo.processInfo.arguments.contains("--giver-preview-reaction-unknown") ? "future-kind" : nil
     private static func reactionFixture(_ post: [String:Any], mutate: Bool = false, selection: String? = nil) -> [String:Any] {
         profileLock.lock(); defer { profileLock.unlock() }
@@ -4647,8 +4660,18 @@ final class GiverPreviewProtocol: URLProtocol, @unchecked Sendable {
                 if input["confirmPii"] as? Bool == true { data = ["ok":true] }
                 else { status = 409; data = ["error":"This post may contain personal information. Confirm before publishing.","piiFlags":["address"]] }
             } else { status = 400; data = ["error":"Unexpected synthetic public draft."] }
+        case "/api/account" where ProcessInfo.processInfo.arguments.contains("--giver-preview-account-deletion"):
+            let input=(try? JSONSerialization.jsonObject(with:requestBytes()) as? [String:Any]) ?? [:]
+            if request.httpMethod != "DELETE" || Set(input.keys) != Set(["password","confirmed"]) || input["confirmed"] as? Bool != true {
+                status=400; data=["error":"Invalid fixture confirmation."]
+            } else if input["password"] as? String != "valid synthetic deletion password" {
+                status=403; data=["error":"That password did not match."]
+            } else {
+                Self.profileLock.lock(); Self.previewDeleted=true; Self.profileLock.unlock(); data=["ok":true]
+            }
         case "/api/me":
-            let signedOut = ProcessInfo.processInfo.arguments.contains("--giver-preview-recovery") || ProcessInfo.processInfo.arguments.contains("--giver-preview-feedback")
+            Self.profileLock.lock(); let deleted=Self.previewDeleted; Self.profileLock.unlock()
+            let signedOut = deleted || ProcessInfo.processInfo.arguments.contains("--giver-preview-recovery") || ProcessInfo.processInfo.arguments.contains("--giver-preview-feedback")
             data = ["user": signedOut ? NSNull() as Any : owner as Any, "csrf":"fixture-only"]
         case "/api/tiktok/resolve-share", "/api/facebook/resolve-share":
             data = ["url":NSNull()]
