@@ -1,6 +1,6 @@
 import { statfs } from "node:fs/promises";
 import { randomBytes,randomUUID } from "node:crypto";
-import { remotePodcastSelected,remotePodcastEnabled,REMOTE_PODCAST_LIMITS as R,remoteJobCapability,remoteCapabilityHash,queueRemotePodcast,remotePodcastStatus,headRemotePodcast,readRemotePodcastRange,type WorkerScope,type RemoteReceipt } from "./podcast-worker-client";
+import { remotePodcastSelected,remotePodcastEnabled,directPodcastEnabled,REMOTE_PODCAST_LIMITS as R,remoteJobCapability,remoteCapabilityHash,queueRemotePodcast,remotePodcastStatus,headRemotePodcast,readRemotePodcastRange,type WorkerScope,type RemoteReceipt } from "./podcast-worker-client";
 import { authorizeRemotePurge,attemptRemotePurge } from "./podcast-remote-lifecycle";
 import { tmpdir } from "node:os";
 import { parseAdminHandles } from "./admin";
@@ -34,10 +34,16 @@ const joins=`podcast_episodes e join podcast_shows s on s.id=e.show_id join user
 const info=`e.id,e.title,e.description,e.duration_ms as "durationMs",e.created_at as "createdAt",m.review_status as status,s.id as "showId",s.title as "showTitle",s.description as "showDescription",u.handle as creator`;
 const fail=(status:number,error:string)=>({status,error});
 const ok=(status=200,id?:string)=>({status,id});
+// Opportunistic, bounded cleanup of expired direct playback grants (request
+// records cascade). A paused feature or idle server remains fail closed.
+export async function prunePodcastDirectGrants(q:SqlQuery=sql){
+ await q("delete from podcast_direct_grants where expires_at<=now() and play_id in (select play_id from podcast_direct_grants where expires_at<=now() order by expires_at,play_id limit 8)");
+}
 export async function podcastDirectory(viewer:string,showId:string|null){
+ await prunePodcastDirectGrants().catch(()=>undefined);
  if(!podcastsEnabled())return {shows:[],episodes:[]};
  const shows=await sql(`select distinct s.id,s.title,s.description,u.handle as creator,exists(select 1 from podcast_saved_shows v where v.user_id=$1 and v.show_id=s.id) as saved from ${joins} where ${podcastVisible("$1")} and ($2::uuid is null or s.id=$2) order by s.title,s.id limit 20`,[viewer,showId]);
- const episodes=showId?await sql(`select ${info} from ${joins} where s.id=$2 and ${podcastVisible("$1")} order by e.created_at desc,e.id desc limit 12`,[viewer,showId]):[];
+ const episodes=showId?await sql(`select ${info},(m.podcast_remote_object_id is not null and ${directPodcastEnabled()?"true":"false"}) as "directAvailable" from ${joins} where s.id=$2 and ${podcastVisible("$1")} order by e.created_at desc,e.id desc limit 12`,[viewer,showId]):[];
  return {shows,episodes};
 }
 export async function ownPodcasts(viewer:string){
@@ -136,7 +142,7 @@ export const podcastAccountHash=(id:string)=>hashToken(`giver-podcast-budget-v1:
 // The existing hold gate serializes *all* ranges and writes. Reserve exact
 // response bytes before delivery; disconnected clients/retries are charged
 // conservatively so no cancellation or race can exceed the aggregate budget.
-async function reserveBytes(q:SqlQuery,viewer:string,bytes:number){
+export async function reserveBytes(q:SqlQuery,viewer:string,bytes:number){
  const month=new Date().toISOString().slice(0,7),key=podcastAccountHash(viewer);
  await q("delete from podcast_bandwidth_month where month<>$1",[month]);
  await q("insert into podcast_bandwidth_month(month,bytes) values($1,0) on conflict do nothing",[month]);
@@ -150,7 +156,7 @@ type AudioMode="ordinary"|"review"|"report"|"own";
 type RemoteAudio={objectId:string;mediaId:string;length:number;viewer:string;sessionId:string;episodeId:string;mode:AudioMode;reportId:string|null};
 type AudioResult={status:number;length?:number;count?:number;start?:number;end?:number;bytes?:Buffer;remote?:RemoteAudio};
 type AudioAsset={id:string;length:number;object_id:string|null};
-async function audioAsset(q:SqlQuery,viewer:string,sessionId:string,id:string,mode:AudioMode,reportId:string|null):Promise<{status:number;asset?:AudioAsset}>{
+export async function audioAsset(q:SqlQuery,viewer:string,sessionId:string,id:string,mode:AudioMode,reportId:string|null):Promise<{status:number;asset?:AudioAsset}>{
  if(!podcastsEnabled())return {status:404};
  const [actor]=await q<{role:string;handle:string;age_band:string;suspended:boolean}>("select role,handle,age_band,suspended from users where id=$1",[viewer]);
  if(!actor||actor.age_band!=="adult"||actor.suspended||!await activeSession(q,viewer,sessionId))return {status:403};
@@ -258,12 +264,17 @@ export async function refreshRemotePodcasts(viewer:string,sessionId:string){
  }
  return ok();
 }
-export async function authorizePodcastWorker(scope:WorkerScope,nonce:string){
- const fresh=await withTransaction(async q=>{
+export async function claimPodcastWorkerNonce(nonce:string){
+ if(!/^[a-f0-9]{32}$/.test(nonce))return false;
+ return withTransaction(async q=>{
+  await lockChildSafetyHoldGate(q);
   await q("delete from podcast_worker_nonces where expires_at<=now()");
   const [n]=await q<{n:number}>("select count(*)::int as n from podcast_worker_nonces");if(n.n>=2048)return false;
   return Boolean((await q("insert into podcast_worker_nonces(nonce,expires_at) values($1,now()+interval '60 seconds') on conflict do nothing returning nonce",[nonce])).length);
- });if(!fresh)return false;
+ });
+}
+export async function authorizePodcastWorker(scope:WorkerScope,nonce:string){
+ if(!await claimPodcastWorkerNonce(nonce))return false;
  if(scope.op==="purge")return authorizeRemotePurge(scope.id,scope.capability);
  if(scope.op==="head"||scope.op==="range"){
   if(!remotePodcastEnabled())return false;

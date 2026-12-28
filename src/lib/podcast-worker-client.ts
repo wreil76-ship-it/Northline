@@ -25,6 +25,16 @@ function config():Config|null{
 export const remotePodcastSelected=()=>process.env.GIVER_PODCAST_REMOTE_ENABLED==="1";
 export const remotePodcastConfigured=()=>config()!==null;
 export const remotePodcastEnabled=()=>remotePodcastSelected()&&remotePodcastConfigured();
+// The browser-facing media host is deliberately different from the pinned private worker ingress.
+export function directPodcastOrigin():string|null{
+ if(process.env.GIVER_PODCAST_DIRECT_ENABLED!=="1"||!remotePodcastEnabled())return null;
+ const value=process.env.GIVER_PODCAST_DIRECT_ORIGIN??"";
+ if(value==="https://listen.joingiver.ca")return value;
+ const fixture=process.env.GIVER_PODCAST_WORKER_TEST_LOOPBACK==="1"&&!process.env.FLY_APP_NAME&&!process.env.CURSOR_APP_ID&&!process.env.DATABASE_URL&&!process.env.DATABASE_URL_UNPOOLED&&/^\/tmp\/giver-podcast-worker-fixture-[^/]+$/.test(process.env.DATA_DIR??"");
+ if(fixture&&/^https:\/\/(127\.0\.0\.1|listen\.giver\.test):[1-9][0-9]{0,4}$/.test(value)){try{const url=new URL(value);return url.origin===value?value:null;}catch{}}
+ return null;
+}
+export const directPodcastEnabled=()=>directPodcastOrigin()!==null;
 const hash=(value:string|Buffer)=>createHash("sha256").update(value).digest("hex");
 export const remoteCapabilityHash=(value:string)=>hash(value);
 export function remoteJobCapability(id:string){const c=config();if(!c||!ID.test(id))throw new Error("Podcast worker unavailable");return createHmac("sha256",c.requestKey).update("giver-podcast-job-v1:"+id).digest("hex");}
@@ -96,7 +106,13 @@ export async function purgeRemotePodcast(id:string,capability:string):Promise<{i
  return {id,state:"purged",receipt:data.receipt};
 }
 export type WorkerScope={op:"upload"|"upload-complete"|"process"|"commit"|"status"|"head"|"range"|"purge"|"recover-interrupted"|"cleanup-committed";id:string;capability:string;length?:number;durationMs?:number;sha256?:string;range?:string|null};
-export async function authenticateWorkerCallback(request:Request):Promise<{scope:WorkerScope;nonce:string}|null>{
+export type DirectWorkerScope=
+ |{op:"direct-bootstrap";id:string;capability:string;cookieHash:string}
+ |{op:"direct-open";id:string;capability:string;requestId:string;method:"GET"|"HEAD";range:string|null}
+ |{op:"direct-range";id:string;capability:string;requestId:string;objectId:string;start:number;end:number}
+ |{op:"direct-head";id:string;capability:string;requestId:string;objectId:string};
+export function isDirectWorkerScope(scope:WorkerScope|DirectWorkerScope):scope is DirectWorkerScope{return scope.op.startsWith("direct-");}
+export async function authenticateWorkerCallback(request:Request):Promise<{scope:WorkerScope|DirectWorkerScope;nonce:string}|null>{
  const c=config();if(!c||request.method!=="POST"||new URL(request.url).pathname!==CALLBACK||new URL(request.url).search||request.headers.get("content-type")!=="application/json")return null;
  try{
   const t=request.headers.get("x-giver-worker-time")??"",nonce=request.headers.get("x-giver-worker-nonce")??"",sig=request.headers.get("x-giver-worker-auth")??"";
@@ -108,7 +124,23 @@ export async function authenticateWorkerCallback(request:Request):Promise<{scope
   if(!timingSafeEqual(Buffer.from(sig,"hex"),Buffer.from(expected,"hex")))return null;
   const scope=parsed(bytes);
   if(typeof scope.op!=="string"||typeof scope.id!=="string"||!ID.test(scope.id)||typeof scope.capability!=="string"||!HEX.test(scope.capability))return null;
-  const basic=["op","id","capability"],extras=scope.op==="upload"||scope.op==="upload-complete"?["length"]:(scope.op==="commit"||scope.op==="cleanup-committed")?["length","durationMs","sha256"]:scope.op==="head"||scope.op==="range"?["range"]:[];
+  if(scope.op.startsWith("direct-")){
+  if(!directPodcastEnabled())return null;
+  const extras=scope.op==="direct-bootstrap"?["cookieHash"]:scope.op==="direct-open"?["method","range","requestId"]:scope.op==="direct-range"?["requestId","objectId","start","end"]:scope.op==="direct-head"?["requestId","objectId"]:null;
+  if(!extras||Object.keys(scope).sort().join(",")!==["op","id","capability",...extras].sort().join(","))return null;
+  if(scope.op==="direct-bootstrap"){if(typeof scope.cookieHash!=="string"||!HEX.test(scope.cookieHash))return null;}
+  else {
+   if(typeof scope.requestId!=="string"||!ID.test(scope.requestId))return null;
+   if(scope.op==="direct-open"){
+    if(scope.method!=="GET"&&scope.method!=="HEAD"||scope.method==="HEAD"&&scope.range!==null||scope.range!==null&&(typeof scope.range!=="string"||scope.range.length>100||!/^bytes=\d*-\d*$/.test(scope.range)))return null;
+   }else{
+    if(typeof scope.objectId!=="string"||!ID.test(scope.objectId))return null;
+    if(scope.op==="direct-range"&&(!Number.isSafeInteger(scope.start)||!Number.isSafeInteger(scope.end)||Number(scope.start)<0||Number(scope.end)<Number(scope.start)||Number(scope.end)>=REMOTE_PODCAST_LIMITS.episodeBytes||Number(scope.end)-Number(scope.start)+1>REMOTE_PODCAST_LIMITS.rangeBytes))return null;
+   }
+  }
+  return {scope:scope as DirectWorkerScope,nonce};
+ }
+ const basic=["op","id","capability"],extras=scope.op==="upload"||scope.op==="upload-complete"?["length"]:(scope.op==="commit"||scope.op==="cleanup-committed")?["length","durationMs","sha256"]:scope.op==="head"||scope.op==="range"?["range"]:[];
   if(!["upload","upload-complete","process","commit","status","head","range","purge","recover-interrupted","cleanup-committed"].includes(scope.op)||Object.keys(scope).sort().join(",")!==[...basic,...extras].sort().join(","))return null;
   if((scope.op==="upload"||scope.op==="upload-complete")&&(!Number.isInteger(scope.length)||Number(scope.length)<1||Number(scope.length)>REMOTE_PODCAST_LIMITS.inputBytes))return null;
   if((scope.op==="commit"||scope.op==="cleanup-committed")&&!validRemoteReceipt({version:1,length:scope.length,durationMs:scope.durationMs,sha256:scope.sha256}))return null;
