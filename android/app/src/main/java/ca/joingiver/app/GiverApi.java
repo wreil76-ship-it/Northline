@@ -1,5 +1,6 @@
 package ca.joingiver.app;
 
+import android.content.Context;
 import org.json.JSONObject;
 import org.json.JSONException;
 import java.io.*;
@@ -8,7 +9,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.*;
 import javax.net.ssl.HttpsURLConnection;
 
-/** Authenticated API transport has its own in-memory cookies, never shared with external players. */
+/** Authenticated API transport keeps first-party cookies isolated from external players. */
 final class GiverApi {
     static final String ORIGIN = "https://joingiver.ca";
     static final class Failure extends IOException {
@@ -35,9 +36,51 @@ final class GiverApi {
         default JSONObject uploadPostPhoto(byte[] photo,String csrf)throws Exception{throw new IOException("Post photo upload unavailable.");}
         default JSONObject uploadAvatar(byte[] photo,String csrf)throws Exception { throw new IOException("Profile photo upload unavailable."); }
         void clear();
+        default boolean mayRestoreSession(){return false;}
     }
-    private static final class HttpsTransport implements Transport {
+    static final class HttpsTransport implements Transport {
+        private static final URI ROOT=URI.create(ORIGIN+"/");
         private final CookieManager cookies = new CookieManager(null, CookiePolicy.ACCEPT_ORIGINAL_SERVER);
+        private final SessionVault vault;
+        private boolean restored;
+        HttpsTransport(SessionVault vault){this.vault=vault;}
+        @Override public synchronized boolean mayRestoreSession(){return !restored?vault.mayHaveSession():sessionToken()!=null;}
+        private String sessionToken(){
+            for(HttpCookie c:cookies.getCookieStore().get(ROOT))if("nl_session".equals(c.getName())&&SessionVault.validToken(c.getValue())&&!c.hasExpired())return c.getValue();
+            return null;
+        }
+        private synchronized void restore(){
+            if(restored)return;restored=true;SessionVault.Saved saved=vault.read();if(saved==null)return;
+            long remaining=(saved.expiresAt-System.currentTimeMillis())/1000;if(remaining<=0){vault.clearIfMatching(saved.token);return;}
+            HttpCookie cookie=new HttpCookie("nl_session",saved.token);cookie.setVersion(0);cookie.setPath("/");cookie.setSecure(true);cookie.setHttpOnly(true);cookie.setMaxAge(remaining);
+            cookies.getCookieStore().add(ROOT,cookie);
+        }
+        // The exact first-party login response is the sole source of persistent credentials.
+        // Use the received Max-Age once, not a sliding clock on unrelated requests.
+        synchronized void acceptHeaders(URI uri,Map<String,List<String>> headers,boolean signedIn)throws IOException{
+            if(!ROOT.getScheme().equals(uri.getScheme())||!ROOT.getHost().equals(uri.getHost())||uri.getPort()!=-1||uri.getRawUserInfo()!=null||uri.getFragment()!=null||!uri.getRawPath().startsWith("/api/"))throw new IOException("Invalid cookie origin.");
+            restore();String previous=sessionToken();cookies.put(uri,headers);
+            // Android CookieManager may retain a host-only restored cookie when the
+            // server expires a matching wire cookie. An explicit first-party expiry
+            // must revoke both representations, including the encrypted copy.
+            if(!signedIn){
+                boolean expired=false;
+                for(Map.Entry<String,List<String>> h:headers.entrySet())if("Set-Cookie".equalsIgnoreCase(h.getKey()))for(String raw:h.getValue()){
+                    try{for(HttpCookie c:HttpCookie.parse(raw))if("nl_session".equals(c.getName())&&"/".equals(c.getPath())&&c.getDomain()==null&&c.getSecure()&&c.isHttpOnly()&&(c.getMaxAge()==0||c.getValue().isEmpty()))expired=true;}
+                    catch(IllegalArgumentException ignored){/* No header logging. */}
+                }
+                if(expired)cookies.getCookieStore().removeAll();
+                if(previous!=null&&(expired||sessionToken()==null))vault.clearIfMatching(previous);
+                return;
+            }
+            if(!"/api/auth/login".equals(uri.getPath()))return;
+            for(Map.Entry<String,List<String>> h:headers.entrySet())if("Set-Cookie".equalsIgnoreCase(h.getKey()))for(String raw:h.getValue()){
+                try{for(HttpCookie c:HttpCookie.parse(raw)){
+                    if(!"nl_session".equals(c.getName())||!SessionVault.validToken(c.getValue())||!"/".equals(c.getPath())||!c.getSecure()||!c.isHttpOnly()||c.getDomain()!=null||c.getMaxAge()<=0||c.getMaxAge()>SessionVault.MAX_COOKIE_MS/1000||!c.getValue().equals(sessionToken()))continue;
+                    vault.save(c.getValue(),System.currentTimeMillis()+c.getMaxAge()*1000);return;
+                }}catch(IllegalArgumentException ignored){/* No header or credential logging. */}
+            }
+        }
         @Override public JSONObject request(String method, String path, JSONObject body, String csrf) throws Exception {
             byte[] bytes=body==null?null:body.toString().getBytes(StandardCharsets.UTF_8);
             return requestBytes(method,path,bytes,"application/json; charset=utf-8",csrf);
@@ -62,6 +105,7 @@ final class GiverApi {
             if (!"https".equals(uri.getScheme()) || !"joingiver.ca".equals(uri.getHost()) ||
                     uri.getPort() != -1 || !uri.getRawPath().startsWith("/api/") || uri.getFragment() != null)
                 throw new Failure(400, "Invalid request.");
+            restore();
             HttpsURLConnection connection = (HttpsURLConnection)uri.toURL().openConnection();
             connection.setInstanceFollowRedirects(false);
             connection.setUseCaches(false);
@@ -85,7 +129,7 @@ final class GiverApi {
                 int status = connection.getResponseCode();
                 if (status >= 300 && status < 400)
                     throw new Failure(status, "Unexpected redirect. Try again later.");
-                cookies.put(uri, connection.getHeaderFields());
+                acceptHeaders(uri,connection.getHeaderFields(),status>=200&&status<300&&"/api/auth/login".equals(path));
                 InputStream input = status >= 200 && status < 300 ? connection.getInputStream() : connection.getErrorStream();
                 String raw = "";
                 if (input != null) try (InputStream in = input; ByteArrayOutputStream out = new ByteArrayOutputStream()) {
@@ -116,6 +160,7 @@ final class GiverApi {
                 String rawPath=uri.getRawPath();
                 if(uri.getRawQuery()!=null||rawPath==null||!rawPath.startsWith("/api/media/")||!Contract.validId(rawPath.substring("/api/media/".length())))return null;
             }else if(!uri.getRawPath().startsWith("/api/avatars/"))return null;
+            restore();
             HttpsURLConnection connection=(HttpsURLConnection)uri.toURL().openConnection();
             connection.setInstanceFollowRedirects(false);connection.setUseCaches(false);connection.setConnectTimeout(6500);connection.setReadTimeout(8000);
             connection.setRequestProperty("Accept","image/jpeg,image/png,image/webp,image/gif");
@@ -137,6 +182,7 @@ final class GiverApi {
             if(!"https".equals(uri.getScheme())||!"joingiver.ca".equals(uri.getHost())||uri.getPort()!=-1||uri.getRawUserInfo()!=null||
                 uri.getRawQuery()!=null||uri.getFragment()!=null||!uri.getRawPath().startsWith("/api/media/")||!Contract.validId(uri.getRawPath().substring("/api/media/".length())))
                 throw new IOException("Invalid video reference.");
+            restore();
             HttpsURLConnection c=(HttpsURLConnection)uri.toURL().openConnection();c.setInstanceFollowRedirects(false);c.setUseCaches(false);
             c.setConnectTimeout(6500);c.setReadTimeout(8000);c.setRequestMethod(method);c.setRequestProperty("Accept","video/mp4");c.setRequestProperty("Cache-Control","no-store");
             for(Map.Entry<String,List<String>> e:cookies.get(uri,Collections.emptyMap()).entrySet())for(String value:e.getValue())c.addRequestProperty(e.getKey(),value);
@@ -162,11 +208,12 @@ final class GiverApi {
                 }return out;
             }finally{c.disconnect();}
         }
-        @Override public void clear() { cookies.getCookieStore().removeAll(); }
+        @Override public synchronized void clear() { restore();String token=sessionToken();cookies.getCookieStore().removeAll();vault.clearIfMatching(token); }
     }
     private final Transport transport;
     private String csrf;
-    GiverApi() { this(new HttpsTransport()); }
+    GiverApi(Context context) { this(new HttpsTransport(new SessionVault(context.getApplicationContext()))); }
+    boolean mayRestoreSession(){return transport.mayRestoreSession();}
     GiverApi(Transport transport) { this.transport = transport; }
     JSONObject request(String method, String path, JSONObject body, boolean protectedWrite) throws Exception {
         if (protectedWrite && csrf == null) me();
@@ -225,7 +272,7 @@ final class GiverApi {
         JSONObject member = result.optJSONObject("user");
         if (member == null) { clear(); throw new Failure(401,"Sign in to continue."); }
         csrf = result.optString("csrf",null);
-        if (csrf == null || csrf.isEmpty()) throw new Failure(401,"Sign in to continue.");
+        if (csrf == null || csrf.isEmpty()) throw new IOException("Could not verify the session. Try again.");
         return member;
     }
     JSONObject login(String handle, String password) throws Exception {
@@ -390,7 +437,7 @@ final class GiverApi {
         write("/api/reports",data);
     }
     void relate(String handle,String action) throws Exception { write("/api/users/"+Contract.handle(handle)+"/relate",json("action",action)); }
-    void logout() throws Exception { write("/api/auth/logout",new JSONObject()); clear(); }
+    void logout() throws Exception { try{write("/api/auth/logout",new JSONObject());}finally{clear();} }
     void clear() { csrf=null; transport.clear(); }
     static String query(String value) throws UnsupportedEncodingException {
         return URLEncoder.encode(value,"UTF-8");

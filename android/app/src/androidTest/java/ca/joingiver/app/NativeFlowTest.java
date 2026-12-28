@@ -27,6 +27,7 @@ public class NativeFlowTest {
         volatile boolean profileOpened, radar, pinned, followed, portraitRequested;
         volatile boolean deletionSucceeded,sessionCleared,restrictedAccount;volatile int deletionAttempts;
         volatile boolean loginEyeFixture;volatile int loginAttempts;
+        volatile boolean lifecycleFixture,rememberedSession,sessionOutage,sessionRevoked,logoutOutage;volatile int lifecycleLogins,sessionReads,logoutAttempts;
         volatile String postBody="Synthetic Canadian post",resolveUrl;
         volatile int resolveRequests,legacyRequests,repairPreviews,repairConfirms,feedRequests;
         volatile boolean multiFeed,dropEarlier,failNextReaction,repairConflictOnce,reactionFixture;
@@ -173,6 +174,7 @@ public class NativeFlowTest {
                 assertEquals("fixture-token",token);assertTrue(keywordMuted);keywordMuted=false;return GiverApi.json("ok",true);
             }
             if(path.equals("/api/auth/login")){
+                if(lifecycleFixture){lifecycleLogins++;rememberedSession=true;sessionRevoked=false;}
                 if(loginEyeFixture){loginAttempts++;assertEquals("testviewer",payload.getString("login"));
                     if(!"valid synthetic login password".equals(payload.getString("password")))throw new GiverApi.Failure(401,"Those sign-in details did not match.");
                 }
@@ -191,7 +193,11 @@ public class NativeFlowTest {
                 assertEquals(3,payload.length());
                 name=payload.getString("displayName");bio=payload.getString("bio");province=payload.getString("location");return GiverApi.json("ok",true);
             }
-            if(path.equals("/api/me"))return GiverApi.json("csrf","fixture-token","user",viewer());
+            if(path.equals("/api/auth/logout")&&lifecycleFixture){logoutAttempts++;assertEquals("fixture-token",token);if(logoutOutage)throw new java.io.IOException("Synthetic offline");rememberedSession=false;return GiverApi.json("ok",true);}
+            if(path.equals("/api/me")){
+                if(lifecycleFixture){sessionReads++;if(sessionOutage)throw new java.io.IOException("Synthetic offline");if(!rememberedSession||sessionRevoked)return GiverApi.json("csrf","fixture-token","user",JSONObject.NULL);}
+                return GiverApi.json("csrf","fixture-token","user",viewer());
+            }
             if(path.equals("/api/me/avatar")&&method.equals("DELETE")){
                 assertEquals("fixture-token",token);avatarId=null;return GiverApi.json("ok",true,"avatarId",JSONObject.NULL);
             }
@@ -300,7 +306,8 @@ public class NativeFlowTest {
             photo.eraseColor(0xff4c7396);java.io.ByteArrayOutputStream out=new java.io.ByteArrayOutputStream();
             photo.compress(android.graphics.Bitmap.CompressFormat.PNG,100,out);photo.recycle();return out.toByteArray();
         }
-        @Override public void clear(){sessionCleared=true;}
+        @Override public void clear(){sessionCleared=true;if(lifecycleFixture)rememberedSession=false;}
+        @Override public boolean mayRestoreSession(){return lifecycleFixture&&rememberedSession;}
     }
     private View find(View root,String text,boolean hint){
         if(root.getVisibility()!=View.VISIBLE)return null;
@@ -1027,6 +1034,26 @@ public class NativeFlowTest {
             fixture.hideAppleTrack=true;scenario.onActivity(a->invokeRoom(room(a),"verifySelectedTrack"));awaitText(scenario,"This track discussion is no longer available.");assertEquals(2,releases.get());
             click(scenario,"Home");awaitText(scenario,"Synthetic Canadian post");scenario.onActivity(a->assertNull(room(a)));assertTrue(fixture.trackThreadReads>=2);
         }
+    }
+    @Test public void nativeSessionSurvivesBackgroundAndActivityRecreationAndHonorsServerRevocation()throws Exception{
+        Fixture fixture=new Fixture();fixture.lifecycleFixture=true;
+        Field factory=MainActivity.class.getDeclaredField("apiFactory");factory.setAccessible(true);Object previous=factory.get(null);
+        factory.set(null,(java.util.function.Function<android.content.Context,GiverApi>)context->new GiverApi(fixture));
+        try(ActivityScenario<MainActivity> scenario=ActivityScenario.launch(MainActivity.class)){
+            edit(scenario,"Handle or email","testviewer");edit(scenario,"Password","synthetic password");click(scenario,"Sign in");awaitText(scenario,"Synthetic Canadian post");assertEquals(1,fixture.lifecycleLogins);
+            scenario.moveToState(androidx.lifecycle.Lifecycle.State.CREATED);scenario.moveToState(androidx.lifecycle.Lifecycle.State.RESUMED);awaitText(scenario,"Synthetic Canadian post");assertEquals(1,fixture.lifecycleLogins);
+            scenario.recreate();awaitText(scenario,"Synthetic Canadian post");assertEquals(1,fixture.lifecycleLogins);assertTrue(fixture.sessionReads>=2);
+            fixture.sessionOutage=true;scenario.recreate();awaitText(scenario,"Could not connect to Giv’er. Try again.");assertTrue(fixture.rememberedSession);
+            scenario.onActivity(a->{assertNull(find(a.getWindow().getDecorView(),"Synthetic Canadian post",false));assertNotNull(findClickable(a.getWindow().getDecorView(),"Retry"));});
+            fixture.sessionOutage=false;click(scenario,"Retry");awaitText(scenario,"Synthetic Canadian post");assertEquals(1,fixture.lifecycleLogins);
+            fixture.sessionRevoked=true;scenario.recreate();awaitText(scenario,"Your session expired. Please sign in again.");assertFalse(fixture.rememberedSession);
+            scenario.recreate();awaitText(scenario,"Sign in");assertEquals(1,fixture.lifecycleLogins);
+            edit(scenario,"Handle or email","testviewer");edit(scenario,"Password","synthetic password");click(scenario,"Sign in");awaitText(scenario,"Synthetic Canadian post");assertEquals(2,fixture.lifecycleLogins);
+            click(scenario,"Privacy");awaitText(scenario,"Sign out");fixture.logoutOutage=true;click(scenario,"Sign out");awaitText(scenario,"Signed out on this device. Server revocation could not be confirmed; use Sessions on another signed-in device.");assertFalse(fixture.rememberedSession);assertEquals(1,fixture.logoutAttempts);
+            scenario.recreate();awaitText(scenario,"Sign in");assertEquals(2,fixture.lifecycleLogins);
+            edit(scenario,"Handle or email","testviewer");edit(scenario,"Password","synthetic password");click(scenario,"Sign in");awaitText(scenario,"Synthetic Canadian post");fixture.logoutOutage=false;
+            click(scenario,"Privacy");awaitText(scenario,"Sign out");click(scenario,"Sign out");awaitText(scenario,"Sign in");assertFalse(fixture.rememberedSession);assertEquals(2,fixture.logoutAttempts);
+        }finally{factory.set(null,previous);}
     }
     @Test public void signInEyePreservesPasswordInputAndMasksBeforeAuthenticating()throws Exception{
         Fixture fixture=new Fixture();fixture.loginEyeFixture=true;
