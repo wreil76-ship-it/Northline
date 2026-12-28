@@ -1170,17 +1170,17 @@ public final class MainActivity extends ComponentActivity {
         for(String flag:failure.piiFlags)parts.add("phone".equals(flag)?"possible phone number":"sin".equals(flag)?"possible SIN-like number":"possible street address");
         return "This draft may include personal information ("+String.join(", ",parts)+"). Publishing it can put someone at risk. Edit the draft or explicitly confirm before sending.";
     }
-    private static final String[] REACTION_VALUES={"like","love","laugh","wow","sad","cheer"};
-    private static final String[] REACTION_NAMES={"Like","Love","Laugh","Wow","Sad","Cheer"};
-    private static final String[] REACTION_EMOJI={"👍","❤️","😂","😮","😢","🙌"};
+    private static final String[] REACTION_VALUES={"like","love","laugh","wow","sad","cheer","angry","skull"};
+    private static final String[] REACTION_NAMES={"Like","Love","Laugh","Wow","Sad","Cheer","Angry","Skull"};
+    private static final String[] REACTION_EMOJI={"👍","❤️","😂","😮","😢","🙌","😡","💀"};
     private static int reactionIndex(String value){for(int i=0;i<REACTION_VALUES.length;i++)if(REACTION_VALUES[i].equals(value))return i;return -1;}
     private void chooseReaction(JSONObject post,Runnable after){
         String id=post.optString("id");if(!Contract.validId(id))return;
         int selected=reactionIndex(post.optString("reaction"));
-        JSONObject counts=post.optJSONObject("reactionCounts");String[] options=new String[6];
+        JSONObject counts=post.optJSONObject("reactionCounts");String[] options=new String[REACTION_VALUES.length];
         for(int i=0;i<options.length;i++){
-            int count=counts==null?(i==0?Math.max(0,post.optInt("likeCount")):0):Math.max(0,counts.optInt(REACTION_VALUES[i]));
-            options[i]=REACTION_EMOJI[i]+" "+REACTION_NAMES[i]+" · "+count+(selected==i?" (selected)":"");
+            String count=counts==null?"":" · "+Math.max(0,counts.optInt(REACTION_VALUES[i]));
+            options[i]=REACTION_EMOJI[i]+" "+REACTION_NAMES[i]+count+(selected==i?" (selected)":"");
         }
         final LinearLayout expected=root;final String member=owner();
         new AlertDialog.Builder(this).setTitle("Choose a reaction").setItems(options,(dialog,which)->{
@@ -1240,10 +1240,13 @@ public final class MainActivity extends ComponentActivity {
         }else add(quoted,label("Original post unavailable.",14,MUTED));}
         JSONObject note=p.optJSONObject("contextNote");if(note!=null)add(box,label("Context note: "+ComposeShareLinks.inspect(note.optString("body")).text,14,MUTED));
         space(box,4);LinearLayout actions=horizontal();
-        int reaction=reactionIndex(p.optString("reaction"));int total=Math.max(0,p.optInt("likeCount"));
-        JSONObject reactionCounts=p.optJSONObject("reactionCounts");if(reactionCounts!=null){long sum=0;for(String option:REACTION_VALUES)sum+=Math.max(0,reactionCounts.optInt(option));total=(int)Math.min(sum,Integer.MAX_VALUE);}
-        Button react=flatButton((reaction<0?"👍":REACTION_EMOJI[reaction])+" "+total,reaction<0?MUTED:ACCENT,
-            ()->mutate(()->api.react(id,"reaction",reaction<0?"like":null),()->refreshPreservingPostScroll(after)));
+        int reaction=reactionIndex(p.optString("reaction"));boolean selected=!p.isNull("reaction");int total=Math.max(0,p.optInt("likeCount"));
+        JSONObject reactionCounts=p.optJSONObject("reactionCounts");
+        if(!p.has("likeCount")&&reactionCounts!=null){long sum=0;java.util.Iterator<String> keys=reactionCounts.keys();while(keys.hasNext())sum+=Math.max(0,reactionCounts.optInt(keys.next()));total=(int)Math.min(sum,Integer.MAX_VALUE);}
+        String reactionName=reaction>=0?REACTION_NAMES[reaction]:selected?"Other reaction":"Like";
+        Button react=flatButton((reaction>=0?REACTION_EMOJI[reaction]:selected?"•":"👍")+" "+total,selected?ACCENT:MUTED,
+            ()->mutate(()->api.react(id,"reaction",selected?null:"like"),()->refreshPreservingPostScroll(after)));
+        react.setContentDescription(reactionName+", "+total+" total reactions"+(selected?", selected":"")+". Tap to "+(selected?"remove":"like")+", touch and hold to choose a reaction.");
         react.setTextSize(13);react.setOnLongClickListener(v->{if(!busy)chooseReaction(p,after);return true;});
         actions.addView(react,new LinearLayout.LayoutParams(0,dp(48),1));
         compact(actions,p.optBoolean("boosted")?"↻ Undo":"↻ Boost",p.optBoolean("boosted")?ACCENT:MUTED,()->mutate(()->api.react(id,"boost",null),()->refreshPreservingPostScroll(after)));
@@ -1772,6 +1775,7 @@ public final class MainActivity extends ComponentActivity {
                 JSONObject n=items.optJSONObject(i);if(n==null)continue;LinearLayout box=card(content);JSONObject actor=Contract.alertActor(n);
                 boolean unread=n.optBoolean("unread");String kind=n.optString("kind");
                 String action=kind.equals("radar")?"posted · On my radar":kind.equals("follower")?"followed you":kind.equals("reply")?"replied to your post":kind.equals("mention")?"mentioned you":kind.equals("boost")?"boosted your post":"reacted to your post";
+                if(kind.equals("reaction")){int index=reactionIndex(n.optString("reaction"));if(index>=6)action+=" "+REACTION_EMOJI[index];}
                 LinearLayout item=horizontal();item.setGravity(Gravity.TOP);String name=actor==null?"A member":actor.optString("displayName","A member"),handle=actor==null?"":actor.optString("handle");
                 FrameLayout portrait=new FrameLayout(this);portrait.setBackground(bg(0xff394653,28));portrait.setClipToOutline(true);
                 TextView initials=label(name.isEmpty()?"?":name.substring(0,name.offsetByCodePoints(0,1)).toUpperCase(java.util.Locale.ROOT),19,TEXT);initials.setGravity(Gravity.CENTER);initials.setTypeface(null,Typeface.BOLD);

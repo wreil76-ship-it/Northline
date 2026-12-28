@@ -27,7 +27,7 @@ public class NativeFlowTest {
         volatile boolean profileOpened, radar, pinned, followed, portraitRequested;
         volatile String postBody="Synthetic Canadian post",resolveUrl;
         volatile int resolveRequests,legacyRequests,repairPreviews,repairConfirms,feedRequests;
-        volatile boolean multiFeed,dropEarlier,failNextReaction,repairConflictOnce;
+        volatile boolean multiFeed,dropEarlier,failNextReaction,repairConflictOnce,reactionFixture;
         volatile String repairUrl,repairTicket="AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
         final java.util.concurrent.ConcurrentHashMap<String,Integer> likes=new java.util.concurrent.ConcurrentHashMap<>(),replies=new java.util.concurrent.ConcurrentHashMap<>();
         final java.util.Set<String> boosts=java.util.concurrent.ConcurrentHashMap.newKeySet(),bookmarks=java.util.concurrent.ConcurrentHashMap.newKeySet();
@@ -73,9 +73,13 @@ public class NativeFlowTest {
                 if(dropEarlier&&i==4)continue; // server-authorized feed omission (blocked account)
                 String id=multiId(i);
                 JSONObject author=GiverApi.json("id",String.format(java.util.Locale.ROOT,"00000000-0000-4000-8000-%012d",200+i),"handle","synthetic"+i,"displayName","Synthetic actor "+i);
-                rows.put(GiverApi.json("id",id,"body","Synthetic feed card "+i,"hidden",dropEarlier&&i==2,"removed",dropEarlier&&i==3,
-                    "author",author,"reaction",kinds.get(id)==null?JSONObject.NULL:kinds.get(id),"likeCount",likes.getOrDefault(id,0),"reactionCounts",GiverApi.json("like","like".equals(kinds.get(id))?1:0,"love","love".equals(kinds.get(id))?1:0,"laugh","laugh".equals(kinds.get(id))?1:0,"wow","wow".equals(kinds.get(id))?1:0,"sad","sad".equals(kinds.get(id))?1:0,"cheer","cheer".equals(kinds.get(id))?1:0),
-                    "replyCount",replies.getOrDefault(id,0),"boosted",boosts.contains(id),"bookmarked",bookmarks.contains(id)));
+                JSONObject row=GiverApi.json("id",id,"body","Synthetic feed card "+i,"hidden",dropEarlier&&i==2,"removed",dropEarlier&&i==3,
+                    "author",author,"reaction",kinds.get(id)==null?JSONObject.NULL:kinds.get(id),"likeCount",likes.getOrDefault(id,0),"reactionCounts",GiverApi.json("like","like".equals(kinds.get(id))?1:0,"love","love".equals(kinds.get(id))?1:0,"laugh","laugh".equals(kinds.get(id))?1:0,"wow","wow".equals(kinds.get(id))?1:0,"sad","sad".equals(kinds.get(id))?1:0,"cheer","cheer".equals(kinds.get(id))?1:0,"angry","angry".equals(kinds.get(id))?1:0,"skull","skull".equals(kinds.get(id))?1:0),
+                    "replyCount",replies.getOrDefault(id,0),"boosted",boosts.contains(id),"bookmarked",bookmarks.contains(id));
+                if(reactionFixture&&i==6){row.put("likeCount",10+likes.getOrDefault(id,0));row.getJSONObject("reactionCounts").put("future",10);}
+                if(reactionFixture&&i==7){row.put("reaction","future");row.put("likeCount",4);if(!kinds.containsKey(id)&&likes.containsKey(id))row.put("reaction",JSONObject.NULL);}
+                if(reactionFixture&&i==8){row.remove("reactionCounts");row.put("likeCount",3);}
+                rows.put(row);
             }
             return rows;
         }
@@ -204,7 +208,7 @@ public class NativeFlowTest {
                 if(failNextReaction){failNextReaction=false;throw new GiverApi.Failure(429,"Synthetic retry");}
                 String id=path.substring("/api/posts/".length(),path.length()-"/react".length());assertTrue(Contract.validId(id));
                 switch(payload.getString("action")){
-                    case "reaction":likes.put(id,payload.isNull("reaction")?0:1);if(payload.isNull("reaction"))kinds.remove(id);else kinds.put(id,payload.getString("reaction"));break;
+                    case "reaction":if(reactionFixture&&id.equals(multiId(8))&&java.util.Arrays.asList("angry","skull").contains(payload.optString("reaction")))throw new GiverApi.Failure(400,"Unknown reaction.");likes.put(id,payload.isNull("reaction")?0:1);if(payload.isNull("reaction"))kinds.remove(id);else kinds.put(id,payload.getString("reaction"));break;
                     case "boost":if(!boosts.add(id))boosts.remove(id);break;
                     case "bookmark":if(!bookmarks.add(id))bookmarks.remove(id);break;
                     default:throw new AssertionError("Unexpected post mutation");
@@ -603,6 +607,43 @@ public class NativeFlowTest {
             clickPostControl(scenario,anchor,"👍 1");awaitText(scenario,"Synthetic retry");awaitStableAnchor(scenario,anchor,expected.get());assertEquals("Failure must not rebuild feed",reads,fixture.feedRequests);
             click(scenario,"Home");awaitText(scenario,"Synthetic feed card 10");
             scenario.onActivity(a->{assertEquals("Intentional Home navigation starts top",0,scrollOf(a).getScrollY());assertNull(postView(a,multiId(2)));assertNull(postView(a,multiId(3)));assertNull(postView(a,multiId(4)));});
+        }
+    }
+    private android.view.accessibility.AccessibilityNodeInfo reactionOption(String text)throws Exception{
+        for(int i=0;i<60;i++){
+            android.view.accessibility.AccessibilityNodeInfo root=InstrumentationRegistry.getInstrumentation().getUiAutomation().getRootInActiveWindow();
+            if(root!=null)for(android.view.accessibility.AccessibilityNodeInfo node:root.findAccessibilityNodeInfosByText(text))
+                if(text.contentEquals(node.getText()==null?"":node.getText()))return node;
+            Thread.sleep(100);
+        }
+        throw new AssertionError("Missing accessible reaction menu option: "+text);
+    }
+    private void chooseReactionOption(String name)throws Exception{
+        android.view.accessibility.AccessibilityNodeInfo node=reactionOption(name);
+        while(node!=null&&!node.isClickable())node=node.getParent();
+        assertNotNull(node);assertTrue(node.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK));
+    }
+    private void longPressReaction(ActivityScenario<MainActivity> scenario,String id,String title){
+        scenario.onActivity(a->{View action=findClickable(postView(a,id),title);assertNotNull(action);assertTrue(action.performLongClick());});
+    }
+    @Test public void expandedReactionsMenuPersistsChoicesAndKeepsUnknownTotals()throws Exception{
+        Fixture fixture=new Fixture();fixture.multiFeed=true;fixture.reactionFixture=true;
+        String target=multiId(6);
+        try(ActivityScenario<MainActivity> scenario=ActivityScenario.launch(MainActivity.class)){
+            scenario.onActivity(a->{try{Field apiField=MainActivity.class.getDeclaredField("api");apiField.setAccessible(true);apiField.set(a,new GiverApi(fixture));}catch(Exception e){throw new AssertionError(e);}});
+            edit(scenario,"Handle or email","testviewer");edit(scenario,"Password","synthetic password");click(scenario,"Sign in");awaitText(scenario,"Synthetic feed card 10");
+            awaitPostControl(scenario,target,"👍 10");awaitPostControl(scenario,multiId(7),"• 4");awaitPostControl(scenario,multiId(8),"👍 3");
+            scenario.onActivity(a->{View v=findClickable(postView(a,target),"👍 10");assertTrue(v.getContentDescription().toString().contains("10 total reactions"));assertTrue(v.isLongClickable());});
+            longPressReaction(scenario,target,"👍 10");
+            for(String title:new String[]{"👍 Like","❤️ Love","😂 Laugh","😮 Wow","😢 Sad","🙌 Cheer","😡 Angry","💀 Skull"})reactionOption(title+" · 0");
+            chooseReactionOption("😡 Angry · 0");awaitPostControl(scenario,target,"😡 11");assertEquals("angry",fixture.kinds.get(target));
+            longPressReaction(scenario,target,"😡 11");reactionOption("😡 Angry · 1 (selected)");chooseReactionOption("💀 Skull · 0");
+            awaitPostControl(scenario,target,"💀 11");assertEquals("skull",fixture.kinds.get(target));
+            click(scenario,"Home");awaitPostControl(scenario,target,"💀 11");longPressReaction(scenario,target,"💀 11");chooseReactionOption("💀 Skull · 1 (selected)");
+            awaitPostControl(scenario,target,"👍 10");assertFalse(fixture.kinds.containsKey(target));
+            longPressReaction(scenario,target,"👍 10");chooseReactionOption("❤️ Love · 0");awaitPostControl(scenario,target,"❤️ 11");assertEquals("love",fixture.kinds.get(target));
+            clickPostControl(scenario,multiId(7),"• 4");awaitPostControl(scenario,multiId(7),"👍 4");
+            longPressReaction(scenario,multiId(8),"👍 3");chooseReactionOption("😡 Angry");awaitText(scenario,"Unknown reaction.");awaitPostControl(scenario,multiId(8),"👍 3");
         }
     }
     private void deliverPhotoPickerResult(ActivityScenario<MainActivity> scenario, android.net.Uri uri){
