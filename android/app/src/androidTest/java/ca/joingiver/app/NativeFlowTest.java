@@ -26,6 +26,7 @@ public class NativeFlowTest {
         volatile int videoUploads;final java.util.Set<String> videoHeads=java.util.concurrent.ConcurrentHashMap.newKeySet(),videoRanges=java.util.concurrent.ConcurrentHashMap.newKeySet();final java.util.concurrent.ConcurrentHashMap<String,Integer> photoReadCounts=new java.util.concurrent.ConcurrentHashMap<>(); volatile int photoUploadCalls,photoSuccesses; final java.util.Set<String> photoReads=java.util.concurrent.ConcurrentHashMap.newKeySet(); final java.util.concurrent.ConcurrentHashMap<String,byte[]> photoUploads=new java.util.concurrent.ConcurrentHashMap<>(); volatile int publishAttempts; volatile boolean piiMode,muted,blocked,hideLists,indexable=true; volatile String vis="public",mentionPolicy="everyone",replyPolicy="everyone",dmPolicy="following"; volatile boolean request1=true,request2=true,keywordMuted; final java.util.concurrent.ConcurrentHashMap<String,String> kinds=new java.util.concurrent.ConcurrentHashMap<>(); volatile boolean booksJoined,musicJoined,parityFixture,hideAppleTrack;volatile int roomHeartbeats,roomLeaves,trackThreadReads;final java.util.concurrent.ConcurrentHashMap<String,Long> roomSequences=new java.util.concurrent.ConcurrentHashMap<>(); volatile int cabinReads,newsReads,jukeboxReads;
         volatile boolean profileOpened, radar, pinned, followed, portraitRequested;
         volatile boolean deletionSucceeded,sessionCleared,restrictedAccount;volatile int deletionAttempts;
+        volatile boolean loginEyeFixture;volatile int loginAttempts;
         volatile String postBody="Synthetic Canadian post",resolveUrl;
         volatile int resolveRequests,legacyRequests,repairPreviews,repairConfirms,feedRequests;
         volatile boolean multiFeed,dropEarlier,failNextReaction,repairConflictOnce,reactionFixture;
@@ -171,7 +172,12 @@ public class NativeFlowTest {
             if(path.equals("/api/keywords?id="+ORIGINAL)&&method.equals("DELETE")){
                 assertEquals("fixture-token",token);assertTrue(keywordMuted);keywordMuted=false;return GiverApi.json("ok",true);
             }
-            if(path.equals("/api/auth/login"))return GiverApi.json("ok",true);
+            if(path.equals("/api/auth/login")){
+                if(loginEyeFixture){loginAttempts++;assertEquals("testviewer",payload.getString("login"));
+                    if(!"valid synthetic login password".equals(payload.getString("password")))throw new GiverApi.Failure(401,"Those sign-in details did not match.");
+                }
+                return GiverApi.json("ok",true);
+            }
             if(path.equals("/api/account")&&method.equals("DELETE")){
                 deletionAttempts++;assertEquals("fixture-token",token);assertEquals(2,payload.length());assertTrue(payload.getBoolean("confirmed"));assertFalse(payload.has("confirm"));
                 if(!"valid synthetic deletion password".equals(payload.getString("password")))throw new GiverApi.Failure(403,"That password did not match.");
@@ -1020,6 +1026,23 @@ public class NativeFlowTest {
             click(scenario,"Load Apple Music player");awaitText(scenario,"Silent Apple player mock");assertEquals(2,loads.get());
             fixture.hideAppleTrack=true;scenario.onActivity(a->invokeRoom(room(a),"verifySelectedTrack"));awaitText(scenario,"This track discussion is no longer available.");assertEquals(2,releases.get());
             click(scenario,"Home");awaitText(scenario,"Synthetic Canadian post");scenario.onActivity(a->assertNull(room(a)));assertTrue(fixture.trackThreadReads>=2);
+        }
+    }
+    @Test public void signInEyePreservesPasswordInputAndMasksBeforeAuthenticating()throws Exception{
+        Fixture fixture=new Fixture();fixture.loginEyeFixture=true;
+        try(ActivityScenario<MainActivity> scenario=ActivityScenario.launch(MainActivity.class)){
+            scenario.onActivity(a->{try{Field f=MainActivity.class.getDeclaredField("api");f.setAccessible(true);f.set(a,new GiverApi(fixture));}catch(Exception e){throw new AssertionError(e);}});
+            edit(scenario,"Handle or email","testviewer");edit(scenario,"Password","wrong synthetic login password");
+            final EditText[] original=new EditText[1];
+            scenario.onActivity(a->{View root=a.getWindow().getDecorView();EditText p=(EditText)find(root,"Password",true);original[0]=p;assertTrue(p.getTransformationMethod() instanceof android.text.method.PasswordTransformationMethod);assertFalse(p.isSaveEnabled());assertTrue(java.util.Arrays.asList(p.getAutofillHints()).contains(View.AUTOFILL_HINT_PASSWORD));p.requestFocus();p.setSelection(2,5);View eye=findClickable(root,"Show password");assertNotNull(eye);assertTrue(eye.getWidth()>=48*a.getResources().getDisplayMetrics().density-1);assertTrue(eye.getHeight()>=48*a.getResources().getDisplayMetrics().density-1);});
+            click(scenario,"Show password");
+            scenario.onActivity(a->{EditText p=(EditText)find(a.getWindow().getDecorView(),"Password",true);assertSame(original[0],p);assertNull(p.getTransformationMethod());assertEquals("wrong synthetic login password",p.getText().toString());assertEquals(2,p.getSelectionStart());assertEquals(5,p.getSelectionEnd());assertEquals(android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD,p.getInputType()&android.text.InputType.TYPE_MASK_VARIATION);});
+            click(scenario,"Hide password");scenario.onActivity(a->assertTrue(original[0].getTransformationMethod() instanceof android.text.method.PasswordTransformationMethod));assertEquals(0,fixture.loginAttempts);
+            click(scenario,"Show password");click(scenario,"Forgot password");click(scenario,"Back to sign in");
+            scenario.onActivity(a->{EditText p=(EditText)find(a.getWindow().getDecorView(),"Password",true);assertTrue(p.getTransformationMethod() instanceof android.text.method.PasswordTransformationMethod);assertEquals(0,p.length());});
+            edit(scenario,"Handle or email","testviewer");edit(scenario,"Password","wrong synthetic login password");click(scenario,"Show password");click(scenario,"Sign in");awaitText(scenario,"Those sign-in details did not match.");
+            scenario.onActivity(a->{EditText p=(EditText)find(a.getWindow().getDecorView(),"Password",true);assertTrue(p.getTransformationMethod() instanceof android.text.method.PasswordTransformationMethod);assertEquals(0,p.length());});assertEquals(1,fixture.loginAttempts);
+            edit(scenario,"Password","valid synthetic login password");click(scenario,"Show password");click(scenario,"Hide password");click(scenario,"Show password");assertEquals(1,fixture.loginAttempts);click(scenario,"Sign in");awaitText(scenario,"Synthetic Canadian post");assertEquals(2,fixture.loginAttempts);
         }
     }
     @Test public void deletionRequiresPasswordAndConfirmationInNormalAndRestrictedAccountControls()throws Exception{
