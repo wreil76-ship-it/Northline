@@ -1,3 +1,5 @@
+import { isAdminUser } from "@/lib/admin";
+import { communityGifsEnabled,validCommunityGif,reportCommunityGif } from "@/lib/community-gifs";
 import { isResponse, requireUser } from "@/lib/guard";
 import { sql, sqlOne, withTransaction } from "@/lib/db";
 import { lockChildSafetyHoldGate } from "@/lib/child-safety-holds";
@@ -29,11 +31,11 @@ export async function GET(request: Request) {
     target_post_id: string | null;
   }>(
     `select r.id, r.target_type, r.category, r.details, r.status, r.outcome, r.moderator_note, r.created_at, r.resolved_at,
-            case when r.category = $2 then null else p.body end as post_body, case when ${publicAgeSql("u")} then u.handle else null end as target_handle, r.target_post_id
+            case when r.category = $2 then null else p.body end as post_body, case when r.target_type<>'community_gif' and ${publicAgeSql("u")} then u.handle else null end as target_handle, r.target_post_id
      from reports r
      left join posts p on p.id = r.target_post_id and not p.safety_quarantined
      left join users u on u.id = r.target_user_id
-     where r.reporter_id = $1 and (r.category=$2 or (not exists(select 1 from posts held where held.id=r.target_post_id and held.safety_quarantined) and not exists(select 1 from direct_messages held where held.id=r.message_id and held.safety_quarantined)))
+     where r.reporter_id = $1 and (r.category=$2 or (not exists(select 1 from posts held where held.id=r.target_post_id and held.safety_quarantined) and not exists(select 1 from direct_messages held where held.id=r.message_id and held.safety_quarantined) and not exists(select 1 from media held where held.id=r.community_gif_media_id and held.safety_quarantined) and not exists(select 1 from community_gifs cg where cg.media_id=r.community_gif_media_id and cg.safety_reported)))
      order by r.created_at desc
      limit 50`,
     [session.user.id, CHILD_SAFETY_REPORT_CATEGORY],
@@ -75,6 +77,11 @@ export async function POST(request: Request) {
   if (!REPORT_CATEGORY_VALUES.has(category)) return error("Choose a report category.", 400);
   // Child safety reports are metadata-only referrals. Do not duplicate the selected message or accept pasted evidence.
   const details = category === CHILD_SAFETY_REPORT_CATEGORY ? "" : cleanText(body.details, 500);
+  if(body.targetType==="community_gif"){
+    if(!communityGifsEnabled()||!validCommunityGif(body.gifId)||(body.postId!=null&&!validCommunityGif(body.postId)))return error("GIF unavailable.",404);
+    const result=await reportCommunityGif(session.user.id,body.gifId,category,body.postId??null,session.user.role==="moderator"||await isAdminUser(session.user));
+    return "error" in result?error(result.error??"GIF unavailable.",result.status):json({ok:true},result.status);
+  }
   const targetType = body.targetType === "message" || body.targetType === "profile" ? body.targetType : "post";
 
   if (targetType === "message") {
