@@ -1,0 +1,42 @@
+name: Giv'er direct podcast delivery
+on:
+  pull_request:
+    paths:
+      - 'media-worker/**'
+      - 'migrations/122_podcast_direct_playback.sql'
+      - 'migrations/123_podcast_direct_bandwidth.sql'
+      - 'scripts/verify-podcast-direct-*.mjs'
+      - 'src/lib/podcast*.ts'
+      - 'src/app/api/podcasts/**'
+      - 'src/app/api/internal/podcast-worker/**'
+      - 'src/app/api/account/**'
+      - 'src/app/podcasts/**'
+      - 'src/components/PodcastPlayer.tsx'
+      - 'src/proxy.ts'
+      - 'src/app/charter/page.tsx'
+      - '.github/workflows/giver-podcast-direct-delivery.yml'
+permissions:
+  contents: read
+jobs:
+  isolated-direct-browser:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+      - run: npm ci && npm run typecheck && npm run build
+      - name: Install local synthetic media and browser tools
+        run: |
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+          mkdir -p "$RUNNER_TEMP/giver-podcast-browser"
+          npm install --prefix "$RUNNER_TEMP/giver-podcast-browser" --no-save --package-lock=false playwright@1.64.1
+          "$RUNNER_TEMP/giver-podcast-browser/node_modules/.bin/playwright" install chromium --with-deps
+      - name: Verify direct TLS, canonical grants, independent budgets, real browser flow
+        run: |
+          node media-worker/verify-direct.mjs
+          node scripts/verify-podcast-direct-canonical.mjs
+          PLAYWRIGHT_DRIVER_PATH="$RUNNER_TEMP/giver-podcast-browser" node scripts/verify-podcast-direct-browser.mjs
