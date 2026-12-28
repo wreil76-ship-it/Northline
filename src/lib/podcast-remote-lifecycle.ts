@@ -5,7 +5,7 @@ import { hashToken } from "./crypto";
 import { sql, sqlOne, withTransaction, type SqlQuery } from "./db";
 import { purgeRemotePodcast } from "./podcast-worker-client";
 import { sessionExpired } from "./limits";
-import { parseAdminHandles } from "./admin";
+import { podcastUploadPermission,type PodcastUploadIdentity } from "./podcast-creators";
 const UUID=/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 const HEX=/^[0-9a-f]{64}$/;
 
@@ -80,13 +80,12 @@ export async function attemptRemotePurge(objectId:string):Promise<boolean>{
 export async function drainRemotePodcastPurges(limit=4){
  await withTransaction(async query=>{
   await query("select id from child_safety_hold_gate where id=1 for update");
-  const jobs=await query<{object_id:string;expired:boolean;handle:string;age_band:string;visibility:string;suspended:boolean;session_created:string|null;last_seen:string|null;listed:boolean}>(`select j.object_id,j.expires_at<=now() as expired,u.handle,u.age_band,u.visibility,u.suspended,s.created_at as session_created,s.last_seen_at as last_seen,ps.listed
+  const jobs=await query<PodcastUploadIdentity & {object_id:string;expired:boolean;session_created:string|null;last_seen:string|null;listed:boolean}>(`select j.object_id,j.expires_at<=now() as expired,u.id,u.handle,u.role,u.age_band,u.visibility,u.suspended,s.created_at as session_created,s.last_seen_at as last_seen,ps.listed
    from podcast_worker_jobs j join users u on u.id=j.user_id join podcast_episodes e on e.id=j.episode_id join podcast_shows ps on ps.id=e.show_id
    left join sessions s on s.id=j.session_id and s.user_id=j.user_id and s.revoked_at is null
    where j.state in ('reserved','receiving','queued','processing','ready') and e.media_id is null and not e.safety_reported
    and not exists(select 1 from media where podcast_remote_object_id=j.object_id) order by j.updated_at limit 12 for update of j`);
-  const handles=parseAdminHandles(process.env.GIVER_PODCAST_UPLOAD_HANDLES??"").filter(h=>parseAdminHandles().includes(h));
-  for(const job of jobs)if(job.expired||job.suspended||job.age_band!=="adult"||job.visibility!=="public"||!job.listed||!handles.includes(job.handle.toLowerCase())||!job.session_created||!job.last_seen||sessionExpired(job.session_created,job.last_seen))
+  for(const job of jobs)if(job.expired||!job.listed||!await podcastUploadPermission(query,job)||!job.session_created||!job.last_seen||sessionExpired(job.session_created,job.last_seen))
    await query("update podcast_worker_jobs set state='failed',updated_at=now() where object_id=$1",[job.object_id]);
  });
  const ids=await pendingRemotePurges(limit);

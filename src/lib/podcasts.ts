@@ -4,7 +4,7 @@ import { remotePodcastSelected,remotePodcastEnabled,directPodcastEnabled,REMOTE_
 import { authorizeRemotePurge,attemptRemotePurge } from "./podcast-remote-lifecycle";
 import { tmpdir } from "node:os";
 import { parseAdminHandles } from "./admin";
-import type { SessionUser } from "./auth";
+import { podcastUploadPermission,type PodcastUploadIdentity } from "./podcast-creators";
 import { hashToken } from "./crypto";
 import { sql, withTransaction, type SqlQuery } from "./db";
 import { lockChildSafetyHoldGate } from "./child-safety-holds";
@@ -18,8 +18,8 @@ import { PODCAST_LIMITS as L, encodePodcast, PodcastInputError, podcastReadiness
 
 export const podcastsEnabled=()=>process.env.GIVER_PODCASTS_ENABLED==="1";
 export const validPodcastRef=(id:unknown):id is string=>typeof id==="string"&&/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(id);
-const uploadHandles=()=>parseAdminHandles(process.env.GIVER_PODCAST_UPLOAD_HANDLES??"").filter(h=>parseAdminHandles().includes(h));
-export const canUploadPodcasts=(user:Pick<SessionUser,"handle"|"visibility"|"age_band"|"suspended">)=>podcastsEnabled()&&(!remotePodcastSelected()||remotePodcastEnabled())&&user.age_band==="adult"&&!user.suspended&&user.visibility==="public"&&uploadHandles().includes(user.handle.toLowerCase());
+const uploadEnabled=()=>podcastsEnabled()&&(!remotePodcastSelected()||remotePodcastEnabled());
+export async function canUploadPodcasts(user:PodcastUploadIdentity){return uploadEnabled()&&Boolean(await podcastUploadPermission(sql,user));}
 const label=(v:unknown,max:number,allowEmpty=false)=>{
  if(typeof v!=="string")return null;const s=v.normalize("NFC").trim();
  return s.length<=max&&(s.length>0||allowEmpty)&&!/[\u0000-\u001f\u007f]|(?:https?:\/\/|www\.)/i.test(s)&&!detectPii(s).length&&!/[^\s@]+@[^\s@]+\.[^\s@]+/.test(s)?s:null;
@@ -56,7 +56,8 @@ export async function ownPodcasts(viewer:string){
 }
 async function activeSession(q:SqlQuery,viewer:string,sessionId:string){const [row]=await q<{created_at:string;last_seen_at:string}>("select created_at,last_seen_at from sessions where id=$1 and user_id=$2 and revoked_at is null for share",[sessionId,viewer]);return Boolean(row&&!sessionExpired(row.created_at,row.last_seen_at));}
 async function uploadOwner(query:SqlQuery,viewer:string){
- const [u]=await query<{handle:string;age_band:SessionUser["age_band"];visibility:SessionUser["visibility"];suspended:boolean}>("select handle,age_band,visibility,suspended from users where id=$1 for update",[viewer]);return u&&canUploadPodcasts(u);
+ if(!uploadEnabled())return null;
+ const [u]=await query<PodcastUploadIdentity>("select id,handle,role,age_band,visibility,suspended from users where id=$1 for update",[viewer]);return u?podcastUploadPermission(query,u):null;
 }
 export async function createPodcastShow(viewer:string,meta:{title:string;description:string}){
  return withTransaction(async q=>{await lockChildSafetyHoldGate(q);if(!await uploadOwner(q,viewer))return fail(403,"Podcast upload is not available to this account.");
@@ -78,14 +79,14 @@ const processing=globalThis as typeof globalThis&{giverPodcastBusy?:boolean;give
 export async function receivePodcast(viewer:string,sessionId:string,id:string,request:Request){
  if(!podcastsEnabled())return fail(503,"Podcast hosting is paused.");
  if(remotePodcastSelected())return receiveRemotePodcast(viewer,sessionId,id,request);
- const valid=await withTransaction(async q=>{await lockChildSafetyHoldGate(q);if(!await uploadOwner(q,viewer)||!await activeSession(q,viewer,sessionId))return false;return (await q("select e.id from podcast_episodes e join podcast_shows s on s.id=e.show_id where e.id=$1 and s.owner_id=$2 and e.media_id is null and not e.safety_reported",[id,viewer])).length===1;});
- if(!valid)return fail(404,"Upload draft unavailable.");
+ const permission=await withTransaction(async q=>{await lockChildSafetyHoldGate(q);const permission=await uploadOwner(q,viewer);if(!permission||!await activeSession(q,viewer,sessionId))return null;return (await q("select e.id from podcast_episodes e join podcast_shows s on s.id=e.show_id where e.id=$1 and s.owner_id=$2 and e.media_id is null and not e.safety_reported",[id,viewer])).length===1?permission:null;});
+ if(!permission)return fail(404,"Upload draft unavailable.");
  if(processing.giverPodcastBusy||processing.giverVideoBusy||processing.giverCommunityGifDecoding)return fail(503,"Another media upload is processing. Try again shortly.");
  processing.giverPodcastBusy=true;processing.giverVideoBusy=true;processing.giverCommunityGifDecoding=true;
  try{
   if(!(await podcastReadiness(configuredDataDir())).ready||!await hasSpace(L.episodeBytes))return fail(507,"Not enough hosting capacity to safely process an episode.");
   const media=await encodePodcast(request);
-  return await withTransaction(async q=>{await lockChildSafetyHoldGate(q);if(!await uploadOwner(q,viewer)||!await activeSession(q,viewer,sessionId))return fail(403,"Podcast upload is not available to this account.");
+  return await withTransaction(async q=>{await lockChildSafetyHoldGate(q);if(await uploadOwner(q,viewer)!==permission||!await activeSession(q,viewer,sessionId))return fail(403,"Podcast upload is not available to this account.");
    const [draft]=await q("select e.id from podcast_episodes e join podcast_shows s on s.id=e.show_id where e.id=$1 and s.owner_id=$2 and e.media_id is null and not e.safety_reported for update of e,s",[id,viewer]);if(!draft)return fail(404,"Upload draft unavailable.");
    const [usage]=await q<{bytes:string;n:number}>("select coalesce(sum(octet_length(bytes)),0)::text as bytes,count(*)::int as n from media where podcast_audio");
    if(usage.n>=L.globalEpisodes||Number(usage.bytes)+media.bytes.length>L.storageBytes||await lockedMediaStorageWouldExceed(q,media.bytes.length)||!await hasSpace(media.bytes.length))return fail(507,"Podcast hosting capacity reached.");
