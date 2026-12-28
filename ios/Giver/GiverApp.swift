@@ -1395,11 +1395,12 @@ struct PostTile: View {
     @State private var editWindowOpen = false
     @State private var suggest = false
     @State private var views: Int?
-    private let reactions = [("like", "👍"), ("love", "❤️"), ("laugh", "😂"), ("wow", "😮"), ("sad", "😢"), ("cheer", "🙌")]
-    var body: some View {
+     var body: some View {
         if !model.deletedPostIDs.contains(post.id) && !model.blockedProfileIDs.contains(post.author.id) {
             tile.onChange(of: sourcePost.mediaAccessFingerprint) { _, _ in
                 post = sourcePost // discard stale attachment IDs on server policy refresh
+            }.onChange(of: sourcePost.reactionSnapshot) { _, _ in
+                post = sourcePost // refresh server-confirmed selection and totals without replacing the feed
             }
         }
     }
@@ -1551,12 +1552,18 @@ struct PostTile: View {
                     }
                     HStack(spacing: 16) {
                         Menu {
-                            ForEach(reactions.indices, id: \.self) { index in
-                                let choice = reactions[index]
-                                Button(choice.1 + " " + choice.0.capitalized) { update("reaction", choice.0) }
+                            ForEach(PostReaction.allCases, id: \.rawValue) { choice in
+                                Button(post.reactionSnapshot.menuLabel(choice)) { update("reaction", post.reactionSnapshot.toggled(choice)) }
+                                    .accessibilityIdentifier("reaction-choice-" + choice.rawValue)
                             }
-                            if post.reaction != nil { Button("Remove reaction") { update("reaction") } }
-                        } label: { Text((reactions.first(where: { $0.0 == post.reaction })?.1 ?? "👍") + " " + String(post.likeCount)) }
+                            if post.reaction != nil { Button("Remove reaction") { update("reaction") }.accessibilityIdentifier("remove-reaction") }
+                        } label: {
+                            Text(post.reactionSnapshot.emoji + " " + String(max(0,post.likeCount))).frame(minHeight:44)
+                        }
+                        .accessibilityLabel(post.reactionSnapshot.accessibilityLabel)
+                        .accessibilityHint("Choose or remove a reaction")
+                        .accessibilityIdentifier("reaction-menu-" + post.id)
+                        .disabled(busy)
                         Button { update("boost") } label: {
                             Label(String(post.boostCount ?? 0), systemImage: "arrow.2.squarepath")
                                 .foregroundStyle(post.boosted == true ? GiverColors.accent : GiverColors.muted)
@@ -4450,6 +4457,20 @@ final class GiverPreviewProtocol: URLProtocol, @unchecked Sendable {
     private static var pendingHandles:Set<String> = ["mayar","marcqc"]
     private static var previewKeywords:[[String:String]] = []
     private static var previewMusicReply=false
+    private static var previewReaction: String? = ProcessInfo.processInfo.arguments.contains("--giver-preview-reaction-unknown") ? "future-kind" : nil
+    private static func reactionFixture(_ post: [String:Any], mutate: Bool = false, selection: String? = nil) -> [String:Any] {
+        profileLock.lock(); defer { profileLock.unlock() }
+        if mutate { previewReaction = selection }
+        var result = post
+        result["reaction"] = previewReaction as Any? ?? NSNull()
+        result["likeCount"] = 10 + (previewReaction == nil ? 0 : 1)
+        if !ProcessInfo.processInfo.arguments.contains("--giver-preview-reaction-old") {
+            var counts = ["like":2,"love":1,"laugh":1,"wow":1,"sad":1,"cheer":1,"angry":0,"skull":0,"future-kind":3]
+            if let value = previewReaction { counts[value,default:0] += 1 }
+            result["reactionCounts"] = counts
+        }
+        return result
+    }
     private static func privacy() -> [String:Any] { profileLock.lock(); defer { profileLock.unlock() }; return previewPrivacy }
     private static func details() -> ProfileDetailsInput {
         profileLock.lock(); defer { profileLock.unlock() }; return previewDetails
@@ -4521,6 +4542,8 @@ final class GiverPreviewProtocol: URLProtocol, @unchecked Sendable {
             "id":"00000000-0000-4000-8000-000000000001","body":authorRepairPreview ? PublicShareProtection.placeholder : (opaqueViewerPreview ? "Shared clip: https://www.facebook.com/share/r/PrivateViewerToken123/" : (socialVideoPreview ? (tikTokPreview ? "Shared clip: https://www.tiktok.com/@synthetic/video/1234567890123456789" : "Shared clip: https://www.facebook.com/reel/123456789/") : (youtubePreview ? "A shared video for the Campfire: https://youtu.be/dQw4w9WgXcQ" : "Good morning, Giv’er! 🇨🇦 What’s everybody up to today?"))),
             "author":authorRepairPreview ? owner : maya,"likeCount":12,"replyCount":3,"viewCount":42,"boostCount":2,"createdAt":now,"province":"Ontario"
         ]
+        let reactionPreview = ProcessInfo.processInfo.arguments.contains("--giver-preview-reactions")
+        if reactionPreview { first["body"]="Synthetic reaction fixture"; first=Self.reactionFixture(first) }
         if galleryPreview { first["body"]="Photo gallery fixture"; first["photoIds"]=galleryIDs; first["mediaReviewStatus"]="approved" }
         let second: [String: Any] = [
             "id":"00000000-0000-4000-8000-000000000002","body":"A little kindness goes a long way. Glad to have a Canadian place to connect.",
@@ -4682,6 +4705,18 @@ final class GiverPreviewProtocol: URLProtocol, @unchecked Sendable {
             data = ["profile": ["id":privacyPreview ? "demo-maya" : "00000000-0000-4000-8000-000000000005","displayName":"Maya R.","handle":"mayar","founderBadge":true,"bio":"","canView":true,"followers":1,"following":0], "posts":[first]]
         case "/api/users/marcqc":
             data = ["profile": ["displayName":"Marc T.","handle":"marcqc","founderBadge":false,"bio":"","canView":true,"followers":1,"following":0], "posts":[second]]
+        case "/api/posts/00000000-0000-4000-8000-000000000001/react" where reactionPreview:
+            if request.httpMethod == "POST",
+               let input = try? JSONSerialization.jsonObject(with:requestBytes()) as? [String:Any],
+               input["action"] as? String == "reaction",
+               input.keys.contains("reaction") {
+                let selected = input["reaction"] as? String
+                if ProcessInfo.processInfo.arguments.contains("--giver-preview-reaction-old") && (selected == "angry" || selected == "skull") {
+                    status = 400; data = ["error":"Unknown reaction."]
+                } else if input["reaction"] is NSNull || selected.flatMap(PostReaction.init(rawValue:)) != nil {
+                    data = ["post":Self.reactionFixture(first,mutate:true,selection:selected)]
+                } else { status = 400; data = ["error":"Unknown reaction."] }
+            } else { status = 400; data = ["error":"Invalid fixture reaction."] }
         case "/api/feed":
             let args = ProcessInfo.processInfo.arguments
             if args.contains("--giver-preview-media-review") { data = ["posts":[pendingMediaPreview,rejectedMediaPreview]] }

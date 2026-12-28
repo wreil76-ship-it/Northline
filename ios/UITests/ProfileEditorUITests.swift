@@ -400,3 +400,68 @@ final class ProfileEditorUITests: XCTestCase {
         XCTAssertFalse(app.staticTexts.containing(NSPredicate(format:"label CONTAINS %@", "PrivateViewerToken123")).firstMatch.exists)
     }
 }
+
+extension ProfileEditorUITests {
+    @MainActor func testEightReactionChoicesPersistAndToggleOnNativeFeed() {
+        let app=XCUIApplication()
+        app.launchArguments=["--giver-preview","--giver-preview-reactions"]
+        app.launch()
+        let menu=app.buttons["reaction-menu-00000000-0000-4000-8000-000000000001"].firstMatch
+        XCTAssertTrue(menu.waitForExistence(timeout:20))
+        if !menu.isHittable { app.swipeUp() }
+        XCTAssertEqual(menu.label,"Like, 10 total reactions")
+        menu.tap()
+        for name in ["like","love","laugh","wow","sad","cheer","angry","skull"] {
+            XCTAssertTrue(app.buttons.matching(identifier:"reaction-choice-"+name).firstMatch.waitForExistence(timeout:5),name)
+        }
+        let angry=app.buttons.matching(identifier:"reaction-choice-angry").firstMatch
+        angry.tap()
+        let angrySelected=NSPredicate(format:"label == %@","Angry, 11 total reactions, selected")
+        XCTAssertEqual(XCTWaiter.wait(for:[XCTNSPredicateExpectation(predicate:angrySelected,object:menu)],timeout:10),.completed)
+        menu.tap()
+        let skull=app.buttons.matching(identifier:"reaction-choice-skull").firstMatch
+        XCTAssertTrue(skull.waitForExistence(timeout:5)); skull.tap()
+        let skullSelected=NSPredicate(format:"label == %@","Skull, 11 total reactions, selected")
+        XCTAssertEqual(XCTWaiter.wait(for:[XCTNSPredicateExpectation(predicate:skullSelected,object:menu)],timeout:10),.completed)
+        // Change feed tabs to trigger an actual synthetic server refetch.
+        let following=app.buttons["Following"].firstMatch
+        if !following.isHittable { app.swipeDown() }
+        XCTAssertTrue(following.waitForExistence(timeout:10));following.tap()
+        let latest=app.buttons["Latest"].firstMatch
+        if !latest.isHittable { app.swipeDown() }
+        XCTAssertTrue(latest.waitForExistence(timeout:10));latest.tap()
+        XCTAssertEqual(XCTWaiter.wait(for:[XCTNSPredicateExpectation(predicate:skullSelected,object:menu)],timeout:15),.completed)
+        if !menu.isHittable { app.swipeUp() }
+        menu.tap(); app.buttons.matching(identifier:"reaction-choice-skull").firstMatch.tap()
+        let removed=NSPredicate(format:"label == %@","Like, 10 total reactions")
+        XCTAssertEqual(XCTWaiter.wait(for:[XCTNSPredicateExpectation(predicate:removed,object:menu)],timeout:10),.completed)
+        menu.tap(); app.buttons.matching(identifier:"reaction-choice-love").firstMatch.tap()
+        let love=NSPredicate(format:"label == %@","Love, 11 total reactions, selected")
+        XCTAssertEqual(XCTWaiter.wait(for:[XCTNSPredicateExpectation(predicate:love,object:menu)],timeout:10),.completed)
+    }
+    @MainActor func testUnknownReactionCanBeRemovedWithoutMisrepresentingLike() {
+        let app=XCUIApplication()
+        app.launchArguments=["--giver-preview","--giver-preview-reactions","--giver-preview-reaction-unknown"]
+        app.launch()
+        let menu=app.buttons["reaction-menu-00000000-0000-4000-8000-000000000001"].firstMatch
+        XCTAssertTrue(menu.waitForExistence(timeout:20))
+        if !menu.isHittable { app.swipeUp() }
+        XCTAssertEqual(menu.label,"Other reaction, 11 total reactions, selected")
+        menu.tap(); app.buttons.matching(identifier:"remove-reaction").firstMatch.tap()
+        let removed=NSPredicate(format:"label == %@","Like, 10 total reactions")
+        XCTAssertEqual(XCTWaiter.wait(for:[XCTNSPredicateExpectation(predicate:removed,object:menu)],timeout:10),.completed)
+    }
+    @MainActor func testOldServerReactionRejectionDoesNotChangeSelection() {
+        let app=XCUIApplication()
+        app.launchArguments=["--giver-preview","--giver-preview-reactions","--giver-preview-reaction-old"]
+        app.launch()
+        let menu=app.buttons["reaction-menu-00000000-0000-4000-8000-000000000001"].firstMatch
+        XCTAssertTrue(menu.waitForExistence(timeout:20))
+        if !menu.isHittable { app.swipeUp() }
+        menu.tap(); app.buttons.matching(identifier:"reaction-choice-angry").firstMatch.tap()
+        let alert=app.alerts.firstMatch
+        XCTAssertTrue(alert.waitForExistence(timeout:10)); XCTAssertTrue(alert.staticTexts["Unknown reaction."].exists)
+        alert.buttons.firstMatch.tap()
+        XCTAssertEqual(menu.label,"Like, 10 total reactions")
+    }
+}
