@@ -47,20 +47,20 @@ button, .ghost, .nav a, .mobile-nav a, .tabs button, .chips button {
   min-height: 44px;
 }
 .install-banner {
-  position: sticky;
-  top: 0;
-  z-index: 8;
+  /* Installation is optional; the banner travels with the document. */
   display: flex;
+  flex-wrap: wrap;
   justify-content: space-between;
   gap: 12px;
   align-items: center;
-  margin: 0 0 12px;
+  margin: env(safe-area-inset-top) calc(10px + env(safe-area-inset-right)) 12px calc(10px + env(safe-area-inset-left));
   padding: 12px 14px;
   border: 1px solid var(--line);
   border-radius: 16px;
   background: var(--bg-elev);
   box-shadow: var(--shadow);
 }
+.install-banner > div:first-child { flex: 1 1 13rem; min-width: 0; overflow-wrap: anywhere; }
 .install-banner p { margin: 4px 0 0; }
 a { color: inherit; text-decoration: none; }
 button, input, textarea, select { font: inherit; color: inherit; }
@@ -79,7 +79,10 @@ img { max-width: 100%; display: block; }
   grid-template-columns: 240px minmax(0, 680px) 300px;
   gap: 20px;
   justify-content: center;
-  padding: 18px 20px 40px;
+  padding: calc(18px + env(safe-area-inset-top))
+    calc(20px + env(safe-area-inset-right))
+    calc(40px + env(safe-area-inset-bottom))
+    calc(20px + env(safe-area-inset-left));
 }
 .rail, .side, .main {
   min-width: 0;
@@ -125,13 +128,18 @@ img { max-width: 100%; display: block; }
 .mechip b { display: block; }
 .mechip small { color: var(--muted); }
 .mobile-account { display: grid; place-items: center; }
+.home-location-filter { display: none; }
+.home-location-filter .field { flex: 1 1 10rem; min-width: 0; width: auto; }
+.home-location-filter .row { gap: 6px; }
 
 .main {
   background: var(--bg-elev);
   border: 1px solid var(--line);
   border-radius: 20px;
   min-height: calc(100vh - 40px);
-  overflow: hidden;
+  /* Clip rounded corners without introducing a scrolling ancestor for the sticky title. */
+  overflow: visible;
+  overflow: clip;
 }
 .topbar {
   display: flex;
@@ -141,7 +149,8 @@ img { max-width: 100%; display: block; }
   padding: 16px 18px;
   border-bottom: 1px solid var(--line);
   position: sticky;
-  top: 0;
+  top: env(safe-area-inset-top);
+  flex-wrap: wrap;
   background: color-mix(in srgb, var(--bg-elev) 92%, transparent);
   backdrop-filter: blur(10px);
   z-index: 2;
@@ -362,7 +371,11 @@ html:has(.post-photo-viewer[open]) { overflow: hidden; }
   grid-template-columns: 1.1fr 0.9fr;
 }
 .hero {
-  padding: 56px;
+  padding: calc(56px + env(safe-area-inset-top))
+    calc(56px + env(safe-area-inset-right))
+    calc(56px + env(safe-area-inset-bottom))
+    calc(56px + env(safe-area-inset-left));
+  min-width: 0;
   display: flex;
   flex-direction: column;
   justify-content: center;
@@ -381,7 +394,11 @@ html:has(.post-photo-viewer[open]) { overflow: hidden; }
 .pillars { display: grid; gap: 10px; margin-top: 28px; }
 .pillars div { border-left: 2px solid var(--crimson); padding-left: 12px; }
 .auth {
-  padding: 40px 36px;
+  padding: calc(40px + env(safe-area-inset-top))
+    calc(36px + env(safe-area-inset-right))
+    calc(40px + env(safe-area-inset-bottom))
+    calc(36px + env(safe-area-inset-left));
+  min-width: 0;
   display: flex;
   flex-direction: column;
   justify-content: center;
@@ -503,11 +520,30 @@ html:has(.post-photo-viewer[open]) { overflow: hidden; }
   background: var(--bg);
 }
 
+@media (min-width: 761px) {
+  .rail {
+    position: sticky;
+    top: calc(18px + env(safe-area-inset-top));
+    align-self: start;
+    max-height: calc(100vh - 36px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
+    max-height: calc(100dvh - 36px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
+    overflow-x: hidden;
+    overflow-y: auto;
+    overscroll-behavior-y: contain;
+    /* Keep keyboard outlines inside the rail's scrolling bounds. */
+    padding: 3px;
+  }
+  .mechip > div:last-child { min-width: 0; overflow: hidden; }
+  .mechip .avatar { flex-shrink: 0; }
+  .mechip b, .mechip small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+}
 @media (max-width: 1100px) {
   .shell { grid-template-columns: 152px minmax(0, 1fr); }
   .side { display: none; }
-  .brand span, .mechip { display: none; }
-  .nav a { justify-content: center; }
+  .brand span { display: none; }
+  .mechip { padding: 8px; gap: 6px; }
+  .nav a { justify-content: flex-start; }
+  .home-location-filter { display: grid; gap: 6px; margin-top: 12px; }
 }
 @media (max-width: 760px) {
   .landing { grid-template-columns: 1fr; }
@@ -523,7 +559,9 @@ html:has(.post-photo-viewer[open]) { overflow: hidden; }
     grid-template-columns: 1fr;
     min-height: auto;
     /* Navigation can grow when labels wrap, badges appear, or font size increases. */
-    padding: 0 0 max(calc(116px + env(safe-area-inset-bottom)), var(--giver-mobile-nav-reserve, 0px));
+    padding: 0 env(safe-area-inset-right)
+      max(calc(116px + env(safe-area-inset-bottom)), var(--giver-mobile-nav-reserve, 0px))
+      env(safe-area-inset-left);
   }
   .rail { display: none; }
   .main { border-radius: 0; border-left: 0; border-right: 0; min-height: auto; }
@@ -545,7 +583,6 @@ html:has(.post-photo-viewer[open]) { overflow: hidden; }
   .home-mobile-top .row { width: 100%; }
   .home-mobile-top .mobile-account { margin-right: auto; }
   .mobile-top .ghost { padding: 7px 10px; }
-  .install-banner { margin: 8px 10px 0; }
   .mobile-nav {
     display: flex;
     position: fixed;
@@ -553,7 +590,8 @@ html:has(.post-photo-viewer[open]) { overflow: hidden; }
     background: var(--bg-elev);
     border-top: 1px solid var(--line);
     justify-content: space-around;
-    padding: 8px 6px calc(12px + env(safe-area-inset-bottom));
+    padding: 8px calc(6px + env(safe-area-inset-right))
+      calc(12px + env(safe-area-inset-bottom)) calc(6px + env(safe-area-inset-left));
     z-index: 5;
   }
   .mobile-nav a {

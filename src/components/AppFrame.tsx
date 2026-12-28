@@ -360,7 +360,7 @@ export function AppFrame({ children }: { children: React.ReactNode }) {
             </button>
           </nav>
           {me ? (
-            <Link href={`/u/${me.handle}`} className="mechip">
+            <Link href={`/u/${me.handle}`} className="mechip" aria-label={`${me.displayName} profile`}>
               <Avatar name={me.displayName} color={me.avatarColor} src={me.avatarUrl} />
               <div>
                 <b>{me.displayName}</b> <FounderBadge earned={me.founderBadge} />
