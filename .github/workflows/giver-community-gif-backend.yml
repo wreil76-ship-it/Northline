@@ -1,0 +1,21 @@
+name: Giv’er community GIF safeguarding backend
+on:
+  pull_request:
+    paths:
+      - 'migrations/112_community_gifs.sql'
+      - 'src/lib/community-gif*.ts'
+      - 'src/lib/child-safety-holds.ts'
+      - 'src/app/api/community-gifs/**'
+      - 'src/app/api/moderation/**'
+      - 'scripts/verify-community-gif-backend.mjs'
+      - '.github/workflows/giver-community-gif-backend.yml'
+permissions:
+  contents: read
+jobs:
+  community-gif-backend:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - run: npm ci && npm run typecheck && npm run build
+      - run: node scripts/verify-community-gif-backend.mjs

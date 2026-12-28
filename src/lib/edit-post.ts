@@ -17,9 +17,9 @@ export async function editPost(author: SessionUser, id: string, body: string, co
   const saved = await withTransaction(async (query): Promise<Result> => {
     const [row] = await query<{
       body: string; edited_at: string | null; within_window: boolean;
-      media_id: string | null; giphy_id: string | null; quote_of_id: string | null;
+      media_id: string | null; giphy_id: string | null; quote_of_id: string | null;community_gif_id:string|null;
     }>(`select p.body, p.edited_at, p.created_at + interval '5 minutes' > clock_timestamp() as within_window,
-                 p.media_id, p.giphy_id, p.quote_of_id
+                 p.media_id, p.giphy_id, p.quote_of_id,p.community_gif_id
          from posts p join users u on u.id=p.author_id
          where p.id=$1 and p.author_id=$2 and not p.hidden and not p.removed and not u.suspended
          for update of p`, [id, author.id]);
@@ -30,7 +30,7 @@ export async function editPost(author: SessionUser, id: string, body: string, co
         (expectedEditedAt ? new Date(expectedEditedAt).getTime() : null)) {
       return {status:409,error:"This post changed already. Refresh it before editing again."};
     }
-    if (!body && !row.media_id && !row.giphy_id && !row.quote_of_id) return {status:400,error:"Write something before saving."};
+    if (!body && !row.media_id && !row.giphy_id && !row.quote_of_id && !row.community_gif_id) return {status:400,error:"Write something before saving."};
     if (body === row.body) return {status:200};
     if (piiFlags.length && !confirmPii) {
       return {status:409,error:"This post may contain personal information. Confirm before publishing.",piiFlags};

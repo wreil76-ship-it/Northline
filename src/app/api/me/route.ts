@@ -1,7 +1,8 @@
 import { isAdminUser } from "@/lib/admin";
 import { getSession, publicUser } from "@/lib/auth";
 import { newToken } from "@/lib/crypto";
-import { sql } from "@/lib/db";
+import { sql,withTransaction } from "@/lib/db";
+import {lockChildSafetyHoldGate} from "@/lib/child-safety-holds";
 import { applyCsrfCookie, CSRF_COOKIE, error, json, readCookie, readJson, assertCsrf } from "@/lib/http";
 import { rememberSignupBrowser, signupBrowserToken } from "@/lib/signup-safety";
 import { cleanText } from "@/lib/text";
@@ -51,7 +52,9 @@ export async function PATCH(request: Request) {
   if (dmPolicy !== undefined && dmPolicy !== "following" && dmPolicy !== "everyone" && dmPolicy !== "off") {
     return error("Choose who may send you messages.", 400);
   }
-  await sql(
+  await withTransaction(async query=>{
+    await lockChildSafetyHoldGate(query);
+    await query(
     `update users set display_name = $2, bio = $3, province = $4, visibility = $5,
        hide_follow_lists = $6, search_indexable = $7, mention_policy = $8, reply_policy = $9, dm_policy = coalesce($10::text, dm_policy)
      where id = $1`,
@@ -68,6 +71,12 @@ export async function PATCH(request: Request) {
       dmPolicy ?? null,
     ],
   );
+    // A move to approved-only revokes community listing consent; switching back never automatically relists prior uploads.
+    if(visibility==="approved"){
+      await query("update posts set community_gif_id=null where author_id is distinct from $1 and not safety_quarantined and community_gif_id in (select m.id from media m where m.owner_id=$1 and m.community_gif and not m.safety_quarantined)",[session.user.id]);
+      await query("update community_gifs g set listed=false,credit=false,title='',tags='{}' from media m where m.id=g.media_id and m.owner_id=$1 and not m.safety_quarantined",[session.user.id]);
+    }
+  });
   return json({ ok: true });
 }
 

@@ -1,3 +1,4 @@
+import { communityMediaActivitySql } from "@/lib/community-gifs";
 import { isResponse, requireUser } from "@/lib/guard";
 import { sql, sqlOne } from "@/lib/db";
 import { error, json } from "@/lib/http";
@@ -17,7 +18,7 @@ export async function GET(request: Request, context: { params: Promise<{ handle:
   const filter = {
     posts: "p.reply_to_id is null",
     replies: "p.reply_to_id is not null",
-    media: "(p.media_id is not null or p.giphy_id is not null or exists(select 1 from post_photos pp where pp.post_id=p.id))",
+    media: `(p.media_id is not null or p.giphy_id is not null or ${communityMediaActivitySql("$3")} or exists(select 1 from post_photos pp where pp.post_id=p.id))`,
   };
   if (tab !== "posts" && tab !== "replies" && tab !== "media") return error("Unknown profile tab.", 400);
   const handle = normalizeHandle((await context.params).handle);

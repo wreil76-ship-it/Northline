@@ -32,7 +32,7 @@ export default async function media(request: NextApiRequest, response: NextApiRe
   const { id } = request.query;
   if (typeof id !== "string" || !UUID.test(id)) return deny(response, 404);
   const attachment = await sqlOne<{ owner_id: string; mime: string; length: number; review_status: MediaReviewStatus }>(
-    "select owner_id, mime, octet_length(bytes) as length, review_status from media where id = $1 and owner_id is not null and not safety_quarantined", [id],
+    "select owner_id, mime, octet_length(bytes) as length, review_status from media where id = $1 and owner_id is not null and not safety_quarantined and not community_gif", [id],
   );
   if (!attachment) return deny(response, 404);
   // An explicit child-safety case never provides a report-media preview, even before a hold.
@@ -80,7 +80,7 @@ export default async function media(request: NextApiRequest, response: NextApiRe
   // Serialize actual serving against quarantine creation; a held row cannot expose bytes or even HEAD/Range metadata.
   return withTransaction(async query=>{
     const [current]=await query<{owner_id:string;mime:string;length:number;review_status:MediaReviewStatus}>(
-      "select owner_id,mime,octet_length(bytes) as length,review_status from media where id=$1 and owner_id is not null and not safety_quarantined for share",[id]);
+      "select owner_id,mime,octet_length(bytes) as length,review_status from media where id=$1 and owner_id is not null and not safety_quarantined and not community_gif for share",[id]);
     if(!current||current.owner_id!==attachment.owner_id||current.review_status!==attachment.review_status||current.length!==attachment.length||current.mime!==attachment.mime)return deny(response,404);
     response.setHeader("Content-Type", current.mime);
     if(current.mime!=="video/mp4"){

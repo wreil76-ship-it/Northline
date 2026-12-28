@@ -40,10 +40,11 @@ export async function GET(request: Request) {
   );
   const keywords = await sql("select phrase, created_at from muted_keywords where user_id = $1", [userId]);
   const reports = await sql(
-    "select target_type, category, case when category='child_safety' then '' else details end as details, status, outcome, case when category='child_safety' then null else moderator_note end as moderator_note, created_at from reports r where reporter_id = $1 and (category='child_safety' or (not exists(select 1 from posts held where held.id=r.target_post_id and held.safety_quarantined) and not exists(select 1 from direct_messages held where held.id=r.message_id and held.safety_quarantined)))",
+    "select target_type, category, case when category='child_safety' then '' else details end as details, status, outcome, case when category='child_safety' then null else moderator_note end as moderator_note, created_at from reports r where reporter_id = $1 and (category='child_safety' or (not exists(select 1 from posts held where held.id=r.target_post_id and held.safety_quarantined) and not exists(select 1 from direct_messages held where held.id=r.message_id and held.safety_quarantined) and not exists(select 1 from media held where held.id=r.community_gif_media_id and held.safety_quarantined) and not exists(select 1 from community_gifs cg where cg.media_id=r.community_gif_media_id and cg.safety_reported)))",
     [userId],
   );
 
+  const communityGifUploads=await sql("select g.title,g.tags,g.listed,g.credit,g.rights_confirmed_at,m.created_at,m.review_status from community_gifs g join media m on m.id=g.media_id where m.owner_id=$1 and not g.safety_reported and not m.safety_quarantined",[userId]);
   const contextNotes = await sql(
     "select body, source_url, status, created_at from context_notes where author_id = $1",
     [userId],
@@ -67,6 +68,7 @@ export async function GET(request: Request) {
     profile,
     posts,
     postEdits,
+    communityGifUploads,
     likes,
     boosts,
     bookmarks,

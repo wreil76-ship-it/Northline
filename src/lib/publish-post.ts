@@ -38,6 +38,7 @@ export async function publishPostRequest(request: Request, cabinId?: string) {
     cabinId: cabinId ?? body.cabinId,
     mediaId: typeof body.mediaId === "string" ? body.mediaId : null,
     giphyId: body.giphyId,
+    communityGifId:body.communityGifId,
     confirmPii: body.confirmPii === true,
   });
   if (result.error) return json({ error: result.error, piiFlags: result.piiFlags ?? [] }, result.status);

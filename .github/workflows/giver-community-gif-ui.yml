@@ -1,0 +1,27 @@
+name: Giv’er community GIF composer and reuse
+on:
+  pull_request:
+    paths:
+      - 'src/lib/community-gif*.ts'
+      - 'src/lib/social.ts'
+      - 'src/components/CommunityGif*.tsx'
+      - 'src/components/GifPicker.tsx'
+      - 'src/components/Composer.tsx'
+      - 'scripts/verify-community-gif-ui.mjs'
+      - '.github/workflows/giver-community-gif-ui.yml'
+permissions:
+  contents: read
+jobs:
+  community-gif-ui:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - run: npm ci && npm run typecheck && npm run build
+      - name: Install isolated browser driver
+        run: |
+          mkdir -p "$RUNNER_TEMP/giver-community-gif-browser"
+          npm install --prefix "$RUNNER_TEMP/giver-community-gif-browser" --no-save --package-lock=false playwright@1.64.1
+          "$RUNNER_TEMP/giver-community-gif-browser/node_modules/.bin/playwright" install chromium --with-deps
+      - name: Exercise upload, review, reuse and browser composer
+        run: PLAYWRIGHT_DRIVER_PATH="$RUNNER_TEMP/giver-community-gif-browser" node scripts/verify-community-gif-ui.mjs
