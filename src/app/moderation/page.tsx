@@ -173,7 +173,7 @@ export default function ModerationPage() {
           {report.details ? <p className="small">{report.details}</p> : null}
           {report.outcome ? <p className="small ok">Outcome: {report.outcome}{report.resolved_at ? " · " + readableDate(report.resolved_at) : ""}</p> : null}
           {report.moderator_note && report.outcome && report.moderator_note !== report.outcome ? <p className="small">Reason: {report.moderator_note}</p> : null}
-          {report.status === "open" || report.status === "reviewing" ? (
+          {report.target_type==="community_gif"&&report.target_handle===me.handle&&["open","reviewing"].includes(report.status)?<p className="small muted">Another authorized moderator must review reports about your own GIF.</p>:(report.status === "open" || report.status === "reviewing") ? (
             <>
               <label className="stack">Written reason (may be shown to the reporter or affected account; no private details)
                 <textarea className="field" maxLength={500} value={notes[report.id] || ""} disabled={busy} onChange={(e) => setNotes((old) => ({ ...old, [report.id]: e.target.value }))} />

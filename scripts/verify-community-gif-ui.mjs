@@ -16,10 +16,10 @@ const db=new PGlite(join(dir,"db")),users={};
 try {
  await db.exec("create table schema_migrations (name text primary key)");
  for(const f of (await readdir("migrations")).filter(x=>x.endsWith(".sql")).sort()){await db.exec(await readFile(join("migrations",f),"utf8"));await db.query("insert into schema_migrations(name) values($1)",[f]);}
- for(const label of ["owner","moderator","author","viewer","blocker","private","keyword","bodymute","contributor","ordinary","reporter","reportertwo","quota"]){
+ for(const label of ["owner","moderator","reviewer","author","viewer","blocker","private","keyword","bodymute","contributor","ordinary","reporter","reportertwo","quota"]){
    const handle="gif"+label,id=randomUUID(),token=randomBytes(32).toString("base64url");
    users[label]={id,handle,token,cookies:new Map([["nl_session",token]])};
-   await db.query("insert into users(id,handle,display_name,email,password_hash,province,visibility,role,age_band,age_declared_at,created_at) values($1,$2,$3,$4,'fixture-only','Ontario, Canada',$5,$6,'adult',now(),now()-interval '48 hours')",[id,handle,"Synthetic "+label,handle+"@fixture.invalid",label==="private"?"approved":"public",["owner","moderator"].includes(label)?"moderator":"user"]);
+   await db.query("insert into users(id,handle,display_name,email,password_hash,province,visibility,role,age_band,age_declared_at,created_at) values($1,$2,$3,$4,'fixture-only','Ontario, Canada',$5,$6,'adult',now(),now()-interval '48 hours')",[id,handle,"Synthetic "+label,handle+"@fixture.invalid",label==="private"?"approved":"public",["owner","moderator","reviewer"].includes(label)?"moderator":"user"]);
    await db.query("insert into sessions(user_id,token_hash) values($1,$2)",[id,createHash("sha256").update(token).digest("hex")]);
  }
 } finally {await db.close();}
@@ -63,7 +63,7 @@ const review=(user,id,action="approve",expected=200)=>call(user,"/api/moderation
 
 try{
  await start();for(const user of Object.values(users))await call(user,"/api/me");
- const {owner,moderator,author,viewer,blocker,private:priv,keyword,bodymute,contributor,ordinary,reporter,reportertwo,quota}=users;
+ const {owner,moderator,reviewer,author,viewer,blocker,private:priv,keyword,bodymute,contributor,ordinary,reporter,reportertwo,quota}=users;
  browser=await chromium.launch({headless:true,args:["--no-sandbox","--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1, EXCLUDE localhost"]});
  const ctx=await browser.newContext({viewport:{width:390,height:780},serviceWorkers:"block"});
  let external=0,plays=0;
@@ -167,9 +167,11 @@ try{
  // Self moderation denied; emergency pause preserves owner removal only.
  const ownModerator=(await upload(moderator,{delay:21})).id;assert.ok(!(await call(moderator,"/api/moderation/community-gifs")).items.some(x=>x.id===ownModerator));await bytes(moderator,ownModerator,"?review=1",404);await review(moderator,ownModerator,"approve",404);
  await review(owner,ownModerator);await call(viewer,"/api/reports","POST",{targetType:"community_gif",gifId:ownModerator,category:"spam"},201);const selfReport=(await call(moderator,"/api/moderation?category=spam")).reports.find(x=>x.target_handle===moderator.handle);assert.equal(selfReport.community_gif_id,null);assert.equal(selfReport.community_gif_actionable,true);await bytes(moderator,ownModerator,"?report="+selfReport.id,404);
+ await call(moderator,"/api/moderation/"+selfReport.id,"POST",{action:"dismiss",note:"Synthetic self dismissal"},403);
+ await call(reviewer,"/api/moderation/"+selfReport.id,"POST",{action:"review"});const peerReport=(await call(reviewer,"/api/moderation?category=spam")).reports.find(x=>x.id===selfReport.id);assert.equal(peerReport.community_gif_id,ownModerator);await bytes(reviewer,ownModerator,"?report="+selfReport.id);
  await stop();env.GIVER_COMMUNITY_GIFS_ENABLED="0";await start();
  const paused=await call(moderator,endpoint);assert.equal(paused.enabled,false);assert.equal(paused.items[0].id,ownModerator);assert.equal(paused.items[0].title,"");assert.deepEqual(paused.items[0].tags,[]);
- await bytes(moderator,ownModerator,"",404);await call(moderator,endpoint,"POST",{q:""},404);await upload(moderator,{delay:22,expect:404});
+ await bytes(moderator,ownModerator,"",404);const pausedReport=(await call(reviewer,"/api/moderation?category=spam")).reports.find(x=>x.id===selfReport.id);assert.equal(pausedReport.community_gif_id,null);assert.equal(pausedReport.community_gif_actionable,true);await bytes(reviewer,ownModerator,"?report="+selfReport.id,404);await call(moderator,endpoint,"POST",{q:""},404);await upload(moderator,{delay:22,expect:404});
  await call(moderator,endpoint+"/"+ownModerator,"DELETE");assert.deepEqual((await call(moderator,endpoint)).items,[]);
  await stop();env.GIVER_COMMUNITY_GIFS_ENABLED="1";await start();
  // Reopen only the disposable fixture, fill quotas with original normalized fixture bytes (no real data).
