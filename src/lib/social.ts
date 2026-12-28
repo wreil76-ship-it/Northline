@@ -1,3 +1,5 @@
+import {communityGifsEnabled,validCommunityGif,canAttachCommunityGif,postCommunityGif,type PostCommunityGif} from "./community-gifs";
+import {lockChildSafetyHoldGate} from "./child-safety-holds";
 import type { ScrollPosition } from "./scroll-cursor";
 import { sql, sqlOne, withTransaction } from "./db";
 import { getCabin, isCabinId } from "./cabins";
@@ -37,6 +39,7 @@ export type FeedPost = {
   mediaKind: "video" | "image" | null;
   mediaReviewStatus?: "pending" | "rejected";
   giphyId: string | null;
+    communityGif?:PostCommunityGif|null;
   metadataStripped: boolean;
   author: {
     id: string;
@@ -79,6 +82,7 @@ export type FeedPost = {
     mediaKind: "video" | "image" | null;
     mediaReviewStatus?: "pending" | "rejected";
     giphyId: string | null;
+    communityGif?:PostCommunityGif|null;
   };
 };
 
@@ -107,6 +111,8 @@ type PostRow = {
   media_mime: string | null;
   media_review_status: MediaReviewStatus | null;
   giphy_id: string | null;
+  community_gif_id?:string|null;
+  quote_community_gif_id?:string|null;
   metadata_stripped: boolean | null;
   author_id: string;
   handle: string;
@@ -154,7 +160,7 @@ const POST_SELECT = `
        then p.created_at + interval '5 minutes' else null end as edit_until, p.reply_control, p.cabin_id, (select name from cabins where id=p.cabin_id) as cabin_name, p.province, p.hidden, p.removed, p.pii_flags,
   context_note.id as context_note_id, context_note.body as context_note_body, context_note.source_url as context_note_source,
   (p.author_id <> $1 and ${NOTE_ELIGIBLE}) as can_suggest_note,
-  p.reply_to_id, p.quote_of_id, m.id as media_id, m.mime as media_mime, m.review_status as media_review_status, p.giphy_id, m.metadata_stripped,
+  p.reply_to_id, p.quote_of_id, m.id as media_id, m.mime as media_mime, m.review_status as media_review_status, p.giphy_id, p.community_gif_id, m.metadata_stripped,
   (select coalesce(jsonb_agg(jsonb_build_object('id', pm.id, 'review_status', pm.review_status) order by pp.position), '[]'::jsonb) from post_photos pp join media pm on pm.id=pp.media_id where pp.post_id=p.id and pm.owner_id=p.author_id and pm.mime='image/webp' and not pm.safety_quarantined) as extra_photos,
   u.id as author_id, u.handle, u.display_name, u.founder_badge, u.avatar_color, u.avatar_id, u.province as author_province, u.role,
   (select f.status from follows f where f.follower_id = $1 and f.followee_id = p.author_id) as author_follow_status,
@@ -168,7 +174,7 @@ const POST_SELECT = `
   exists(select 1 from bookmarks bm where bm.post_id = p.id and bm.user_id = $1) as bookmarked,
   qp.body as quote_body, qp.edited_at as quote_edited_at, qp.cabin_id as quote_cabin_id, (select name from cabins where id=qp.cabin_id) as quote_cabin_name, qu.handle as quote_handle, qu.display_name as quote_name, qu.founder_badge as quote_founder_badge,
   qu.avatar_color as quote_avatar_color, qu.avatar_id as quote_avatar_id,
-  qp.hidden as quote_hidden, qp.removed as quote_removed, qm.id as quote_media_id, qm.mime as quote_media_mime, qm.review_status as quote_media_review_status, qp.giphy_id as quote_giphy_id,
+  qp.hidden as quote_hidden, qp.removed as quote_removed, qm.id as quote_media_id, qm.mime as quote_media_mime, qm.review_status as quote_media_review_status, qp.giphy_id as quote_giphy_id,qp.community_gif_id as quote_community_gif_id,
   (select coalesce(jsonb_agg(jsonb_build_object('id', pm.id, 'review_status', pm.review_status) order by pp.position), '[]'::jsonb) from post_photos pp join media pm on pm.id=pp.media_id where pp.post_id=qp.id and pm.owner_id=qp.author_id and pm.mime='image/webp' and not pm.safety_quarantined) as quote_extra_photos,
   qp.author_id as quote_author_id, qu.visibility as quote_visibility, qu.suspended as quote_suspended
 `;
@@ -324,6 +330,8 @@ export async function presentPost(
       ...row.quote_extra_photos.filter(photo => viewer.id === row.quote_author_id || !mediaHeld(photo.review_status)).map(photo => photo.id),
     ];
   }
+  if(!post.hidden&&!post.removed&&row.community_gif_id)post.communityGif=await postCommunityGif(viewer.id,row.community_gif_id,post.id);
+  if(post.quote&&!post.quote.unavailable&&!post.quote.hidden&&!post.quote.removed&&row.quote_community_gif_id)post.quote.communityGif=await postCommunityGif(viewer.id,row.quote_community_gif_id,post.quote.id);
   return post;
 }
 
@@ -602,6 +610,7 @@ export async function createPost(opts: {
   cabinId?: unknown;
   jukebox?: JukeboxSubmission;
   giphyId?: unknown;
+  communityGifId?:unknown;
   confirmPii?: boolean;
 }): Promise<{ post?: FeedPost; error?: string; piiFlags?: string[]; status: number }> {
   const protectedBody=protectPublicLinks(opts.body);
@@ -627,10 +636,11 @@ export async function createPost(opts: {
   if (opts.giphyId != null && (!isGiphyId(opts.giphyId) || opts.mediaId)) {
     return { error: "Choose one GIF or upload one photo or video.", status: 400 };
   }
+  if(opts.communityGifId!=null&&(!communityGifsEnabled()||!validCommunityGif(opts.communityGifId)||primaryId||opts.giphyId!=null||opts.jukebox))return {error:"Choose one available GIF, photo or video.",status:400};
   if (opts.giphyId && !process.env.GIPHY_WEB_KEY?.trim()) {
     return { error: "GIF search is unavailable right now.", status: 503 };
   }
-  if (!body && !primaryId && !opts.giphyId && !opts.quoteOfId) {
+  if (!body && !primaryId && !opts.giphyId && !opts.communityGifId && !opts.quoteOfId) {
     return { error: "Write something before posting.", status: 400 };
   }
   if (body.length > 2000) return { error: "Posts can be up to 2,000 characters.", status: 400 };
@@ -694,6 +704,10 @@ export async function createPost(opts: {
   }
 
   const inserted = await withTransaction(async query => {
+    if(validCommunityGif(opts.communityGifId)){
+      await lockChildSafetyHoldGate(query);
+      if(!await canAttachCommunityGif(query,opts.author.id,opts.communityGifId))return null;
+    }
     for(const ref of [...new Set([opts.replyToId,opts.quoteOfId].filter((id):id is string=>Boolean(id)))].sort()){
       const [target]=await query("select id from posts where id=$1 and not safety_quarantined and not hidden and not removed for update",[ref]);
       if(!target)return {id:null,targetUnavailable:true};
@@ -712,8 +726,8 @@ export async function createPost(opts: {
       if ((await query("select 1 from users where avatar_id=$1", [id])).length) return null;
     }
     const [post] = await query<{ id: string }>(
-    `insert into posts (author_id, body, reply_to_id, quote_of_id, reply_control, province, media_id, pii_flags, giphy_id, cabin_id)
-     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+    `insert into posts (author_id, body, reply_to_id, quote_of_id, reply_control, province, media_id, pii_flags, giphy_id, cabin_id,community_gif_id)
+     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10,$11)
      returning id`,
     [
       opts.author.id,
@@ -726,6 +740,7 @@ export async function createPost(opts: {
       piiFlags,
       opts.giphyId ?? null,
       cabinId,
+      opts.communityGifId??null,
     ],
     );
     if (!post) throw new Error("Could not save post");

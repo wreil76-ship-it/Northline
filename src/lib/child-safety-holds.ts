@@ -108,7 +108,7 @@ export async function createHold(actor:string,input:Record<string,unknown>):Prom
     }else if(report.target_type!=="profile"||selected.length!==0)return fail(400,"Profile cases retain report metadata only.");
     const [held]=await query<{id:string}>(`insert into child_safety_holds(report_ref,target_type,report_id,post_id,message_id,attribution,authority,rationale,lawful_until,review_on,revision_id,evidence_version)
      values($1,$2,$1,$3,$4,$5::jsonb,$6,$7,$8,$9,$10,$11) returning id`,[report.id,report.target_type,postId,messageId,JSON.stringify(attribution),authority,rationale,until,review,revisionId,evidenceVersion]);
-    if(postId)await query("update posts set safety_quarantined=true,hidden=true,removed=true,reply_to_id=null where id=$1",[postId]);
+    if(postId)await query("update posts set safety_quarantined=true,hidden=true,removed=true,reply_to_id=null,community_gif_id=null where id=$1",[postId]);
     if(postId)await query("update users set pinned_post_id=null where pinned_post_id=$1",[postId]);
     if(messageId)await query("update direct_messages set safety_quarantined=true,unread=false where id=$1",[messageId]);
     for(const item of attachments){

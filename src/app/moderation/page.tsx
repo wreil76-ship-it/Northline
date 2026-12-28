@@ -109,7 +109,7 @@ export default function ModerationPage() {
       <nav className="panel row" aria-label="Moderator tools">
         <Link href="/moderation" aria-current="page" className="ghost">Reports</Link>
         <Link href="/context-review" className="ghost">Context Notes</Link>
-        <Link href="/moderation/media" className="ghost">Media review</Link>
+        <Link href="/moderation/media" className="ghost">Media review</Link><Link href="/moderation/community-gifs" className="ghost">GIF review</Link>
       </nav>
       <section className="panel stack" aria-label="Queue filters">
         {counts ? <div className="row" aria-live="polite">

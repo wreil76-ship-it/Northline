@@ -3,11 +3,23 @@
 import { useEffect, useState } from "react";
 import { gifClient, isAllowedGif, type GiphyGif } from "@/lib/giphy-client";
 import { GIPHY_RATING, giphyMediaUrl, isGiphyId } from "@/lib/giphy-id";
+import { CommunityGifLibrary } from "./CommunityGifLibrary";
+import type {CommunityGif} from "./CommunityGifAttachment";
+import {api} from "@/lib/client";
 import { GiphyCredit } from "./GiphyMedia";
 
-export function GifPicker({ onClose, onSelect }: {
+export function GifPicker({onClose,onSelect,onCommunitySelect}:{onClose:()=>void;onSelect:(gif:GiphyGif)=>void;onCommunitySelect:(gif:CommunityGif)=>void}){
+ const [enabled,setEnabled]=useState<boolean|null>(null),[provider,setProvider]=useState(false);
+ useEffect(()=>{let current=true;api<{enabled:boolean}>("/api/community-gifs").then(r=>{if(current)setEnabled(r.enabled);}).catch(()=>{if(current)setEnabled(true);});return()=>{current=false;};},[]);
+ useEffect(()=>{const key=(e:KeyboardEvent)=>{if(e.key==="Escape")onClose();};window.addEventListener("keydown",key);return()=>window.removeEventListener("keydown",key);},[onClose]);
+ if(enabled===null)return <div className="gif-backdrop"><div className="gif-picker" role="dialog" aria-modal="true" aria-label="GIF picker"><p>Loading GIF library…</p><button type="button" className="ghost" onClick={onClose}>Close</button></div></div>;
+ if(!enabled||provider)return <GiphyPicker onClose={onClose} onSelect={onSelect} onCommunity={enabled?()=>setProvider(false):undefined}/>;
+ return <div className="gif-backdrop" onClick={onClose}><div className="gif-picker" role="dialog" aria-modal="true" aria-label="GIF picker" onClick={e=>e.stopPropagation()}><CommunityGifLibrary onClose={onClose} onSelect={onCommunitySelect} onProvider={()=>setProvider(true)}/></div></div>;
+}
+function GiphyPicker({ onClose, onSelect,onCommunity }: {
   onClose: () => void;
   onSelect: (gif: GiphyGif) => void;
+  onCommunity?:()=>void;
 }) {
   const [query, setQuery] = useState("");
   const [term, setTerm] = useState("");
@@ -50,6 +62,7 @@ export function GifPicker({ onClose, onSelect }: {
           <h2>GIFs</h2>
           <button className="ghost" type="button" onClick={onClose}>Close</button>
         </div>
+        {onCommunity?<button type="button" className="ghost" onClick={onCommunity}>Back to Giv’er community GIFs</button>:null}
         {configured ? <form className="row" onSubmit={(event) => { event.preventDefault(); setTerm(query.trim()); }}>
           <input className="field" value={query} maxLength={50} onChange={(event) => setQuery(event.target.value)}
             placeholder="Search GIFs" aria-label="Search GIFs" autoFocus />

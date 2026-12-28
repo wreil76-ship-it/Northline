@@ -2,6 +2,7 @@
 
 import { useEffect, useId, useRef, useState } from "react";
 import { api } from "@/lib/client";
+import {CommunityGifAttachment,type CommunityGif} from "./CommunityGifAttachment";
 import { GiphyMedia } from "./GiphyMedia";
 import type { GiphyGif } from "@/lib/giphy-client";
 import { GifPicker } from "./GifPicker";
@@ -38,6 +39,7 @@ export function Composer({
   const locked = useRef(false);
   useEffect(() => () => { for (const url of previewURLs.current) URL.revokeObjectURL(url); previewURLs.current.clear(); }, []);
   const [gif, setGif] = useState<GiphyGif | null>(null);
+  const [communityGif,setCommunityGif]=useState<CommunityGif|null>(null);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [error, setError] = useState("");
   const [pii, setPii] = useState<string[]>([]);
@@ -64,7 +66,7 @@ export function Composer({
       setPii([]);setConversionStatus("Direct public link ready. Review it before posting.");
     }catch{setError(CONVERSION_FAILURE);}finally{locked.current=false;setConverting(false);}
   }
-  const dirty = Boolean(body.trim() || selected.length || gif);
+  const dirty = Boolean(body.trim() || selected.length || gif || communityGif);
   useEffect(() => { onDraftStateChange?.({ dirty, busy: busy||converting }); }, [dirty, busy, converting, onDraftStateChange]);
 
   function cancel() {
@@ -77,7 +79,7 @@ export function Composer({
     for (const url of previewURLs.current) URL.revokeObjectURL(url);
     previewURLs.current.clear();
     setSelected([]);
-    setGif(null);
+    setGif(null);setCommunityGif(null);
   }
 
   function removePhoto(preview: string) {
@@ -89,7 +91,7 @@ export function Composer({
   function choose(files: File[]) {
     if (!files.length) return;
     const next = files.map(file => ({file, video: file.type.startsWith("video/") || /\.(mp4|mov|webm)$/i.test(file.name)}));
-    if (gif || (next.some(item => item.video) && (selected.length > 0 || next.length !== 1)) || selected.some(item => item.video)) {
+    if (gif || communityGif || (next.some(item => item.video) && (selected.length > 0 || next.length !== 1)) || selected.some(item => item.video)) {
       setError("Choose up to four photos, or one video or GIF. Remove the existing attachment first.");
       return;
     }
@@ -127,6 +129,8 @@ export function Composer({
     setPickerOpen(false);
   }
 
+  function attachCommunityGif(selection:CommunityGif){clearMedia();setCommunityGif(selection);setError("");setPickerOpen(false);}
+
   async function submit(confirmPii = false) {
     if (locked.current) return;
     if(blockedLink){setError(PUBLIC_LINK_WARNING);return;}
@@ -156,6 +160,7 @@ export function Composer({
           mediaId: selected[0]?.video ? ids[0] : null,
           ...(ids.length && !selected[0]?.video ? { photoIds: ids } : {}),
           giphyId: gif?.id ?? null,
+          communityGifId:communityGif?.id??null,
           confirmPii,
         }),
       });
@@ -191,6 +196,7 @@ export function Composer({
       {blockedLink?<p className="small muted" role="alert">{PUBLIC_LINK_WARNING}</p>:null}
       {convertible?<div className="small"><p>{CONVERSION_CONSENT}</p><button type="button" className="ghost" disabled={busy||converting} onClick={convertShare}>{converting?"Checking public link…":`Convert ${convertible.provider} link privately`}</button></div>:null}
       {conversionStatus?<p role="status" className="small muted">{conversionStatus}</p>:null}
+      {communityGif?<div className="media"><CommunityGifAttachment key={communityGif.id} gif={communityGif} report={false}/><button type="button" className="ghost" onClick={clearMedia} disabled={busy}>Remove GIF</button></div>:null}
       {gif ? <div className="media">
         <GiphyMedia key={String(gif.id)} id={String(gif.id)} selected={gif} />
         <div className="small muted">GIF attachment</div>
@@ -214,7 +220,7 @@ export function Composer({
       {uploading ? <p className="small muted" role="status">{selected[0]?.video ? "Uploading and processing video… Keep this page open." : "Uploading photos…"}</p> : null}
       <label className="composer-file small">
         Add photos or a video
-        <input type="file" multiple disabled={busy || selected.length >= 4 || Boolean(gif) || Boolean(selected[0]?.video)} accept={`image/jpeg,image/png,image/webp,image/gif,${VIDEO_ACCEPT}`}
+        <input type="file" multiple disabled={busy || selected.length >= 4 || Boolean(gif) || Boolean(communityGif) || Boolean(selected[0]?.video)} accept={`image/jpeg,image/png,image/webp,image/gif,${VIDEO_ACCEPT}`}
           aria-describedby={mediaHintId}
           onChange={(event) => {
             const files = Array.from(event.currentTarget.files ?? []);
@@ -258,6 +264,7 @@ export function Composer({
         <GifPicker
           onClose={() => setPickerOpen(false)}
           onSelect={attachGif}
+          onCommunitySelect={attachCommunityGif}
         />
       ) : null}
     </div>

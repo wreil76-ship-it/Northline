@@ -44,6 +44,7 @@ export async function GET(request: Request) {
     [userId],
   );
 
+  const communityGifUploads=await sql("select g.title,g.tags,g.listed,g.credit,g.rights_confirmed_at,m.created_at,m.review_status from community_gifs g join media m on m.id=g.media_id where m.owner_id=$1 and not g.safety_reported and not m.safety_quarantined",[userId]);
   const contextNotes = await sql(
     "select body, source_url, status, created_at from context_notes where author_id = $1",
     [userId],
@@ -67,6 +68,7 @@ export async function GET(request: Request) {
     profile,
     posts,
     postEdits,
+    communityGifUploads,
     likes,
     boosts,
     bookmarks,
