@@ -374,8 +374,12 @@ final class GiverApi {
     void deletePost(String id) throws Exception {
         request("DELETE","/api/posts/"+Contract.id(id),new JSONObject(),true);
     }
-    void deleteAccount(String handle) throws Exception {
-        request("DELETE","/api/account",json("confirm",Contract.handle(handle)),true); clear();
+    void deleteAccount(String ownerId,String password,boolean confirmed) throws Exception {
+        if(!confirmed||password==null||password.isEmpty()||password.length()>128)throw new Failure(400,"Enter your current password and confirm permanent deletion.");
+        JSONObject current=me();if(current==null||!ownerId.equals(current.optString("id")))throw new Failure(403,"Your account changed. Sign in again.");
+        JSONObject reply=request("DELETE","/api/account",json("password",password,"confirmed",true),true);
+        if(!reply.optBoolean("ok"))throw new IOException("Invalid account deletion response.");
+        clear();
     }
     void report(String target, String value, String category, String details) throws Exception {
         JSONObject data = json("targetType",target,"category",category,"details",details);

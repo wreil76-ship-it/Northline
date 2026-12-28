@@ -9,11 +9,12 @@ public class GiverApiTest {
     static final String ACTOR="00000000-0000-4000-8000-000000000005";
     static class Synthetic implements GiverApi.Transport {
         final ArrayList<String> requests=new ArrayList<>();
-        JSONObject lastBody; String lastCsrf,convertedUrl,repairUrl,repairTicket; byte[] uploaded,postUploaded,videoUploaded; boolean expired, cleared; 
+        JSONObject lastBody; String lastCsrf,convertedUrl,repairUrl,repairTicket; byte[] uploaded,postUploaded,videoUploaded; boolean expired, cleared, rejectDeletion;
         public JSONObject request(String method,String path,JSONObject payload,String token)throws Exception {
             requests.add(method+" "+path); lastBody=payload;lastCsrf=token;
             if(expired)throw new GiverApi.Failure(401,"Expired");
             if(path.equals("/api/me")&&method.equals("GET"))return new JSONObject("{\"user\":{\"id\":\""+ACTOR+"\",\"handle\":\"testactor\",\"agePolicy\":{\"access\":\"normal\"}},\"csrf\":\"synthetic-token\"}");
+            if(path.equals("/api/account")&&rejectDeletion)throw new GiverApi.Failure(403,"That password did not match.");
             if(path.equals("/api/jukebox/presence"))return GiverApi.json("activeCount",3);
             if(path.equals("/api/share/convert"))return GiverApi.json("url",convertedUrl==null?JSONObject.NULL:convertedUrl);
             if(path.endsWith("/repair-link"))return "preview".equals(payload.optString("action"))?GiverApi.json("url",repairUrl,"ticket",repairTicket):GiverApi.json("post",GiverApi.json("id",ID,"hidden",false,"removed",false,"author",GiverApi.json("id",ACTOR)));
@@ -29,6 +30,20 @@ public class GiverApiTest {
     }
 
 
+    @Test public void accountDeletionRequiresExplicitCurrentPasswordAndCorrectOwnSession()throws Exception{
+        Synthetic fake=new Synthetic();GiverApi client=new GiverApi(fake);client.login("testactor","synthetic");fake.cleared=false;int before=fake.requests.size();
+        for(String missing:new String[]{"","A".repeat(129)})try{client.deleteAccount(ACTOR,missing,true);fail();}catch(GiverApi.Failure expected){assertEquals(400,expected.status);}
+        try{client.deleteAccount(ACTOR,"synthetic",false);fail();}catch(GiverApi.Failure expected){assertEquals(400,expected.status);}
+        assertEquals(before,fake.requests.size());
+        try{client.deleteAccount(ID,"synthetic",true);fail();}catch(GiverApi.Failure expected){assertEquals(403,expected.status);}
+        assertFalse(fake.requests.contains("DELETE /api/account"));assertFalse(fake.cleared);
+        fake.rejectDeletion=true;
+        try{client.deleteAccount(ACTOR,"wrong fixture password",true);fail();}catch(GiverApi.Failure expected){assertEquals(403,expected.status);}
+        assertFalse(fake.cleared);
+        fake.rejectDeletion=false;client.deleteAccount(ACTOR,"correct fixture password",true);
+        assertEquals("DELETE /api/account",fake.requests.get(fake.requests.size()-1));assertEquals("synthetic-token",fake.lastCsrf);
+        assertEquals(2,fake.lastBody.length());assertEquals("correct fixture password",fake.lastBody.getString("password"));assertTrue(fake.lastBody.getBoolean("confirmed"));assertFalse(fake.lastBody.has("confirm"));assertTrue(fake.cleared);
+    }
     @Test public void appleMusicFrameAndPresenceStrictlyScoped()throws Exception{
         String direct="https://music.apple.com/ca/song/synthetic/123456789";String frame="https://embed.music.apple.com/ca/song/synthetic/123456789";
         assertEquals(frame,AppleMusicLink.frame(direct));assertEquals("https://embed.music.apple.com/ca/album/synthetic/123456789?i=987654321",AppleMusicLink.frame("https://music.apple.com/ca/album/synthetic/123456789?i=987654321"));
