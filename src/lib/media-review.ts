@@ -9,7 +9,7 @@ export function mediaHeld(status: MediaReviewStatus | null | undefined) {
   return status !== "approved" && (mediaReviewEnabled() || status === "pending" || status === "rejected");
 }
 // Detached uploads stay private and are not in the human queue.
-export const REVIEWABLE_MEDIA = `not m.safety_quarantined and not m.community_gif and 
+export const REVIEWABLE_MEDIA = `not m.safety_quarantined and not m.community_gif and not m.podcast_audio and
   exists(select 1 from users owner
     where owner.id = m.owner_id and owner.suspended = false and ${publicAgeSql("owner")} and
       (owner.avatar_id = m.id or exists(

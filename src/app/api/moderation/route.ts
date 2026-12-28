@@ -1,3 +1,4 @@
+import { podcastsEnabled,podcastVisible } from "@/lib/podcasts";
 import { communityGifsEnabled,libraryVisible } from "@/lib/community-gifs";
 import { isResponse, requireUser } from "@/lib/guard";
 import { sql } from "@/lib/db";
@@ -36,6 +37,8 @@ export async function GET(request: Request) {
             case when r.category=$6 then null else m.id end as media_id,
             case when not $9::boolean or r.category=$6 or r.status not in ('open','reviewing') then null else (select g.media_id from community_gifs g join media m on m.id=g.media_id join users u on u.id=m.owner_id where g.media_id=r.community_gif_media_id and m.owner_id<>$8 and ${libraryVisible("$8")}) end as community_gif_id,
             (r.category<>$6 and r.community_gif_media_id is not null) as community_gif_actionable,
+            case when not $10::boolean or r.category=$6 or r.status not in ('open','reviewing') then null else (select e.id from podcast_episodes e join podcast_shows s on s.id=e.show_id join users u on u.id=s.owner_id join media m on m.id=e.media_id where m.id=r.podcast_media_id and m.owner_id<>$8 and ${podcastVisible("$8")}) end as podcast_episode_id,
+            (r.category<>$6 and r.podcast_media_id is not null) as podcast_actionable,
             case when r.category=$6 then '[]'::jsonb else (select coalesce(jsonb_agg(pp.media_id order by pp.position), '[]'::jsonb) from post_photos pp join media pm on pm.id=pp.media_id where pp.post_id=p.id and not pm.safety_quarantined) end as extra_photo_ids,
             case when r.category=$6 then null else m.mime end as media_mime,
             case when r.category=$6 then null else p.body end as post_body,
@@ -57,7 +60,7 @@ export async function GET(request: Request) {
        and ($2 = 'all' or r.category = $2)
        and ($7::boolean or r.category <> $6)
        and (r.category=$6 or (not exists(select 1 from posts held where held.id=r.target_post_id and held.safety_quarantined)
-           and not exists(select 1 from direct_messages held where held.id=r.message_id and held.safety_quarantined) and not exists(select 1 from media held where held.id=r.community_gif_media_id and held.safety_quarantined) and not exists(select 1 from community_gifs cg where cg.media_id=r.community_gif_media_id and cg.safety_reported)))
+           and not exists(select 1 from direct_messages held where held.id=r.message_id and held.safety_quarantined) and not exists(select 1 from media held where held.id=r.community_gif_media_id and held.safety_quarantined) and not exists(select 1 from community_gifs cg where cg.media_id=r.community_gif_media_id and cg.safety_reported) and not exists(select 1 from media pm where pm.id=r.podcast_media_id and pm.safety_quarantined) and not exists(select 1 from podcast_episodes pe where pe.media_id=r.podcast_media_id and pe.safety_reported)))
      order by
        case when r.status in ('open', 'reviewing') then 0 else 1 end,
        case when r.status in ('open', 'reviewing') and r.category = $6 then 0 else 1 end,
@@ -66,7 +69,7 @@ export async function GET(request: Request) {
        case when r.status not in ('open', 'reviewing') then coalesce(r.resolved_at, r.created_at) end desc,
        r.id asc
      limit $3 offset $4`,
-    [status, category, pageSize + 1, (page - 1) * pageSize, [...PRIORITY_REPORT_CATEGORIES], CHILD_SAFETY_REPORT_CATEGORY, childCaseOwner,session.user.id,communityGifsEnabled()],
+    [status, category, pageSize + 1, (page - 1) * pageSize, [...PRIORITY_REPORT_CATEGORIES], CHILD_SAFETY_REPORT_CATEGORY, childCaseOwner,session.user.id,communityGifsEnabled(),podcastsEnabled()],
   );
   const [counts] = await sql<{ open: number; reviewing: number; closed: number; urgent: number }>(
     `select
@@ -76,7 +79,7 @@ export async function GET(request: Request) {
        count(*) filter (where status in ('open', 'reviewing') and category = any($1::text[]))::int as urgent
      from reports r where ($2::boolean or category <> $3)
        and (category=$3 or (not exists(select 1 from posts held where held.id=r.target_post_id and held.safety_quarantined)
-         and not exists(select 1 from direct_messages held where held.id=r.message_id and held.safety_quarantined) and not exists(select 1 from media held where held.id=r.community_gif_media_id and held.safety_quarantined) and not exists(select 1 from community_gifs cg where cg.media_id=r.community_gif_media_id and cg.safety_reported)))`,
+         and not exists(select 1 from direct_messages held where held.id=r.message_id and held.safety_quarantined) and not exists(select 1 from media held where held.id=r.community_gif_media_id and held.safety_quarantined) and not exists(select 1 from community_gifs cg where cg.media_id=r.community_gif_media_id and cg.safety_reported) and not exists(select 1 from media pm where pm.id=r.podcast_media_id and pm.safety_quarantined) and not exists(select 1 from podcast_episodes pe where pe.media_id=r.podcast_media_id and pe.safety_reported)))`,
     [[...PRIORITY_REPORT_CATEGORIES], childCaseOwner, CHILD_SAFETY_REPORT_CATEGORY],
   );
   return json({ reports: rows.slice(0, pageSize), counts, hasMore: rows.length > pageSize, page });

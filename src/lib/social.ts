@@ -721,7 +721,7 @@ export async function createPost(opts: {
     const allIds = photos.length ? photos : primaryId ? [primaryId] : [];
     for (const id of [...allIds].sort()) {
       if (!idPattern.test(id)) return null;
-      const [media] = await query<{owner_id: string; mime: string}>("select owner_id, mime from media where id=$1 and not safety_quarantined and not community_gif for update", [id]);
+      const [media] = await query<{owner_id: string; mime: string}>("select owner_id, mime from media where id=$1 and not safety_quarantined and not community_gif and not podcast_audio for update", [id]);
       if (!media || media.owner_id !== opts.author.id || (photos.length && media.mime !== "image/webp")) return null;
       if ((await query("select 1 from users where avatar_id=$1", [id])).length) return null;
     }

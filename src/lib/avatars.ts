@@ -7,7 +7,7 @@ import { deleteUpload,saveUpload } from "./uploads";
 type SaveResult={id:string|null;full:boolean};
 async function removableAvatar(query:import("./db").SqlQuery,id:string|null,owner:string){
  if(!id)return null;
- const [row]=await query<{id:string;bytes:number}>(`select m.id,octet_length(m.bytes) as bytes from media m where m.id=$1 and m.owner_id=$2 and not m.safety_quarantined and not m.community_gif
+ const [row]=await query<{id:string;bytes:number}>(`select m.id,octet_length(m.bytes) as bytes from media m where m.id=$1 and m.owner_id=$2 and not m.safety_quarantined and not m.community_gif and not m.podcast_audio
  and not exists(select 1 from posts where media_id=m.id) and not exists(select 1 from post_photos where media_id=m.id) for update of m`,[id,owner]);
  return row??null;
 }
@@ -15,7 +15,7 @@ export async function removeStoredMedia(id: string | null | undefined): Promise<
  if(!id)return;
  const removed=await withTransaction(async query=>{
    await lockChildSafetyHoldGate(query);
-   const [row]=await query("select id from media where id=$1 and not safety_quarantined and not community_gif for update",[id]);
+   const [row]=await query("select id from media where id=$1 and not safety_quarantined and not community_gif and not podcast_audio for update",[id]);
    if(!row)return false;
    const [attached]=await query("select 1 from posts where media_id=$1 union all select 1 from post_photos where media_id=$1 union all select 1 from users where avatar_id=$1 limit 1",[id]);
    if(attached)return false;

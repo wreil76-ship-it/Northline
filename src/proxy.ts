@@ -131,5 +131,5 @@ function applySecurityHeaders(response: NextResponse, nonce: string) {
 
 export const config = {
   // The raw video route enforces its own upload bounds instead of buffering in Proxy.
-  matcher: ["/((?!_next/static|_next/image|favicon.ico|sw.js|manifest.webmanifest|api/videos$).*)"],
+  matcher: ["/((?!_next/static|_next/image|favicon.ico|sw.js|manifest.webmanifest|api/videos$|api/podcasts/upload/).*)"],
 };

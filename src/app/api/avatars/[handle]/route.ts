@@ -31,7 +31,7 @@ export async function GET(request: Request, context: { params: Promise<{ handle:
 
   return withTransaction(async query=>{
   const [media] = await query<{ mime: string; bytes: Buffer | Uint8Array; review_status: MediaReviewStatus }>(
-    "select mime, bytes, review_status from media where id=$1 and owner_id=$2 and not safety_quarantined for share",
+    "select mime, bytes, review_status from media where id=$1 and owner_id=$2 and not safety_quarantined and not podcast_audio for share",
     [avatarId,user.id],
   );
   if (!media || (user.id !== session.user.id && mediaHeld(media.review_status))) return new Response("Not found", { status: 404 });
