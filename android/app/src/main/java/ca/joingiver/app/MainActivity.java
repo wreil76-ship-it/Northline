@@ -54,6 +54,8 @@ public final class MainActivity extends ComponentActivity {
     private EditText cabinDraft;
     private String cabinDraftOwner;
     private EditText accountDeletionPassword;
+    private EditText loginPasswordField;
+    private ImageButton loginPasswordEye;
     private CheckBox accountDeletionConfirmation;
     private void stopSectionTimer(){if(sectionTimer!=null)sectionHandler.removeCallbacks(sectionTimer);sectionTimer=null;}
     private boolean hasActiveDraft(View view){
@@ -902,7 +904,7 @@ public final class MainActivity extends ComponentActivity {
         loginScreen();
     }
     @Override protected void onResume(){super.onResume();foreground=true;scheduleVideoScan();if(musicSession!=null)musicSession.startPresence();}
-    @Override protected void onPause(){clearAccountDeletionFields();foreground=false;if(musicSession!=null)musicSession.suspend();closeNativeClip();pausePhotoUi();videoHandler.removeCallbacks(videoScan);for(VideoCard card:new java.util.ArrayList<>(videoCards))card.stop(false);super.onPause();}
+    @Override protected void onPause(){setLoginPasswordVisible(false);clearAccountDeletionFields();foreground=false;if(musicSession!=null)musicSession.suspend();closeNativeClip();pausePhotoUi();videoHandler.removeCallbacks(videoScan);for(VideoCard card:new java.util.ArrayList<>(videoCards))card.stop(false);super.onPause();}
     @Override protected void onDestroy() {
         stopSectionTimer();leaveMusicRoom();musicExecutor.shutdown();cancelAnchor();clearVideoCards();clearPhotoUi();preservedPhotoDrafts.clear();destroyed=true;clipExecutor.shutdown();photoExecutor.shutdownNow();profileEditor=null;photoPickerTarget=null; executor.shutdownNow(); avatarExecutor.shutdownNow(); super.onDestroy();
     }
@@ -953,6 +955,8 @@ public final class MainActivity extends ComponentActivity {
                 paint.setColor(color);paint.setStyle(Paint.Style.STROKE);paint.setStrokeWidth(1.9f);paint.setStrokeCap(Paint.Cap.ROUND);paint.setStrokeJoin(Paint.Join.ROUND);
                 Path p=new Path();
                 switch(name){
+                    case "Show password": case "Hide password":
+                        p.moveTo(2,12);p.quadTo(7,5,12,5);p.quadTo(17,5,22,12);p.quadTo(17,19,12,19);p.quadTo(7,19,2,12);p.close();canvas.drawPath(p,paint);canvas.drawCircle(12,12,3,paint);if(name.equals("Hide password"))canvas.drawLine(3,3,21,21,paint);break;
                     case "Home":p.moveTo(3,11);p.lineTo(12,3);p.lineTo(21,11);p.moveTo(6,9);p.lineTo(6,21);p.lineTo(10,21);p.lineTo(10,15);p.lineTo(14,15);p.lineTo(14,21);p.lineTo(18,21);p.lineTo(18,9);canvas.drawPath(p,paint);break;
                     case "Search":canvas.drawCircle(10,10,6.5f,paint);canvas.drawLine(15,15,21,21,paint);break;
                     case "Alerts":p.moveTo(5,17);p.lineTo(7,14);p.lineTo(7,9);p.cubicTo(7,2,17,2,17,9);p.lineTo(17,14);p.lineTo(19,17);p.close();canvas.drawPath(p,paint);canvas.drawArc(new RectF(9,17,15,22),0,180,false,paint);break;
@@ -985,6 +989,7 @@ public final class MainActivity extends ComponentActivity {
     }
     private void screen(String title,boolean nav,boolean secure){screen(title,nav,secure,"screen:"+title);}
     private void screen(String title,boolean nav,boolean secure,String key) {
+        setLoginPasswordVisible(false);if(loginPasswordField!=null)loginPasswordField.setText("");loginPasswordField=null;loginPasswordEye=null;
         clearAccountDeletionFields();accountDeletionPassword=null;accountDeletionConfirmation=null;
         stopSectionTimer();leaveMusicRoom();preservePhotosForScreen(key);clearPhotoUi();jukeboxFields=null;jukeboxOwner=null;cabinDraft=null;cabinDraftOwner=null;if(!preservingScreen)cancelAnchor();postMarkers.clear();routeKey=key;
         clearVideoCards();profileEditor=null;photoPickerTarget=null;currentTitle=title;avatarExecutor.getQueue().clear();
@@ -1069,11 +1074,32 @@ public final class MainActivity extends ComponentActivity {
         try{startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse(GiverApi.ORIGIN+path)));}
         catch(ActivityNotFoundException e){status.setText("Open joingiver.ca in your browser.");}
     }
+    private void setLoginPasswordVisible(boolean visible){
+        if(loginPasswordField==null||loginPasswordEye==null)return;
+        EditText field=loginPasswordField;
+        boolean alreadyVisible=field.getTransformationMethod()==null;
+        if(alreadyVisible!=visible){
+            int start=field.getSelectionStart(),end=field.getSelectionEnd();
+            field.setTransformationMethod(visible?null:android.text.method.PasswordTransformationMethod.getInstance());
+            // Keep the same EditText, password input type, autofill hint and cursor/selection.
+            if(start>=0&&end>=0)field.setSelection(Math.min(start,field.length()),Math.min(end,field.length()));
+        }
+        String action=visible?"Hide password":"Show password";
+        loginPasswordEye.setContentDescription(action);loginPasswordEye.setImageDrawable(navigationIcon(action,TEXT));
+    }
     private void loginScreen(){
         screen("🇨🇦 Giv’er",false,true);add(content,label("Canada’s social network",16,MUTED));space(content,16);
         EditText login=field("Handle or email",1,false);login.setAutofillHints(View.AUTOFILL_HINT_USERNAME);
-        EditText password=field("Password",1,true);add(content,login);add(content,password);space(content,10);
+        EditText password=field("Password",1,true);add(content,login);
+        LinearLayout passwordRow=horizontal();
+        passwordRow.addView(password,new LinearLayout.LayoutParams(0,-2,1));
+        ImageButton eye=new ImageButton(this);eye.setBackground(touch(BG,12,LINE));eye.setScaleType(ImageView.ScaleType.CENTER_INSIDE);eye.setPadding(dp(12),dp(12),dp(12),dp(12));eye.setMinimumWidth(dp(48));eye.setMinimumHeight(dp(48));eye.setFocusable(true);eye.setSaveEnabled(false);eye.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
+        LinearLayout.LayoutParams eyeParams=new LinearLayout.LayoutParams(dp(48),dp(48));eyeParams.setMarginStart(dp(6));passwordRow.addView(eye,eyeParams);
+        loginPasswordField=password;loginPasswordEye=eye;setLoginPasswordVisible(false);
+        eye.setOnClickListener(v->{if(!busy)setLoginPasswordVisible(password.getTransformationMethod()!=null);});
+        add(content,passwordRow);space(content,10);
         add(content,button("Sign in",()->{
+            setLoginPasswordVisible(false);
             String entered=login.getText().toString(),secret=password.getText().toString();
             if(entered.trim().isEmpty()||secret.isEmpty()){status.setText("Enter your handle or email and password.");return;}
             password.setText("");
