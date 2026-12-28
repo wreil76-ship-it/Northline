@@ -1,6 +1,8 @@
 import Link from 'next/link';
 import {unauthorized,forbidden} from 'next/navigation';
 import {getSessionFromCookies} from '@/lib/auth';
+import {GoLiveHub} from '@/components/GoLiveHub';
+import {productionLiveAvailable,productionLiveServiceConfig,validLiveSignal} from '@/lib/go-live-service';
 import {LIVE_PILOT,LIVE_ACTIVATION_SUPPORTED,eligibleLiveAccount} from '@/lib/go-live-policy';
 export const dynamic='force-dynamic';
 export default async function GoLivePreview(){
@@ -8,6 +10,8 @@ export default async function GoLivePreview(){
  if(!session)unauthorized();
  const u=session.user;
  if(!eligibleLiveAccount({id:u.id,adult:u.age_band==='adult',public:u.visibility==='public',suspended:u.suspended}))forbidden();
+ const config=productionLiveServiceConfig(),signal=config?validLiveSignal(config):null;
+ if(productionLiveAvailable()&&signal)return <GoLiveHub expectedSignalOrigin={signal}/>;
  return <section className="panel stack" aria-labelledby="go-live-title">
   <div className="topbar spread"><h1 id="go-live-title">🎙️ Go Live</h1><Link href="/">Home</Link></div>
   <p role="status"><strong>Live hosting is not available yet.</strong></p>

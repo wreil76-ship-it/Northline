@@ -41,7 +41,7 @@ export async function GET(request: Request) {
   );
   const keywords = await sql("select phrase, created_at from muted_keywords where user_id = $1", [userId]);
   const reports = await sql(
-    "select target_type, category, case when category='child_safety' then '' else details end as details, status, outcome, case when category='child_safety' then null else moderator_note end as moderator_note, created_at from reports r where reporter_id = $1 and (category='child_safety' or (not exists(select 1 from posts held where held.id=r.target_post_id and held.safety_quarantined) and not exists(select 1 from direct_messages held where held.id=r.message_id and held.safety_quarantined) and not exists(select 1 from media held where held.id=r.community_gif_media_id and held.safety_quarantined) and not exists(select 1 from community_gifs cg where cg.media_id=r.community_gif_media_id and cg.safety_reported) and not exists(select 1 from media pm where pm.id=r.podcast_media_id and pm.safety_quarantined) and not exists(select 1 from podcast_episodes pe where pe.media_id=r.podcast_media_id and pe.safety_reported)))",
+    "select target_type, category, case when category='child_safety' then '' else details end as details, status, outcome, case when category='child_safety' then null else moderator_note end as moderator_note, created_at from reports r where reporter_id = $1 and (category='child_safety' or (not exists(select 1 from posts held where held.id=r.target_post_id and held.safety_quarantined) and not exists(select 1 from direct_messages held where held.id=r.message_id and held.safety_quarantined) and not exists(select 1 from media held where held.id=r.community_gif_media_id and held.safety_quarantined) and not exists(select 1 from community_gifs cg where cg.media_id=r.community_gif_media_id and cg.safety_reported) and not exists(select 1 from media pm where pm.id=r.podcast_media_id and pm.safety_quarantined) and not exists(select 1 from podcast_episodes pe where pe.media_id=r.podcast_media_id and pe.safety_reported) and not exists(select 1 from go_live_report_links l join go_live_chat_messages lm on lm.id=l.message_id where l.report_id=r.id and lm.safety_quarantined)))",
     [userId],
   );
 
@@ -50,6 +50,7 @@ export async function GET(request: Request) {
   const podcastEpisodes=await sql("select e.id,e.title,e.description,e.duration_ms,e.rights_confirmed_at,e.created_at,m.review_status from podcast_episodes e join podcast_shows s on s.id=e.show_id left join media m on m.id=e.media_id where s.owner_id=$1 and not e.safety_reported and (m.id is null or not m.safety_quarantined)",[userId]);
   const podcastSavedShows=await sql("select show_id from podcast_saved_shows where user_id=$1",[userId]);
   const podcastByteAllowance=await sql("select month,bytes::text as bytes from podcast_bandwidth_member where member_hash=$1",[podcastAccountHash(userId)]);
+  const ownLiveMessages=await sql("select id,body,created_at from go_live_chat_messages where author_id=$1 and not safety_quarantined order by created_at,id",[userId]);
   const contextNotes = await sql(
     "select body, source_url, status, created_at from context_notes where author_id = $1",
     [userId],
@@ -74,7 +75,7 @@ export async function GET(request: Request) {
     posts,
     postEdits,
     communityGifUploads,
-    podcastShows,podcastEpisodes,podcastSavedShows,podcastByteAllowance,
+    podcastShows,podcastEpisodes,podcastSavedShows,podcastByteAllowance,ownLiveMessages,
     likes,
     boosts,
     bookmarks,

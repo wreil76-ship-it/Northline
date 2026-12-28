@@ -1,0 +1,30 @@
+name: Giv’er Go Live studio UI
+on:
+  pull_request:
+    paths:
+      - 'src/components/GoLiveStudio*'
+      - 'src/lib/go-live-studio-*.ts'
+      - 'scripts/verify-go-live-studio.mjs'
+      - 'scripts/fixtures/go-live-studio-page.tsx'
+      - '.github/workflows/giver-go-live-studio-ui.yml'
+permissions:
+  contents: read
+jobs:
+  synthetic-studio-ui:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+      - run: npm ci && npm run typecheck
+      - name: Build unmodified hard-disabled application
+        run: npm run build
+      - name: Install browser fixture
+        run: |
+          mkdir -p "$RUNNER_TEMP/giver-live-studio-browser"
+          npm install --prefix "$RUNNER_TEMP/giver-live-studio-browser" --no-save --package-lock=false playwright@1.64.1
+          "$RUNNER_TEMP/giver-live-studio-browser/node_modules/.bin/playwright" install chromium --with-deps
+      - name: Exercise synthetic studio on actual isolated Go Live entry
+        run: PLAYWRIGHT_DRIVER_PATH="$RUNNER_TEMP/giver-live-studio-browser" node scripts/verify-go-live-studio.mjs

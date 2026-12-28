@@ -13,7 +13,7 @@ function date(value:unknown): string|null {
   if(!Number.isFinite(parsed.getTime())||parsed.toISOString().slice(0,10)!==value||value<=new Date().toISOString().slice(0,10))return null;
   return value;
 }
-type Case = {id:string;report_ref:string;target_type:string;report_id:string|null;post_id:string|null;message_id:string|null;review_on:string;revision_id:string|null;state:string;authority:string;rationale:string;lawful_until:string;created_at:string;updated_at:string;released_at:string|null};
+type Case = {id:string;report_ref:string;target_type:string;report_id:string|null;post_id:string|null;message_id:string|null;live_message_id?:string|null;review_on:string;revision_id:string|null;state:string;authority:string;rationale:string;lawful_until:string;created_at:string;updated_at:string;released_at:string|null};
 type Report = {id:string;target_type:string;target_post_id:string|null;message_id:string|null;category:string;status:string;reporter_id:string|null;target_user_id:string|null;community_gif_media_id?:string|null;community_gif_post_id?:string|null;podcast_media_id?:string|null};
 type Outcome = {status:number;error?:string;caseId?:string;state?:string;remoteMediaPurgePending?:boolean};
 const fail=(status:number,error:string):Outcome=>({status,error});
@@ -42,6 +42,8 @@ export async function holdCandidate(ref:string){
   if(existing)return {existing};
   const report=await sqlOne<Report>("select id,target_type,target_post_id,message_id,category,status,reporter_id,target_user_id,community_gif_media_id,community_gif_post_id,podcast_media_id from reports where id=$1 and category='child_safety'",[ref]);
   if(!report||!["open","reviewing"].includes(report.status))return null;
+  const live=await sqlOne<{target_kind:string;message_id:string|null}>("select target_kind,message_id from go_live_report_links where report_id=$1",[ref]);
+  if(live){const selected=live.message_id?await sqlOne("select id from go_live_chat_messages where id=$1 and safety_quarantined",[live.message_id]):null;return {reportRef:ref,targetType:live.target_kind==="message"?"go_live_message":"go_live_publisher",available:live.target_kind==="publisher"||Boolean(selected),attachments:[]};}
   if(report.target_type==="post"){
     if(!report.target_post_id)return {reportRef:ref,targetType:report.target_type,available:false,attachments:[]};
     const post=await sqlOne<{id:string}>("select id from posts where id=$1 and not safety_quarantined",[report.target_post_id]);
@@ -81,8 +83,18 @@ export async function createHold(actor:string,input:Record<string,unknown>):Prom
     if(prior)return fail(409,"A safeguarding case already exists for this report.");
     const [report]=await query<Report>("select id,target_type,target_post_id,message_id,category,status,reporter_id,target_user_id,community_gif_media_id,community_gif_post_id,podcast_media_id from reports where id=$1 for update",[input.reportId]);
     if(!report||report.category!=="child_safety"||!["open","reviewing"].includes(report.status))return fail(404,"Case unavailable.");
-    let postId:string|null=null,messageId:string|null=null; const attachments:{id:string;mime:string;position:number}[]=[]; let revisionId:string|null=null,evidenceVersion='not_applicable'; const attribution:Record<string,unknown>={reporterId:report.reporter_id,targetUserId:report.target_user_id};
-    if(report.target_type==="post"){
+    const [live]=await query<{target_kind:string;message_id:string|null}>("select target_kind,message_id from go_live_report_links where report_id=$1 for update",[report.id]);
+    let holdTarget=report.target_type;let liveMessageId:string|null=null,postId:string|null=null,messageId:string|null=null; const attachments:{id:string;mime:string;position:number}[]=[]; let revisionId:string|null=null,evidenceVersion='not_applicable'; const attribution:Record<string,unknown>={reporterId:report.reporter_id,targetUserId:report.target_user_id};
+    if(live){
+      if(selected.length!==0)return fail(400,"Live cases contain no eligible media or recording.");
+      holdTarget=live.target_kind==="message"?"go_live_message":"go_live_publisher";
+      if(live.target_kind==="message"){
+        const [message]=live.message_id?await query<{id:string;author_id:string|null}>("select id,author_id from go_live_chat_messages where id=$1 and safety_quarantined for update",[live.message_id]):[];
+        if(!message)return fail(409,"The selected live message is no longer available.");
+        if((await query("select id from child_safety_holds where live_message_id=$1 and state='active'",[message.id])).length)return fail(409,"This exact message already has an active lawful hold.");
+        liveMessageId=message.id;evidenceVersion="report_time_current";Object.assign(attribution,{authorId:message.author_id});
+      }
+    }else if(report.target_type==="post"){
       const [post]=report.target_post_id?await query<{id:string;author_id:string;media_id:string|null;reply_to_id:string|null;quote_of_id:string|null}>("select id,author_id,media_id,reply_to_id,quote_of_id from posts where id=$1 and not safety_quarantined for update",[report.target_post_id]):[];
       if(!post)return fail(409,"The selected reported post is no longer available.");
       postId=post.id;
@@ -116,8 +128,8 @@ export async function createHold(actor:string,input:Record<string,unknown>):Prom
       if(!m)return fail(409,"Selected reported message is no longer available.");
       messageId=m.id;Object.assign(attribution,{senderId:m.sender_id,recipientId:m.recipient_id});
     }else if(report.target_type!=="profile"||selected.length!==0)return fail(400,"Profile cases retain report metadata only.");
-    const [held]=await query<{id:string}>(`insert into child_safety_holds(report_ref,target_type,report_id,post_id,message_id,attribution,authority,rationale,lawful_until,review_on,revision_id,evidence_version)
-     values($1,$2,$1,$3,$4,$5::jsonb,$6,$7,$8,$9,$10,$11) returning id`,[report.id,report.target_type,postId,messageId,JSON.stringify(attribution),authority,rationale,until,review,revisionId,evidenceVersion]);
+    const [held]=await query<{id:string}>(`insert into child_safety_holds(report_ref,target_type,report_id,post_id,message_id,attribution,authority,rationale,lawful_until,review_on,revision_id,evidence_version,live_message_id)
+     values($1,$2,$1,$3,$4,$5::jsonb,$6,$7,$8,$9,$10,$11,$12) returning id`,[report.id,holdTarget,postId,messageId,JSON.stringify(attribution),authority,rationale,until,review,revisionId,evidenceVersion,liveMessageId]);
     if(postId)await query("update posts set safety_quarantined=true,hidden=true,removed=true,reply_to_id=null,community_gif_id=null where id=$1",[postId]);
     if(postId)await query("update users set pinned_post_id=null where pinned_post_id=$1",[postId]);
     if(messageId)await query("update direct_messages set safety_quarantined=true,unread=false where id=$1",[messageId]);
@@ -188,9 +200,17 @@ export async function disposeHold(actor:string,input:Record<string,unknown>):Pro
       [item.id,dbOnly(item)?"released":"purge_pending",dbOnly(item)?null:item.podcast_remote_object_id??item.media_id,item.podcast_remote_object_id?"podcast_remote":"local_upload"]);
     // Drop the RESTRICT references in the same transaction as removing selected evidence.
     // A failed disposition rolls all changes back. No public content is restored.
-    await query(`update child_safety_holds set state=$2,report_id=null,post_id=null,message_id=null,revision_id=null,attribution=null,
+    await query(`update child_safety_holds set state=$2,report_id=null,post_id=null,message_id=null,live_message_id=null,revision_id=null,attribution=null,
       authority=$3,rationale=$4,updated_at=now(),released_at=case when $2='released' then now() else null end where id=$1`,
       [row.id,fileRef?"purge_pending":"released",authority,rationale]);
+    if(row.live_message_id){
+      // No copied text. Release selected RESTRICT ref, erase exact original and
+      // anonymize every linked reference to this removed message.
+      await query("update reports r set target_user_id=null,details='',moderator_note=null where exists(select 1 from go_live_report_links l where l.report_id=r.id and l.message_id=$1)",[row.live_message_id]);
+      await query("update go_live_report_links set message_id=null,room_id=null,target_key=gen_random_uuid() where message_id=$1",[row.live_message_id]);
+      if(!(await query("delete from go_live_chat_messages where id=$1 and safety_quarantined returning id",[row.live_message_id])).length)throw Error("Held live text disposition unavailable");
+    }
+    if(row.target_type==="go_live_publisher")await query("update go_live_report_links set room_id=null,target_key=gen_random_uuid() where report_id=$1",[row.report_id]);
     if(row.message_id){
       // Other ordinary report records might contain this same selected DM from earlier.
       await query("update reports set message_evidence=null,details='',moderator_note=null where message_id=$1",[row.message_id]);
@@ -235,8 +255,16 @@ export async function dismissWithoutHold(actor:string,input:Record<string,unknow
     await lockChildSafetyHoldGate(query);
     const [report]=await query<{id:string;community_gif_media_id:string|null;podcast_media_id:string|null}>("select id,community_gif_media_id,podcast_media_id from reports where id=$1 and category='child_safety' and status in ('open','reviewing') for update",[input.reportId]);
     if(!report)return fail(404,"Case unavailable.");
+    const [live]=await query<{target_kind:string;message_id:string|null}>("select target_kind,message_id from go_live_report_links where report_id=$1 for update",[report.id]);
     const [held]=await query("select id from child_safety_holds where report_ref=$1",[input.reportId]);
     if(held)return fail(409,"A safeguarding case exists; use its lawful disposition process.");
+    if(live?.message_id){
+      if(!(await query("select id from go_live_chat_messages where id=$1 and safety_quarantined for update",[live.message_id])).length)return fail(409,"Selected live evidence is unavailable.");
+      if((await query("select id from child_safety_holds where live_message_id=$1 and state='active'",[live.message_id])).length)return fail(409,"The exact live message is already lawfully held under another case.");
+      await query("update reports r set target_user_id=null,details='',moderator_note=null where exists(select 1 from go_live_report_links l where l.report_id=r.id and l.message_id=$1)",[live.message_id]);
+      await query("update go_live_report_links set message_id=null,room_id=null,target_key=gen_random_uuid() where message_id=$1",[live.message_id]);
+      if(!(await query("delete from go_live_chat_messages where id=$1 and safety_quarantined returning id",[live.message_id])).length)throw Error("Live text deletion unavailable");
+    }else if(live)await query("update go_live_report_links set room_id=null,target_key=gen_random_uuid() where report_id=$1",[report.id]);
     // A dismissal without lawful hold never republishes a referred GIF. Delete only the selected unavailable asset.
     if(report.community_gif_media_id)await query("delete from media where id=$1 and community_gif and not safety_quarantined and exists(select 1 from community_gifs g where g.media_id=media.id and g.safety_reported)",[report.community_gif_media_id]);
     if(report.podcast_media_id){
@@ -245,7 +273,7 @@ export async function dismissWithoutHold(actor:string,input:Record<string,unknow
     }
     await query("insert into child_safety_no_hold_decisions(report_ref,actor_ref,reason) values($1,$2,$3)",[input.reportId,actor,reason]);
     await query("update reports set status='resolved',outcome='Safety report reviewed; no hold required',details='',moderator_note=null,resolved_at=now() where id=$1",[input.reportId]);
-    await query("delete from reports where id=$1 and target_type in ('community_gif','podcast_episode') and reporter_id is null",[input.reportId]);
+    await query("delete from reports where id=$1 and (target_type in ('community_gif','podcast_episode') or exists(select 1 from go_live_report_links l where l.report_id=reports.id)) and reporter_id is null",[input.reportId]);
     return {status:200,state:"dismissed"};
   });
   if(result.status===200&&remoteObject&&!await attemptRemotePurge(remoteObject))return {...result,remoteMediaPurgePending:true};

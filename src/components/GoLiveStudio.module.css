@@ -1,0 +1,11 @@
+.studio { min-width: 0; overflow-wrap: anywhere; }
+.fieldset { display: grid; gap: 12px; min-width: 0; border: 1px solid var(--line); border-radius: 12px; padding: 12px; }
+.fieldset label, .consent { display: flex; align-items: center; gap: 8px; min-height: 44px; }
+.fieldset input[type=checkbox], .consent input { width: 20px; height: 20px; flex: 0 0 20px; }
+.field, .fieldset .field { display: grid; gap: 6px; min-width: 0; }
+.field input, .field select { max-width: 100%; min-width: 0; width: 100%; min-height: 44px; padding: 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg-soft); }
+.video { display: block; width: 100%; max-width: 100%; min-height: 60px; aspect-ratio: 16/9; border-radius: 12px; background: #000; }
+.audio { display: block; width: 100%; max-width: 100%; min-width: 0; }
+.preview { display: grid; gap: 8px; min-width: 0; }
+.remote { display: grid; gap: 10px; grid-template-columns: minmax(0,1fr); min-width: 0; }
+@media (min-width: 650px) { .remote {grid-template-columns: repeat(2,minmax(0,1fr));} }

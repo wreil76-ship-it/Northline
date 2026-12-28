@@ -31,6 +31,7 @@ type QueueItem = {
   community_gif_actionable?:boolean;
   podcast_episode_id?:string|null;
   podcast_actionable?:boolean;
+  live_report?:boolean;
   extra_photo_ids?: string[];
   media_mime: string | null;
   message_evidence: string | null;
@@ -113,7 +114,7 @@ export default function ModerationPage() {
       <nav className="panel row" aria-label="Moderator tools">
         <Link href="/moderation" aria-current="page" className="ghost">Reports</Link>
         <Link href="/context-review" className="ghost">Context Notes</Link>
-        <Link href="/moderation/media" className="ghost">Media review</Link><Link href="/moderation/community-gifs" className="ghost">GIF review</Link>{me.podcastPilot?<Link href="/podcasts/review" className="ghost">Podcast review</Link>:null}
+        <Link href="/moderation/media" className="ghost">Media review</Link><Link href="/moderation/go-live" className="ghost">Live room control</Link><Link href="/moderation/community-gifs" className="ghost">GIF review</Link>{me.podcastPilot?<Link href="/podcasts/review" className="ghost">Podcast review</Link>:null}
       </nav>
       <section className="panel stack" aria-label="Queue filters">
         {counts ? <div className="row" aria-live="polite">
@@ -149,7 +150,7 @@ export default function ModerationPage() {
         <div key={report.id} className="panel stack">
           <div className="spread"><b>Child safety · restricted case</b><span className="badge warn">Priority review</span><span className="badge">{report.status}</span></div>
           <p className="small">Case {report.id} · {report.child_safety_case.targetType} report · {readableDate(report.created_at)}</p>
-          <Link className="ghost" href={"/admin/child-safety-holds?report="+encodeURIComponent(report.id)}>Restricted safeguarding process</Link>
+          {report.live_report?<div><p className="small warn">Live referral: there is no recording. Only exact existing selected text or report metadata can be lawfully preserved. Follow the designated child safety contact procedure.</p><Link className="ghost" href={"/moderation/go-live?report="+encodeURIComponent(report.id)}>Restricted Live metadata</Link><Link className="ghost" href={"/admin/child-safety-holds?report="+encodeURIComponent(report.id)}>Restricted safeguarding process</Link></div>:<Link className="ghost" href={"/admin/child-safety-holds?report="+encodeURIComponent(report.id)}>Restricted safeguarding process</Link>}
           <p>No suspected material, previews or attachments are displayed here. Follow the restricted safeguarding procedure. Never download, copy or forward suspected illegal material. Contact emergency services if a child is in immediate danger.</p>
           {report.status === "open" ? <button className="ghost" disabled={busy} onClick={() => act(report.id, "review")}>Mark reviewing</button> : null}
         </div>
@@ -160,9 +161,9 @@ export default function ModerationPage() {
             {["open", "reviewing"].includes(report.status) && PRIORITY_REPORT_CATEGORIES.has(report.category) ? <span className="badge warn">Priority review</span> : null}
             <span className="badge">{report.status}</span>
           </div>
-          <p className="small muted">{report.target_type} report{report.target_handle ? " · target @" + report.target_handle : ""} · {readableDate(report.created_at)}</p>
+          <p className="small muted">{report.live_report?"Go Live":report.target_type} report{report.target_handle ? " · target @" + report.target_handle : ""} · {readableDate(report.created_at)}</p>
           <details className="small muted"><summary>Reporter (staff only)</summary>@{report.reporter_handle}</details>
-          <p>{report.message_evidence ? "Reported direct message" : report.target_type==="community_gif"?"Reported community GIF":report.target_type==="podcast_episode"?"Reported podcast recording":report.post_body || (report.post_id ? "Reported post" : "Profile report")}</p>
+          <p>{report.live_report?"Reported live discussion or publisher (no live recording)":report.message_evidence ? "Reported direct message" : report.target_type==="community_gif"?"Reported community GIF":report.target_type==="podcast_episode"?"Reported podcast recording":report.post_body || (report.post_id ? "Reported post" : "Profile report")}</p>
           {report.edited_at ? <p className="small muted">Edited {readableDate(report.edited_at)}</p> : null}
           {report.post_edits?.length ? <details className="small muted"><summary>Earlier post text (staff only)</summary>
             {report.post_edits.map((edit, index) => <div key={index}><p>Replaced {readableDate(edit.replaced_at)}</p><p className="dm-body">{edit.body}</p></div>)}
@@ -177,7 +178,7 @@ export default function ModerationPage() {
           {report.details ? <p className="small">{report.details}</p> : null}
           {report.outcome ? <p className="small ok">Outcome: {report.outcome}{report.resolved_at ? " · " + readableDate(report.resolved_at) : ""}</p> : null}
           {report.moderator_note && report.outcome && report.moderator_note !== report.outcome ? <p className="small">Reason: {report.moderator_note}</p> : null}
-          {["community_gif","podcast_episode"].includes(report.target_type)&&report.target_handle===me.handle&&["open","reviewing"].includes(report.status)?<p className="small muted">Another authorized moderator must review reports about your own {report.target_type==="community_gif"?"GIF":"recording"}.</p>:(report.status === "open" || report.status === "reviewing") ? (
+          {report.live_report?<Link className="ghost" href={"/moderation/go-live?report="+encodeURIComponent(report.id)}>Review exact Live report</Link>:["community_gif","podcast_episode"].includes(report.target_type)&&report.target_handle===me.handle&&["open","reviewing"].includes(report.status)?<p className="small muted">Another authorized moderator must review reports about your own {report.target_type==="community_gif"?"GIF":"recording"}.</p>:(report.status === "open" || report.status === "reviewing") ? (
             <>
               <label className="stack">Written reason (may be shown to the reporter or affected account; no private details)
                 <textarea className="field" maxLength={500} value={notes[report.id] || ""} disabled={busy} onChange={(e) => setNotes((old) => ({ ...old, [report.id]: e.target.value }))} />

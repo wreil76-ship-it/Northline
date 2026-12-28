@@ -1,0 +1,10 @@
+import {isResponse,requireUser} from '@/lib/guard';import {error,json,readJson} from '@/lib/http';import {withTransaction} from '@/lib/db';import {inspectLiveReportInTransaction,actLiveReportInTransaction,activeLiveModerationInTransaction,requestModeratorLiveStopInTransaction} from '@/lib/go-live-discussion';
+export const dynamic='force-dynamic';
+// Safeguarding tools stay independent of a future feature switch so cases can
+// be reviewed even when hosting is paused. Only exact existing cases, no provider media.
+export async function GET(request:Request){const s=await requireUser(request,{reportReviewer:true});if(isResponse(s))return s;
+ const params=new URL(request.url).searchParams;if(params.get('active')==='1'){const result=await withTransaction(q=>activeLiveModerationInTransaction(q,{actorId:s.user.id,sessionId:s.sessionId},new Date()));return result.ok?json({room:result.room}):error(result.error,result.status);}
+ const reportId=params.get('reportId')??'';const result=await withTransaction(q=>inspectLiveReportInTransaction(q,{reportId,actorId:s.user.id,sessionId:s.sessionId},new Date()));return result.ok?json(result.report):error(result.error,result.status);}
+export async function POST(request:Request){const s=await requireUser(request,{reportReviewer:true,mutate:true});if(isResponse(s))return s;const body=await readJson(request);if(!body)return error('Invalid live report.',400);if(body.action==='stop_active_room'&&typeof body.roomId==='string'){const result=await withTransaction(q=>requestModeratorLiveStopInTransaction(q,{roomId:body.roomId as string,actorId:s.user.id,sessionId:s.sessionId,confirmed:body.confirmed},new Date()));return result.ok?json({ok:true,outcome:result.outcome}):error(result.error,result.status);}
+ if(typeof body.reportId!=='string')return error('Invalid live report.',400);
+ const result=await withTransaction(q=>actLiveReportInTransaction(q,{reportId:body.reportId as string,actorId:s.user.id,sessionId:s.sessionId,action:body.action,note:body.note},new Date()));return result.ok?json({ok:true,outcome:result.outcome}):error(result.error,result.status);}

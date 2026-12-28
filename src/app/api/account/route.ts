@@ -75,6 +75,11 @@ export async function DELETE(request: Request) {
     await query(`update reports r set reporter_id=null,details='',message_evidence=null,moderator_note=null
       where r.reporter_id=$1 and r.target_type='podcast_episode' and r.category='child_safety' and r.status in ('open','reviewing')
       and exists(select 1 from podcast_episodes e join media m on m.id=e.media_id where e.media_id=r.podcast_media_id and e.safety_reported and m.owner_id is distinct from $1)`,[session.user.id]);
+    // Retain only the selected, lawfully held live text; no default recording,
+    // history, or copy. Ordinary unheld chat cascades with author deletion.
+    await query("update go_live_chat_messages m set author_id=null where author_id=$1 and safety_quarantined and exists(select 1 from child_safety_holds h where h.live_message_id=m.id and h.state='active')",[session.user.id]);
+    await query(`update reports r set reporter_id=null,details='',message_evidence=null,moderator_note=null where r.reporter_id=$1 and r.category='child_safety' and r.status in ('open','reviewing')
+      and exists(select 1 from go_live_report_links l join go_live_chat_messages m on m.id=l.message_id where l.report_id=r.id and m.safety_quarantined and m.author_id is distinct from $1)`,[session.user.id]);
     await query("delete from podcast_bandwidth_member where member_hash=$1",[podcastAccountHash(session.user.id)]);
     await query("delete from podcast_direct_bandwidth_member where member_hash=$1",[podcastDirectAccountHash(session.user.id)]);
     await forgetEngagement(query,session.user.id);

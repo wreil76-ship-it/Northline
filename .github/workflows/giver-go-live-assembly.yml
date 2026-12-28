@@ -1,0 +1,27 @@
+name: Giv’er assembled Go Live lifecycle
+on:
+  pull_request:
+    paths:
+      - 'migrations/129_go_live_connected_presence.sql'
+      - 'src/lib/go-live-*.ts'
+      - 'src/components/GoLive*.tsx'
+      - 'src/app/go-live/**'
+      - 'src/app/api/go-live/**'
+      - 'scripts/verify-go-live-assembly.mjs'
+      - 'scripts/verify-go-live-stop-sentinel.mjs'
+      - 'media-worker/live-stop-sentinel.mjs'
+      - '.github/workflows/giver-go-live-assembly.yml'
+permissions:
+  contents: read
+jobs:
+  assembled-lifecycle:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+      - run: npm ci && npm run typecheck && npm run build
+      - run: node scripts/verify-go-live-assembly.mjs
+      - run: node scripts/verify-go-live-stop-sentinel.mjs
