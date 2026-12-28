@@ -13,6 +13,7 @@ import { configuredDataDir } from "./data-dir";
 import { detectPii } from "./pii";
 import { sessionExpired } from "./limits";
 import { mediaRange } from "./media-range";
+import { prunePodcastDirectBudgets } from "./podcast-direct-budget";
 import { PODCAST_LIMITS as L, encodePodcast, PodcastInputError, podcastReadiness } from "./podcast-input";
 
 export const podcastsEnabled=()=>process.env.GIVER_PODCASTS_ENABLED==="1";
@@ -38,6 +39,7 @@ const ok=(status=200,id?:string)=>({status,id});
 // records cascade). A paused feature or idle server remains fail closed.
 export async function prunePodcastDirectGrants(q:SqlQuery=sql){
  await q("delete from podcast_direct_grants where expires_at<=now() and play_id in (select play_id from podcast_direct_grants where expires_at<=now() order by expires_at,play_id limit 8)");
+ await prunePodcastDirectBudgets(q);
 }
 export async function podcastDirectory(viewer:string,showId:string|null){
  await prunePodcastDirectGrants().catch(()=>undefined);

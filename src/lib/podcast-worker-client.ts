@@ -4,6 +4,7 @@ import { request as httpsRequest } from "node:https";
 import { readFile } from "node:fs/promises";
 import { Readable,Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
+import { directPodcastBudget } from "./podcast-direct-budget";
 
 const MiB=1024*1024;
 export const REMOTE_PODCAST_LIMITS={inputBytes:40*MiB,episodeBytes:24*MiB,durationSeconds:3600,storageBytes:288*MiB,rangeBytes:MiB,globalEpisodes:12} as const;
@@ -27,11 +28,11 @@ export const remotePodcastConfigured=()=>config()!==null;
 export const remotePodcastEnabled=()=>remotePodcastSelected()&&remotePodcastConfigured();
 // The browser-facing media host is deliberately different from the pinned private worker ingress.
 export function directPodcastOrigin():string|null{
- if(process.env.GIVER_PODCAST_DIRECT_ENABLED!=="1"||!remotePodcastEnabled())return null;
+ if(process.env.GIVER_PODCAST_DIRECT_ENABLED!=="1"||!remotePodcastEnabled()||!directPodcastBudget())return null;
  const value=process.env.GIVER_PODCAST_DIRECT_ORIGIN??"";
  if(value==="https://listen.joingiver.ca")return value;
  const fixture=process.env.GIVER_PODCAST_WORKER_TEST_LOOPBACK==="1"&&!process.env.FLY_APP_NAME&&!process.env.CURSOR_APP_ID&&!process.env.DATABASE_URL&&!process.env.DATABASE_URL_UNPOOLED&&/^\/tmp\/giver-podcast-worker-fixture-[^/]+$/.test(process.env.DATA_DIR??"");
- if(fixture&&/^https:\/\/(127\.0\.0\.1|listen\.giver\.test):[1-9][0-9]{0,4}$/.test(value)){try{const url=new URL(value);return url.origin===value?value:null;}catch{}}
+ if(fixture&&/^https:\/\/(127\.0\.0\.1|listen\.giver\.localhost):[1-9][0-9]{0,4}$/.test(value)){try{const url=new URL(value);return url.origin===value?value:null;}catch{}}
  return null;
 }
 export const directPodcastEnabled=()=>directPodcastOrigin()!==null;

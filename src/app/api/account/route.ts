@@ -7,6 +7,7 @@ import { clearSessionCookie, error, json, readJson } from "@/lib/http";
 import { deleteUpload } from "@/lib/uploads";
 import { attemptRemotePurge } from "@/lib/podcast-remote-lifecycle";
 import { podcastAccountHash } from "@/lib/podcasts";
+import { podcastDirectAccountHash } from "@/lib/podcast-direct-budget";
 import { hashToken, verifyPassword } from "@/lib/crypto";
 import { clientIp, rateLimitRetryAfter } from "@/lib/rate-limit";
 import { sessionExpired } from "@/lib/limits";
@@ -75,6 +76,7 @@ export async function DELETE(request: Request) {
       where r.reporter_id=$1 and r.target_type='podcast_episode' and r.category='child_safety' and r.status in ('open','reviewing')
       and exists(select 1 from podcast_episodes e join media m on m.id=e.media_id where e.media_id=r.podcast_media_id and e.safety_reported and m.owner_id is distinct from $1)`,[session.user.id]);
     await query("delete from podcast_bandwidth_member where member_hash=$1",[podcastAccountHash(session.user.id)]);
+    await query("delete from podcast_direct_bandwidth_member where member_hash=$1",[podcastDirectAccountHash(session.user.id)]);
     await forgetEngagement(query,session.user.id);
     await query("delete from users where id = $1", [session.user.id]);
     return {files,remote};

@@ -5,9 +5,10 @@ import {randomBytes,randomUUID,timingSafeEqual} from "node:crypto";
 import {sqlOne,withTransaction,type SqlQuery} from "./db";
 import {rateLimitRetryAfter} from "./rate-limit";
 import {lockChildSafetyHoldGate} from "./child-safety-holds";
-import {audioAsset,claimPodcastWorkerNonce,reserveBytes,prunePodcastDirectGrants} from "./podcasts";
+import {audioAsset,claimPodcastWorkerNonce,prunePodcastDirectGrants} from "./podcasts";
 import {directPodcastOrigin,remoteCapabilityHash,REMOTE_PODCAST_LIMITS as R,type DirectWorkerScope} from "./podcast-worker-client";
 import {mediaRange} from "./media-range";
+import {reserveDirectPodcastBytes} from "./podcast-direct-budget";
 const ID=/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 const HEX=/^[a-f0-9]{64}$/;
 const DENY={allowed:false} as const;
@@ -79,7 +80,7 @@ export async function authorizeDirectPodcast(scope:DirectWorkerScope,nonce:strin
    const [usage]=await q<{total:number;mine:number;active:number}>("select count(*)::int as total,count(*) filter(where play_id=$1)::int as mine,count(*) filter(where not completed and expires_at>now())::int as active from podcast_direct_requests",[scope.id]);
    if(usage.total>=16384||usage.mine>=4096||usage.active>=128)return DENY;
    // Exact response budget is reserved once, never refunded, before any worker bytes.
-   if(!head&&!await reserveBytes(q,grant.user_id,count))return DENY;
+   if(!head&&!await reserveDirectPodcastBytes(q,grant.user_id,count))return DENY;
    await q("insert into podcast_direct_requests(request_id,play_id,method,response_status,length,range_start,range_end,next_start,count,expires_at) values($1,$2,$3,$4,$5,$6,$7,$6,$8,now()+interval '30 seconds')",[scope.requestId,scope.id,scope.method,status,length,start,end,count]);
    return {allowed:true,objectId:grant.object_id,length,start,end,count,status};
   }
