@@ -206,7 +206,7 @@ public class GiverApiTest {
         GiverApi.Failure structured=new GiverApi.Failure(409,"warning",new org.json.JSONArray().put("phone").put("arbitrary").put("phone").put("address"));
         assertEquals(java.util.Arrays.asList("phone","address"),structured.piiFlags);
         assertTrue(new GiverApi.Failure(422,"not confirmable",new org.json.JSONArray().put("phone")).piiFlags.isEmpty());
-        for(String reaction:new String[]{"like","love","laugh","wow","sad","cheer"}){api.react(ID,"reaction",reaction);assertEquals(reaction,fake.lastBody.getString("reaction"));}
+        for(String reaction:new String[]{"like","love","laugh","wow","sad","cheer","angry","skull"}){api.react(ID,"reaction",reaction);assertEquals(reaction,fake.lastBody.getString("reaction"));}
         int count=fake.requests.size();
         try{api.updatePrivacy("invalid",false,true,"everyone","everyone","off");fail();}catch(GiverApi.Failure expected){}
         try{api.unmuteKeyword("../private");fail();}catch(IllegalArgumentException expected){}
