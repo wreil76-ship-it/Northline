@@ -645,3 +645,23 @@ extension ContractTests {
         XCTAssertNil(try d.decode(AlertEntry.self, from: Data(mismatch.utf8)).authorizedActor)
     }
 }
+
+extension ContractTests {
+    func testExpandedReactionsDecodeNewOldAndUnknownValues() throws {
+        XCTAssertEqual(PostReaction.allCases.map(\.rawValue), ["like","love","laugh","wow","sad","cheer","angry","skull"])
+        XCTAssertEqual(PostReaction.angry.emoji,"😡")
+        XCTAssertEqual(PostReaction.skull.emoji,"💀")
+        let base = ["id":"p","body":"synthetic","author":["id":"a","handle":"tester","displayName":"Test"],"replyCount":0,"likeCount":7] as [String:Any]
+        func decode(_ extra: [String:Any]) throws -> PostReactionSnapshot {
+            try JSONDecoder().decode(Post.self,from:JSONSerialization.data(withJSONObject:base.merging(extra){_,new in new})).reactionSnapshot
+        }
+        let new = try decode(["reaction":"angry","reactionCounts":["angry":1,"skull":2,"future":4]])
+        XCTAssertEqual(new.total,7); XCTAssertEqual(new.emoji,"😡"); XCTAssertTrue(new.accessibilityLabel.contains("selected"))
+        XCTAssertEqual(new.menuLabel(.angry),"😡 Angry · 1 (selected)"); XCTAssertNil(new.toggled(.angry)); XCTAssertEqual(new.toggled(.skull),"skull")
+        let legacy = try decode(["reaction":"love"])
+        XCTAssertNil(legacy.counts); XCTAssertEqual(legacy.total,7); XCTAssertEqual(legacy.menuLabel(.love),"❤️ Love (selected)")
+        let unknown = try decode(["reaction":"future","reactionCounts":["future":7]])
+        XCTAssertNil(unknown.known); XCTAssertEqual(unknown.emoji,"•"); XCTAssertEqual(unknown.total,7)
+        let none = try decode([:]); XCTAssertNil(none.selection); XCTAssertEqual(none.emoji,"👍")
+    }
+}

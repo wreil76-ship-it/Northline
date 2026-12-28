@@ -302,6 +302,36 @@ enum MediaReviewState: Equatable {
         }
     }
 }
+enum PostReaction: String, CaseIterable {
+    case like, love, laugh, wow, sad, cheer, angry, skull
+    var title: String { rawValue.capitalized }
+    var emoji: String {
+        switch self {
+        case .like: return "👍"
+        case .love: return "❤️"
+        case .laugh: return "😂"
+        case .wow: return "😮"
+        case .sad: return "😢"
+        case .cheer: return "🙌"
+        case .angry: return "😡"
+        case .skull: return "💀"
+        }
+    }
+}
+struct PostReactionSnapshot: Equatable {
+    let selection: String?
+    let total: Int
+    let counts: [String: Int]?
+    var known: PostReaction? { selection.flatMap(PostReaction.init(rawValue:)) }
+    var emoji: String { known?.emoji ?? (selection == nil ? "👍" : "•") }
+    var title: String { known?.title ?? (selection == nil ? "Like" : "Other reaction") }
+    var accessibilityLabel: String { "\(title), \(max(0,total)) total reactions" + (selection == nil ? "" : ", selected") }
+    func menuLabel(_ choice: PostReaction) -> String {
+        let count = counts.map { " · \(max(0,$0[choice.rawValue] ?? 0))" } ?? ""
+        return choice.emoji + " " + choice.title + count + (selection == choice.rawValue ? " (selected)" : "")
+    }
+    func toggled(_ choice: PostReaction) -> String? { selection == choice.rawValue ? nil : choice.rawValue }
+}
 struct Post: Decodable, Identifiable {
     let id, body: String
     let author: Member
@@ -310,7 +340,9 @@ struct Post: Decodable, Identifiable {
     let photoIds: [String]?
     let mediaReviewStatus: String?
     let likeCount, replyCount: Int
+    let reactionCounts: [String:Int]?
     let createdAt, mediaKind, reaction, province, replyToId: String?
+    var reactionSnapshot: PostReactionSnapshot { .init(selection:reaction,total:likeCount,counts:reactionCounts) }
     let editedAt, editUntil: String?
     func canRepairPublicLink(viewerID: String) -> Bool {
         viewerID == author.id && hidden != true && removed != true && UUID(uuidString:id) != nil &&
@@ -465,7 +497,10 @@ struct AlertEntry: Decodable, Identifiable {
         case "boost": return "boosted your post"
         case "follower": return "followed you"
         case "radar": return "posted · On my radar"
-        case "reaction": return reaction == "like" ? "liked your post" : "reacted to your post"
+        case "reaction":
+            if reaction == "like" { return "liked your post" }
+            if let value = reaction.flatMap(PostReaction.init(rawValue:)), value == .angry || value == .skull { return "reacted to your post " + value.emoji }
+            return "reacted to your post"
         default: return "reacted to your post"
         }
     }
