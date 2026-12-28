@@ -10,16 +10,17 @@ try{
  if(process.env.GIVER_MEDIA_WORKER_ENABLE!=="1")throw Error("Explicit worker enablement required");
  if(process.env.GIVER_MEDIA_WORKER_ENCRYPTED_SCRATCH!=="verified")throw Error("Operator must independently verify encrypted storage and scratch");
  const monthlyRaw=process.env.GIVER_MEDIA_WORKER_MONTHLY_BYTES,monthlyBytes=monthlyRaw?Number(monthlyRaw):LIMITS.monthly;
- const [requestKey,storageKey,callbackKey,keyIn,certIn,caIn,keyOut,certOut,caOut]=await Promise.all([
+ if(process.env.GIVER_MEDIA_WORKER_CALLBACK_TRANSPORT!=="verified-https-hmac")throw Error("Explicit verified HTTPS/HMAC callback transport required");
+ const [requestKey,storageKey,callbackKey,keyIn,certIn,caIn,caOut]=await Promise.all([
   key("GIVER_MEDIA_WORKER_REQUEST_KEY_FILE"),key("GIVER_MEDIA_WORKER_STORAGE_KEY_FILE"),key("GIVER_MEDIA_WORKER_CALLBACK_KEY_FILE"),
   bytes("GIVER_MEDIA_WORKER_TLS_KEY_FILE"),bytes("GIVER_MEDIA_WORKER_TLS_CERT_FILE"),bytes("GIVER_MEDIA_WORKER_TLS_CA_FILE"),
-  bytes("GIVER_MEDIA_WORKER_CALLBACK_TLS_KEY_FILE"),bytes("GIVER_MEDIA_WORKER_CALLBACK_TLS_CERT_FILE"),bytes("GIVER_MEDIA_WORKER_CALLBACK_TLS_CA_FILE")]);
+  process.env.GIVER_MEDIA_WORKER_CALLBACK_TLS_CA_FILE?bytes("GIVER_MEDIA_WORKER_CALLBACK_TLS_CA_FILE"):Promise.resolve(undefined)]);
  try{
-  const authority=createWorkerAuthority({url:required("GIVER_MEDIA_WORKER_CALLBACK_URL"),callbackKey,tls:{key:keyOut,cert:certOut,ca:caOut}});
+  const authority=createWorkerAuthority({url:required("GIVER_MEDIA_WORKER_CALLBACK_URL"),callbackKey,tls:caOut?{ca:caOut}:undefined});
   worker=await createDurableWorker({root:required("GIVER_MEDIA_WORKER_ROOT"),requestKey,storageKey,authority,monthlyBytes,encryptedScratch:true,tls:{
    host:required("GIVER_MEDIA_WORKER_BIND"),port:Number(required("GIVER_MEDIA_WORKER_PORT")),peerFingerprint:required("GIVER_MEDIA_WORKER_CLIENT_CERT_SHA256"),key:keyIn,cert:certIn,ca:caIn}});
   await worker.listen();console.log("Private mutually authenticated media listener started");
- }finally{requestKey.fill(0);storageKey.fill(0);callbackKey.fill(0);keyIn.fill(0);keyOut.fill(0);}
+ }finally{requestKey.fill(0);storageKey.fill(0);callbackKey.fill(0);keyIn.fill(0);}
  let closing=false;
  const stop=async()=>{if(closing)return;closing=true;try{await worker.close();}finally{process.exitCode=0;}};
  process.once("SIGINT",stop);process.once("SIGTERM",stop);

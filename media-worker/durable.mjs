@@ -87,11 +87,15 @@ async function acquireLock(path,onLost){
  return async()=>{closing=true;if(child.exitCode!==null)return;await new Promise(resolve=>{child.once("exit",resolve);child.stdin.end();});};
 }
 export function createWorkerAuthority({url,callbackKey,tls,fixture=false}){
- const target=new URL(url),loopback=target.hostname==="127.0.0.1"&&target.port!=="",local=fixture===true&&target.protocol==="http:"&&loopback,tlsFixture=fixture==="mtls"&&target.protocol==="https:"&&loopback;
- if(target.pathname!==CALLBACK||target.search||target.hash||target.username||target.password||!local&&!tlsFixture&&(fixture!==false||target.href!=="https://joingiver.ca"+CALLBACK))throw Error("Exact canonical authority endpoint required");
- if(!local&&(!tls?.key||!tls?.cert||!tls?.ca))throw Error("Authority mutual TLS required");
+ const target=new URL(url),loopback=target.hostname==="127.0.0.1"&&target.port!=="",local=fixture===true&&target.protocol==="http:"&&loopback,tlsFixture=fixture==="mtls"&&target.protocol==="https:"&&loopback,hmacTlsFixture=fixture==="https-hmac"&&target.protocol==="https:"&&loopback;
+ if(target.pathname!==CALLBACK||target.search||target.hash||target.username||target.password||!local&&!tlsFixture&&!hmacTlsFixture&&(fixture!==false||target.href!=="https://joingiver.ca"+CALLBACK))throw Error("Exact canonical authority endpoint required");
+ if(tlsFixture&&(!tls?.key||!tls?.cert||!tls?.ca))throw Error("Fixture authority mutual TLS required");
+ // Production Fly HTTPS terminates at the provider. Use verified server TLS and
+ // a separate exact, nonce-bound HMAC for worker identity. Never claim mTLS here.
+ if(!local&&!tlsFixture&&(tls?.key||tls?.cert))throw Error("Canonical HTTPS callback uses scoped HMAC, not client certificate authentication");
+ if(hmacTlsFixture&&!tls?.ca)throw Error("Fixture authority CA required");
  const key=checkedKey(callbackKey,"Authority callback key");
- const tlsCopy=local?null:{key:Buffer.from(tls.key),cert:Buffer.from(tls.cert),ca:Buffer.from(tls.ca)};
+ const tlsCopy=local?null:tlsFixture?{key:Buffer.from(tls.key),cert:Buffer.from(tls.cert),ca:Buffer.from(tls.ca)}:tls?.ca?{ca:Buffer.from(tls.ca)}:{};
  const authority=scope=>new Promise(resolve=>{
   const body=Buffer.from(JSON.stringify(scope)),time=String(Date.now()),nonce=randomBytes(16).toString("hex");
   const headers={"content-type":"application/json","content-length":String(body.length),"x-giver-worker-time":time,"x-giver-worker-nonce":nonce,"x-giver-worker-auth":mac(key,JSON.stringify(["POST",CALLBACK,time,nonce,sha(body)]))};
@@ -102,7 +106,7 @@ export function createWorkerAuthority({url,callbackKey,tls,fixture=false}){
   });
   const deadline=setTimeout(()=>{req.destroy();finish(false);},3000);deadline.unref();req.on("error",()=>finish(false));req.end(body);
  });
- authorities.set(authority,{local:local||tlsFixture,tlsFixture,key,dispose:()=>{key.fill(0);tlsCopy?.key.fill(0);}});return authority;
+ authorities.set(authority,{local:local||tlsFixture||hmacTlsFixture,tlsFixture,key,dispose:()=>{key.fill(0);tlsCopy?.key?.fill(0);}});return authority;
 }
 export async function createDurableWorker({root,requestKey,storageKey,authority,monthlyBytes=LIMITS.monthly,fixture=false,tls,encryptedScratch=false}){
  const local=fixture===true,tlsFixture=fixture==="mtls",adapter=authorities.get(authority);

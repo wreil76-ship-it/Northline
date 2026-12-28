@@ -47,6 +47,30 @@ try{
  assert.equal(await invoke(canonicalClient),404,"Correct identity and HMAC reach real callback before unknown job response");assert.equal(verifiedCallbacks,1);
  assert.equal(await invoke(wrongClient),403,"Different valid client cert must fail fingerprint pin");assert.equal(verifiedCallbacks,1);
  await assert.rejects(invoke(null));assert.equal(verifiedCallbacks,1);
- console.log("PASS: local synthetic mTLS on both legs, exact callback HMAC, caller key-buffer cleanup, invalid peer pin and absent client certificate denied.");
+ console.log("PASS: local synthetic mTLS worker ingress, exact callback HMAC, caller key-buffer cleanup, invalid peer pin and absent client certificate denied.");
+ // Production-style Fly callback: verified server HTTPS, no client certificate
+ // required, exact scoped application HMAC identifies the worker. Wrong CA,
+ // wrong key, malformed callback response and redirects all fail closed.
+ let mode="ok",hmacCount=0;
+ const httpsAuthority=httpsServer({...canonicalServer,minVersion:"TLSv1.2"},async(req,res)=>{
+  const parts=[];for await(const b of req)parts.push(b);const body=Buffer.concat(parts),time=req.headers["x-giver-worker-time"],nonce=req.headers["x-giver-worker-nonce"],digest=createHash("sha256").update(body).digest("hex");
+  const expected=createHmac("sha256",callbackKey).update(JSON.stringify(["POST",req.url,time,nonce,digest])).digest("hex");
+  if(req.method!=="POST"||req.url!=="/api/internal/podcast-worker/admission"||req.headers["x-giver-worker-auth"]!==expected||req.headers.cookie||req.headers.authorization){res.writeHead(403);return res.end();}
+  hmacCount++;if(mode==="redirect"){res.writeHead(302,{location:"https://example.invalid/"});return res.end();}
+  res.writeHead(200,{"content-type":"application/json"});res.end(mode==="bad"?'{"allowed":true,"extra":true}':'{"allowed":true}');
+ });
+ await new Promise(r=>httpsAuthority.listen(0,"127.0.0.1",r));
+ try{
+  const url="https://127.0.0.1:"+httpsAuthority.address().port+"/api/internal/podcast-worker/admission",scope={op:"status",id:randomUUID(),capability};
+  const valid=createWorkerAuthority({url,callbackKey,tls:{ca},fixture:"https-hmac"});
+  const wrongKey=createWorkerAuthority({url,callbackKey:randomBytes(32),tls:{ca},fixture:"https-hmac"});
+  const wrongCA=createWorkerAuthority({url,callbackKey,tls:{ca:wrongClient.cert},fixture:"https-hmac"});
+  assert.equal(await valid(scope),true);assert.equal(hmacCount,1);
+  assert.equal(await wrongKey(scope),false);assert.equal(await wrongCA(scope),false);assert.equal(hmacCount,1);
+  mode="bad";assert.equal(await valid(scope),false);mode="redirect";assert.equal(await valid(scope),false);assert.equal(hmacCount,3);
+  assert.throws(()=>createWorkerAuthority({url:"https://joingiver.ca/api/internal/podcast-worker/admission",callbackKey,tls:{...workerClient,ca}}),/scoped HMAC/);
+  console.log("PASS: production-style verified HTTPS/HMAC callback, no client certificate, incorrect CA/key, extra response fields and redirects denied.");
+ }finally{await new Promise(r=>httpsAuthority.close(r));}
+
 }finally{await worker?.close();if(authorityServer)await new Promise(r=>authorityServer.close(r));await rm(root,{recursive:true,force:true});}
 

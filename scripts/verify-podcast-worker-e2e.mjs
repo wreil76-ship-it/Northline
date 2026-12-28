@@ -1,7 +1,7 @@
 // Isolated synthetic users and silent audio only. No external content, credentials or network services.
 import assert from "node:assert/strict";
 import { PGlite } from "@electric-sql/pglite";
-import { randomUUID,randomBytes,createHash } from "node:crypto";
+import { randomUUID,randomBytes,createHash,createHmac } from "node:crypto";
 import { mkdtemp,readdir,readFile,rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join,resolve } from "node:path";
@@ -32,8 +32,18 @@ const env={...process.env,DATA_DIR:dir,PORT:String(port),NEXT_TELEMETRY_DISABLED
 for(const key of ["DATABASE_URL","DATABASE_URL_UNPOOLED","FLY_APP_NAME","CURSOR_APP_ID","RESEND_API_KEY","GIVER_APNS_PRIVATE_KEY","GIPHY_WEB_KEY","GIVER_PODCAST_INPUT_MIB","GIVER_PODCAST_MAX_SECONDS","GIVER_PODCAST_OUTPUT_MIB"])delete env[key];
 const requestKey=randomBytes(32),callbackKey=randomBytes(32),storageKey=randomBytes(32),workerRoot=join(dir,"worker");
 env.GIVER_PODCAST_WORKER_REQUEST_KEY=requestKey.toString("hex");env.GIVER_PODCAST_WORKER_CALLBACK_KEY=callbackKey.toString("hex");
-let worker,workerBase,afterAdmission=null;
-async function startWorker(){const actual=createWorkerAuthority({url:base+"/api/internal/podcast-worker/admission",callbackKey,fixture:true});worker=await createDurableWorker({root:workerRoot,requestKey,storageKey,authority:async scope=>{const allowed=await actual(scope);if(allowed&&afterAdmission&&scope.op==="range"){const hook=afterAdmission;afterAdmission=null;await hook();}return allowed;},fixture:true});workerBase=await worker.listen();env.GIVER_PODCAST_WORKER_URL=workerBase;}
+let worker,workerBase,afterAdmission=null,callbackProof=false;
+async function proveCanonicalCallback(scope){
+ const path="/api/internal/podcast-worker/admission",body=JSON.stringify({op:"status",id:scope.id,capability:scope.capability}),time=String(Date.now()),nonce=randomBytes(16).toString("hex");
+ const signature=(key,t,n)=>createHmac("sha256",key).update(JSON.stringify(["POST",path,t,n,createHash("sha256").update(body).digest("hex")])).digest("hex");
+ const invoke=async(key,t,n)=>{const res=await fetch(base+path,{method:"POST",headers:{"content-type":"application/json","x-giver-worker-time":t,"x-giver-worker-nonce":n,"x-giver-worker-auth":signature(key,t,n)},body});return {status:res.status,body:await res.json()};};
+ assert.deepEqual(await invoke(callbackKey,time,nonce),{status:200,body:{allowed:true}});
+ assert.deepEqual(await invoke(callbackKey,time,nonce),{status:200,body:{allowed:false}});
+ assert.deepEqual(await invoke(randomBytes(32),time,randomBytes(16).toString("hex")),{status:404,body:{allowed:false}});
+ assert.deepEqual(await invoke(callbackKey,String(Date.now()-60000),randomBytes(16).toString("hex")),{status:404,body:{allowed:false}});
+ callbackProof=true;
+}
+async function startWorker(){const actual=createWorkerAuthority({url:base+"/api/internal/podcast-worker/admission",callbackKey,fixture:true});worker=await createDurableWorker({root:workerRoot,requestKey,storageKey,authority:async scope=>{const allowed=await actual(scope);if(allowed&&scope.op==="process"&&!callbackProof)await proveCanonicalCallback(scope);if(allowed&&afterAdmission&&scope.op==="range"){const hook=afterAdmission;afterAdmission=null;await hook();}return allowed;},fixture:true});workerBase=await worker.listen();env.GIVER_PODCAST_WORKER_URL=workerBase;}
 let app,browser,log="";const delay=ms=>new Promise(r=>setTimeout(r,ms));
 async function start(){app=spawn(process.execPath,[resolve("node_modules/next/dist/bin/next"),"start","--port",String(port),"--hostname","127.0.0.1"],{env,stdio:["ignore","pipe","pipe"]});app.stdout.on("data",x=>log+=x);app.stderr.on("data",x=>log+=x);for(let n=0;n<100;n++){try{if((await fetch(base+"/api/health")).ok)return;}catch{}await delay(200);}throw Error("Synthetic server not ready: "+log.slice(-1000));}
 async function stop(){if(app?.exitCode===null){app.kill("SIGTERM");await new Promise(r=>app.once("exit",r));}}
@@ -64,7 +74,7 @@ try{
  await studio.getByText("Recording queued.",{exact:false}).waitFor();
  await studio.getByText("pending",{exact:true}).waitFor({timeout:90000});await studioCtx.close();
  let mine=await json(owner,api+"?mine=1"),show=mine.shows[0].id,episode=mine.episodes[0].id;
- assert.equal(mine.episodes[0].status,"pending");assert.equal((await json(listener,api)).shows.length,0);assert.equal((await call(listener,audio(episode))).status,404);
+ assert.equal(callbackProof,true,"Canonical callback valid, replay, forged HMAC and stale signature verified");assert.equal(mine.episodes[0].status,"pending");assert.equal((await json(listener,api)).shows.length,0);assert.equal((await call(listener,audio(episode))).status,404);
  assert.equal((await json(owner,review)).episodes.length,0);await json(owner,review,"POST",{id:episode,action:"approve",confirmed:true},404);
  const [asset]=await inspect("select m.id,m.podcast_remote_object_id as object_id,m.podcast_remote_length as length,m.podcast_remote_sha256 as sha256,octet_length(m.bytes) as bytes,j.state from media m join podcast_worker_jobs j on m.podcast_remote_object_id=j.object_id where j.episode_id=$1",[episode]);assert.equal(asset.state,"committed");assert.equal(asset.bytes,0);assert.ok(asset.length>20*1048576);assert.ok(mine.episodes[0].durationMs>=3599000);
  assert.equal((await fetch(workerBase+"/v1/objects/"+asset.object_id)).status,401);
@@ -97,10 +107,14 @@ try{
  assert.equal((await call(listener,endpoint,"POST",{action:"retry_remote_purges",confirmed:true})).status,403);
  assert.equal((await call(owner,endpoint,"POST",{action:"retry_remote_purges",confirmed:true},{"x-csrf-token":"wrong"})).status,403);
  const cleaned=await json(owner,endpoint,"POST",{action:"retry_remote_purges",confirmed:true});assert.equal(cleaned.pending,0);
- const deletion=await json(owner,api,"POST",{action:"remove_episode",id:episode,confirmed:true});assert.equal(deletion.remoteMediaPurgePending,false);assert.equal((await call(listener,audio(episode))).status,404);
+ await worker.close();worker=null;
+ const deletion=await json(owner,api,"POST",{action:"remove_episode",id:episode,confirmed:true});assert.equal(deletion.remoteMediaPurgePending,true);assert.equal((await call(listener,audio(episode))).status,404);
+ const [pending]=await inspect("select state,receipt from podcast_remote_purges where object_id=$1",[asset.object_id]);assert.equal(pending.state,"pending");assert.equal(pending.receipt,null);assert.equal((await readdir(join(workerRoot,"objects"))).includes(asset.object_id),true);
+ await stop();await startWorker();await start();await delay(31000);
+ const actualRetry=await json(owner,endpoint,"POST",{action:"retry_remote_purges",confirmed:true});assert.equal(actualRetry.attempted,1);assert.equal(actualRetry.purged,1);assert.equal(actualRetry.pending,0);
  const [purge]=await inspect("select state,receipt from podcast_remote_purges where object_id=$1",[asset.object_id]);assert.equal(purge.state,"purged");assert.match(purge.receipt,/^[a-f0-9]{64}$/);assert.equal((await readdir(join(workerRoot,"objects"))).includes(asset.object_id),false);
  // Durable tombstone must survive a cold worker restart with same storage key.
  await stop();await worker.close();worker=null;await startWorker();await start();
  const [still]=await inspect("select state,receipt from podcast_remote_purges where object_id=$1",[asset.object_id]);assert.deepEqual(still,purge);
- console.log("Two real loopback servers: mobile rights upload 202, auto poll verified immutable receipt, independent preview/approval, no pre-click audio, full and >1MiB range byte equality, current block/unlist, private worker rejection, fail-closed worker outage/restart, and exact durable physical object purge verified.");
+ console.log("Two real loopback servers: mobile rights upload 202, auto poll verified immutable receipt, independent preview/approval, no pre-click audio, full and >1MiB range byte equality, current block/unlist, callback replay/skew/signature rejection, private worker rejection, fail-closed worker outage/restart, and actual owner outbox retry of offline deletion to exact durable physical purge verified.");
 }finally{if(browser)await browser.close();await stop();if(worker)await worker.close();await rm(dir,{recursive:true,force:true});}
