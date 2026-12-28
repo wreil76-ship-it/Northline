@@ -23,10 +23,10 @@ export default function SafeguardingPage(){
   async function mutate(action:"create"|"extend"|"dispose"|"retryPurge"|"dismiss"){
     if(busy||!confirmed)return;setBusy(true);setError("");setNotice("");
     try{
-      const data=await api<{caseId:string;state:string}>(endpoint,{method:"POST",body:JSON.stringify({
+      const data=await api<{caseId:string;state:string;remoteMediaPurgePending?:boolean}>(endpoint,{method:"POST",body:JSON.stringify({
         action,caseId:selected,reportId:report,mediaIds:media,authority,rationale,lawfulUntil:until,reviewOn:review,earlyReleaseBasis:early,confirmed:true
       })});
-      setNotice(data.state==="dismissed"?"No-hold decision recorded.":data.state==="released"?"Selected evidence disposition complete. No content restored.":data.state==="active"?"Restricted case saved.":"File disposition pending.");
+      setNotice(data.state==="dismissed"?(data.remoteMediaPurgePending?"No-hold decision recorded. Recording access removed; physical remote removal remains pending.":"No-hold decision recorded."):data.state==="released"?"Selected evidence disposition complete. No content restored.":data.state==="active"?"Restricted case saved.":"File disposition pending.");
       setCandidate(null);setAuthority("");setRationale("");setUntil("");setReview("");setEarly("");setConfirmed(false);
       await reload();if(data.caseId)await selectCase(data.caseId);
     }catch(err){setError((err as Error).message||"No success confirmed. Refresh case status.");try{await reload();}catch{}}

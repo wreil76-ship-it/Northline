@@ -33,5 +33,5 @@ export async function POST(request:Request){
     // Do not log identifiers, evidence, authority text, or internal DB/filesystem errors.
     return error("Safeguarding operation unavailable. No success has been confirmed. Review the case metadata.",503);
   }
-  return json({caseId:result.caseId,state:result.state,...(result.error?{error:result.error}:{ok:true})},result.status);
+  return json({caseId:result.caseId,state:result.state,...(result.remoteMediaPurgePending?{remoteMediaPurgePending:true}:{}),...(result.error?{error:result.error}:{ok:true})},result.status);
 }
