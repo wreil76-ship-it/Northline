@@ -15,7 +15,7 @@ let db=new PGlite(join(dir,"db"));
 try{
  await db.exec("create table schema_migrations(name text primary key)");
  for(const f of (await readdir("migrations")).filter(x=>x.endsWith(".sql")).sort()){await db.exec(await readFile(join("migrations",f),"utf8"));await db.query("insert into schema_migrations values($1)",[f]);}
- for(const key of ["owner","backup","mod","listener","blocked","muted","young","reporter"]){
+ for(const key of ["owner","backup","mod","listener","blocked","muted","young","reporter","late","ratelimit"]){
   const id=randomUUID(),handle="pod"+key,token=randomBytes(32).toString("base64url");users[key]={id,handle,token,jar:new Map([["nl_session",token]])};
   await db.query("insert into users(id,handle,display_name,email,password_hash,role,age_band,age_declared_at) values($1,$2,$3,$4,$5,$6,$7,now())",[id,handle,"Synthetic "+key,handle+"@fixture.invalid",hash,key==="mod"?"moderator":"user",key==="young"?"ineligible":"adult"]);
   await db.query("insert into sessions(user_id,token_hash) values($1,$2)",[id,createHash("sha256").update(token).digest("hex")]);
@@ -42,7 +42,7 @@ async function call(who,path,method="GET",payload,extra={}){
 }
 async function json(who,path,method="GET",body,expected=200){const r=await call(who,path,method,body),data=await r.json();assert.equal(r.status,expected,method+" "+path+" "+JSON.stringify(data).slice(0,300));return data;}
 const api="/api/podcasts",review=api+"/review", audio=(id,mode="ordinary",r=null)=>api+"/audio/"+id+"?mode="+mode+(r?"&report="+r:"");
-const {owner,backup,mod,listener,blocked,muted,young,reporter,fixture}=users;
+const {owner,backup,mod,listener,blocked,muted,young,reporter,late,ratelimit,fixture}=users;
 
 const callbackKey=randomBytes(32);env.GIVER_PODCAST_WORKER_REQUEST_KEY=randomBytes(32).toString("hex");env.GIVER_PODCAST_WORKER_CALLBACK_KEY=callbackKey.toString("hex");
 const direct=api+"/direct",callbackPath="/api/internal/podcast-worker/admission",MiB=1048576,length=2*MiB+17;
@@ -52,9 +52,13 @@ const denied={allowed:false},allowed={allowed:true};
 async function create(who=listener,episodeId=fixture.episode,expected=201){return json(who,direct,"POST",{action:"create",episodeId,mode:"ordinary"},expected);}
 async function inspect(fn){await stop();const d=new PGlite(join(dir,"db"));try{return await fn(d);}finally{await d.close();}}
 try{
- await start();for(const who of [owner,backup,mod,listener,blocked,muted,young,reporter])await json(who,"/api/me");
+ await start();for(const who of [owner,backup,mod,listener,blocked,muted,young,reporter,late,ratelimit])await json(who,"/api/me");
  await create(listener,fixture.episode,404);let directory=await json(listener,api+"?showId="+fixture.show);assert.equal(directory.episodes[0].directAvailable,false);
  await stop();env.GIVER_PODCAST_DIRECT_ENABLED="1";await start();
+ // Keep the production 20/min direct action limit real. Separate synthetic
+ // listener cohorts avoid hitting it solely because CI runs the fixture faster.
+ for(let n=0;n<20;n++)await json(ratelimit,direct,"POST",{action:"fixture_invalid"},400);
+ await json(ratelimit,direct,"POST",{action:"fixture_invalid"},429);
  await create(listener,fixture.episode,404);await create(listener,fixture.legacy,404);
  await json(mod,review,"POST",{id:fixture.episode,action:"approve",confirmed:true});
  directory=await json(listener,api+"?showId="+fixture.show);assert.equal(directory.episodes.find(e=>e.id===fixture.episode).directAvailable,true);assert.equal(directory.episodes.find(e=>e.id===fixture.legacy).directAvailable,false);assert.ok(!JSON.stringify(directory).includes(fixture.object));
@@ -119,10 +123,10 @@ try{
  await stop();delete env.GIVER_PODCAST_DIRECT_MONTHLY_MIB;delete env.GIVER_PODCAST_DIRECT_MEMBER_MONTHLY_MIB;await start();await json(listener,direct,"POST",{action:"revoke",playId:higherId});
  const rollbackId=await boundGrant();await inspect(async d=>{await d.query("delete from podcast_direct_bandwidth_month");await d.query("insert into podcast_direct_bandwidth_month(month,bytes) values('9999-12',1)");});await start();await admission(tiny(rollbackId),denied);
  await inspect(async d=>{assert.deepEqual((await d.query("select month from podcast_direct_bandwidth_month")).rows,[{month:"9999-12"}]);await d.query("delete from podcast_direct_bandwidth_month where month='9999-12'");});await start();await json(listener,direct,"POST",{action:"revoke",playId:rollbackId});await setDirectBudget(0,0);
- const third=await create();await admission({op:"direct-bootstrap",id:third.playId,capability:third.bootstrapToken,cookieHash:key},allowed);
+ const third=await create(late);await admission({op:"direct-bootstrap",id:third.playId,capability:third.bootstrapToken,cookieHash:key},allowed);
  const thirdOpen={...open,id:third.playId,requestId:randomUUID(),range:"bytes=0-1"};await admission(thirdOpen,{allowed:true,objectId:fixture.object,length,start:0,end:1,count:2,status:206});
  const thirdChunk={...chunk,id:third.playId,requestId:thirdOpen.requestId,start:0,end:1};await admission(thirdChunk,allowed);
- await json(reporter,"/api/reports","POST",{targetType:"podcast_episode",episodeId:fixture.episode,category:"child_safety",details:"MUST_NOT_COPY"},201);await admission(thirdChunk,denied);await json(listener,direct,"POST",{action:"renew",playId:third.playId},404);await create(listener,fixture.episode,404);
+ await json(reporter,"/api/reports","POST",{targetType:"podcast_episode",episodeId:fixture.episode,category:"child_safety",details:"MUST_NOT_COPY"},201);await admission(thirdChunk,denied);await json(late,direct,"POST",{action:"renew",playId:third.playId},404);await create(late,fixture.episode,404);
  await inspect(async d=>{await d.query("update podcast_direct_grants set expires_at=now()+interval '1 second' where play_id=$1",[third.playId]);});
  await delay(1200);env.GIVER_PODCAST_DIRECT_ENABLED="0";await start();await admission({...open,id:third.playId,requestId:randomUUID()},denied);
  assert.equal((await call(listener,audio(fixture.legacy))).status,200);await json(listener,api+"?showId="+fixture.show);
