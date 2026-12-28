@@ -59,7 +59,7 @@ try{
  assert.equal(await admit(viewer,room),null);
  assert.equal(await admit(host,room),null);
  // Confirmed provider creation simulated in isolated fixture only.
- await database.query("insert into go_live_room_control(room_id,phase,create_attempt_id,created_at) values($1,'open',$2,$3)",[room,randomUUID(),testNow.toISOString()]);
+ await database.query("insert into go_live_room_control(room_id,phase,create_attempt_id,created_at,sentinel_arm_started_at,sentinel_created_ack_at,sentinel_heartbeat_until) values($1,'open',$2,$3,$3,$3,$4)",[room,randomUUID(),testNow.toISOString(),new Date(testNow.getTime()+8000).toISOString()]);
  await database.query("update go_live_rooms set status='running' where id=$1",[room]);
  assert.equal(await admit(viewer,room),null);
  assert.equal(await admit(host,room,testNow,alternateHostSession),null);
@@ -107,7 +107,9 @@ try{
   const r=await reserve(ordinary);assert.equal(r.ok,true);await database.query("update go_live_rooms set status='closed', creator_generation=null, topic='Closed fixture' where id=$1",[r.id]);
  }
  assert.equal((await reserve(ordinary)).reason,'capacity');
- await database.exec("update go_live_pilot_guard set paused=true; delete from go_live_rooms; delete from go_live_month_budget");
+ // Earlier capacity fixtures remain closed; do not manually erase retained
+ // issued identities or fabricate canonical provider closure proof.
+ await database.exec("update go_live_pilot_guard set paused=true");
  // Fresh valid synthetic session for mobile entry point.
  await database.query('update sessions set created_at=now(),last_seen_at=now() where id in ($1,$2,$3)',[viewer.sessionId,privateUser.sessionId,young.sessionId]);
  await database.close();

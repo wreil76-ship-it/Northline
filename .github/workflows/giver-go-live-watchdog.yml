@@ -2,11 +2,13 @@ name: Giv’er Go Live durable watchdog
 on:
   pull_request:
     paths:
+      - 'migrations/130*'
       - 'migrations/125_go_live_reservations.sql'
       - 'migrations/126_go_live_watchdog.sql'
       - 'src/lib/go-live-*.ts'
       - 'src/lib/podcast-creators.ts'
       - 'scripts/verify-go-live-watchdog.mjs'
+      - 'scripts/verify-go-live-issuance.mjs'
       - 'scripts/verify-go-live-pilot.mjs'
       - '.github/workflows/giver-go-live-watchdog.yml'
 permissions:
@@ -22,3 +24,4 @@ jobs:
           node-version: '24'
       - run: npm ci && npm run typecheck
       - run: node scripts/verify-go-live-watchdog.mjs
+      - run: node scripts/verify-go-live-issuance.mjs

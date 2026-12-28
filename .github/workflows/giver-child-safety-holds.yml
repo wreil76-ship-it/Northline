@@ -2,6 +2,7 @@ name: Child safety evidence hold checks
 on:
   pull_request:
     paths:
+      - 'migrations/130*'
       - 'migrations/111_child_safety_holds.sql'
       - 'src/lib/child-safety-holds.ts'
       - 'src/app/api/admin/child-safety-holds/**'

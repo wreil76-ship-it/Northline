@@ -2,6 +2,7 @@ name: Giv’er Go Live safety foundation
 on:
   pull_request:
     paths:
+      - 'migrations/130*'
       - 'migrations/125_go_live_reservations.sql'
       - 'src/lib/go-live-*.ts'
       - 'src/app/go-live/**'

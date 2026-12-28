@@ -1,4 +1,7 @@
 import type {SqlQuery} from './db';
+import {TokenVerifier} from 'livekit-server-sdk';
+import type {LiveTransaction} from './go-live-watchdog';
+import {prepareLiveIssuanceLocked,currentLiveIssuanceLocked,recordLiveMintFenceLocked,validLiveIssuanceAck,type PreparedLiveIssuance,type LiveIssuanceAck,type LiveIssuanceSentinel} from './go-live-issuance';
 import {reserveLiveRoomInTransaction,admitLiveParticipantInTransaction,approveLiveGuestInTransaction} from './go-live-reservations';
 import {requestLiveRoomStopInTransaction,requestLiveParticipantRevocationInTransaction} from './go-live-watchdog';
 import {confirmedLivePresence} from './go-live-presence';
@@ -8,7 +11,7 @@ import {LIVE_PILOT,LIVE_ACTIVATION_SUPPORTED,isLiveId} from './go-live-policy';
 import {sessionExpired} from './limits';
 import {approvedPodcastCreatorGeneration,type PodcastUploadIdentity} from './podcast-creators';
 const denied=(status:number,error:string)=>({ok:false as const,status,error});
-export type LiveServiceConfig={signalUrl:string;apiKey:string;apiSecret:string};
+export type LiveServiceConfig={signalUrl:string;apiKey:string;apiSecret:string;sentinel?:LiveIssuanceSentinel};
 // Not a user-controlled URL and never a browser-configured secret. No external
 // connections in this module; actual provider adapter is currently unverified.
 export function validLiveSignal(config:LiveServiceConfig){
@@ -40,13 +43,12 @@ export async function executeLiveActionInTransaction(q:SqlQuery,actorId:string,s
   const own=room.host_id===actorId&&room.host_session_id===sessionId;
   if(own&&room.status==='reserved'&&new Date(room.deadline_at).getTime()>now.getTime())return {ok:true as const,state:'preparing' as const,roomId,deadlineAt:new Date(room.deadline_at).toISOString()};
   if(!own){const [host]=await q<{id:string}>("select a.id from go_live_admissions a join go_live_connected_presence p on p.participant_id=a.id and p.room_id=a.room_id where a.room_id=$1 and a.role='host' and p.has_media",[roomId]);if(!host||!await confirmedLivePresence(q,roomId,host.id,now))return denied(404,'Live room unavailable.');}
+  if(config.sentinel?.isolation!=='verified-fixture')return denied(503,'Live hosting unavailable.');
   const admission=await admitLiveParticipantInTransaction(q,{roomId,userId:actorId,sessionId},now);if(!admission)return denied(404,'Live room unavailable.');
-  // Local signing INSIDE the same canonical transaction; token not returned by
-  // an HTTP response until commit. A delayed sign after stop cutoff is unsafe.
-  const token=await signAdmittedLiveJoin(admission,config.apiKey,config.apiSecret);
-  if(!await liveWatchdogHealthyInTransaction(q,new Date(Math.max(now.getTime(),Date.now()))))throw Error('Live worker health expired during signing');
-  const [r]=await q<{deadline_at:string}>('select deadline_at from go_live_rooms where id=$1 and status=\'running\'',[roomId]);if(!r)throw Error('Live room changed during admission');
-  return {ok:true as const,state:'joined' as const,roomId,participantId:admission.participantId,grantId:admission.participantId,role:admission.role,signalUrl,token,deadlineAt:new Date(r.deadline_at).toISOString()};
+  const prepared=await prepareLiveIssuanceLocked(q,admission,now);
+  // Private internal result only. Wrapper commits the immutable roster before
+  // sentinel registration, then re-enters gate for actual one-time signing.
+  return prepared?{ok:true as const,state:'issuance_prepared' as const,prepared}:denied(503,'Live hosting unavailable.');
  }
  if(action==='approveGuest'){
   if(!isLiveId(body.guestAccountId)||Object.keys(body).some(k=>!['action','roomId','guestAccountId'].includes(k)))return denied(400,'Choose an exact currently eligible guest.');
@@ -65,6 +67,76 @@ export async function executeLiveActionInTransaction(q:SqlQuery,actorId:string,s
   return stopped?{ok:true as const,state:'stop_requested' as const}:denied(404,'Live admission unavailable.');
  }
  return denied(400,'Unknown live action.');
+}
+
+const issuanceWait=<T>(fn:()=>Promise<T>)=>{
+ let timer:ReturnType<typeof setTimeout>;
+ return Promise.race([Promise.resolve().then(fn),new Promise<T>((_,reject)=>{timer=setTimeout(()=>reject(Error('Live issuance unavailable')),2500);})]).finally(()=>clearTimeout(timer));
+};
+async function validateMintedToken(token:string,key:string,secret:string,prepared:PreparedLiveIssuance,now:Date){
+ if(typeof token!=='string'||token.length>5000||!/^[-\w]+\.[-\w]+\.[-\w]+$/.test(token))throw Error('Invalid live signed grant');
+ await new TokenVerifier(key,secret).verify(token);
+ const claims=JSON.parse(Buffer.from(token.split('.')[1],'base64url').toString('utf8')) as Record<string,unknown>;
+ const video=claims.video as Record<string,unknown>|undefined,n=now.getTime()/1000;
+ const nbf=claims.nbf,exp=claims.exp,publisher=prepared.role!=='audience';
+ if(!video||claims.sub!==prepared.intent.participantId||typeof nbf!=='number'||!Number.isSafeInteger(nbf)||nbf<=0||nbf>n+5||typeof exp!=='number'||!Number.isSafeInteger(exp)||exp<=n||exp<=nbf||exp-nbf>LIVE_PILOT.joinTokenSeconds||exp>Math.floor(prepared.intent.deadlineMs/1000)+1
+   ||video.room!==('giver-live-'+prepared.intent.roomId)||video.roomJoin!==true||video.canPublish!==publisher||video.canSubscribe!==true||video.canPublishData!==false||video.canUpdateOwnMetadata!==false)throw Error('Invalid exact live signed grant');
+ const permitted=new Set(['room','roomJoin','canPublish','canSubscribe','canPublishData','canUpdateOwnMetadata','canPublishSources','roomCreate','roomList','roomAdmin','roomRecord','ingressAdmin','canSubscribeMetrics']);
+ if(Object.keys(video).some(k=>!permitted.has(k))||['roomCreate','roomList','roomAdmin','roomRecord','ingressAdmin','canSubscribeMetrics'].some(k=>video[k]!==undefined&&video[k]!==false)||['sip','roomConfig','roomPreset','name','metadata','attributes'].some(k=>claims[k]!==undefined))throw Error('Invalid live privilege');
+ const sources=video.canPublishSources;
+ if(publisher?(!Array.isArray(sources)||sources.length!==2||!sources.includes('camera')||!sources.includes('microphone')):(sources!==undefined&&(!Array.isArray(sources)||sources.length!==0)))throw Error('Invalid live publication scope');
+ return nbf;
+}
+/** Only call with the already committed preparation and exact sentinel ACK.
+ * The canonical stop/leave and issuance fence share this transaction lock.
+ * A timeout, failed final check or transaction rollback discards output; the
+ * earlier committed roster remains for both independent revocation paths.
+ */
+export async function completeLiveJoinIssuanceInTransaction(q:SqlQuery,actorId:string,sessionId:string,prepared:PreparedLiveIssuance,ack:LiveIssuanceAck,config:LiveServiceConfig,clock:()=>Date){
+ const signalUrl=validLiveSignal(config),sentinel=config.sentinel,n=clock(),intent=prepared.intent,roomId=intent.roomId;
+ if(!signalUrl||sentinel?.isolation!=='verified-fixture'||!validLiveIssuanceAck(ack,intent,n.getTime()))return denied(503,'Live hosting unavailable.');
+ await lock(q);if(!await current(q,actorId,sessionId,n)||!await currentLiveIssuanceLocked(q,intent,n))return denied(404,'Live room unavailable.');
+ const [seat]=await q<{id:string;role:string}>('select id,role from go_live_admissions where room_id=$1 and id=$2 and user_id=$3 and session_id=$4',[roomId,intent.participantId,actorId,sessionId]);
+ if(!seat||seat.role!==prepared.role)return denied(404,'Live room unavailable.');
+ const admission=await admitLiveParticipantInTransaction(q,{roomId,userId:actorId,sessionId},n);
+ if(!admission||admission.participantId!==intent.participantId||admission.role!==prepared.role)return denied(404,'Live room unavailable.');
+ if(prepared.role!=='host'){
+  const [host]=await q<{id:string}>("select a.id from go_live_admissions a join go_live_connected_presence p on p.participant_id=a.id and p.room_id=a.room_id where a.room_id=$1 and a.role='host' and p.has_media",[roomId]);
+  if(!host||!await confirmedLivePresence(q,roomId,host.id,n))return denied(404,'Live room unavailable.');
+ }
+ let called=false,open=true,signed:string|null=null;
+ const signer=async()=>{
+  if(!open||called)throw Error('Live signing fence closed');
+  called=true;
+  const mintNow=clock();
+  if(!validLiveIssuanceAck(ack,intent,mintNow.getTime()))throw Error('Live issuance changed');
+  const remainingSeconds=Math.floor((intent.deadlineMs-Math.max(mintNow.getTime(),Date.now()))/1000);
+  if(remainingSeconds<1)throw Error('Live issuance expired');
+  const result=await signAdmittedLiveJoin({...admission,remainingSeconds},config.apiKey,config.apiSecret);
+  if(!open)throw Error('Live signing fence closed');
+  signed=result;return result;
+ };
+ let token:string|null;
+ try{token=await issuanceWait(()=>sentinel.signRegistered(ack,signer));}finally{open=false;}
+ if(!called||!token||token!==signed)throw Error('Live sentinel did not complete exact grant');
+ const checkedAt=clock(),nbf=await validateMintedToken(token,config.apiKey,config.apiSecret,prepared,new Date(Math.max(checkedAt.getTime(),Date.now())));
+ if(!validLiveIssuanceAck(ack,intent,checkedAt.getTime())||!await currentLiveIssuanceLocked(q,intent,checkedAt)||sentinel.isolation!=='verified-fixture')throw Error('Live issuance expired during signing');
+ await recordLiveMintFenceLocked(q,intent,nbf);
+ return {ok:true as const,state:'joined' as const,roomId,participantId:intent.participantId,grantId:intent.participantId,role:prepared.role,signalUrl,token,deadlineAt:new Date(intent.deadlineMs).toISOString()};
+}
+/** Public route orchestration. Never expose private preparation/ACK/error
+ * details. All output is returned only after the complete transaction resolves.
+ * Production remains hard disabled; the only accepted adapter is fixture-only.
+ */
+export async function executeLiveAction(transaction:LiveTransaction,actorId:string,sessionId:string,body:Record<string,unknown>,config:LiveServiceConfig,clock:()=>Date=()=>new Date()){
+ try{
+  const prepared=await transaction(q=>executeLiveActionInTransaction(q,actorId,sessionId,body,config,clock()));
+  if(!prepared.ok||prepared.state!=='issuance_prepared')return prepared;
+  const sentinel=config.sentinel;if(sentinel?.isolation!=='verified-fixture')return denied(503,'Live hosting unavailable.');
+  const ack=await issuanceWait(()=>sentinel.registerIssued(prepared.prepared.intent));
+  if(!validLiveIssuanceAck(ack,prepared.prepared.intent,clock().getTime()))return denied(503,'Live hosting unavailable.');
+  return await transaction(q=>completeLiveJoinIssuanceInTransaction(q,actorId,sessionId,prepared.prepared,ack,config,clock));
+ }catch{return denied(503,'Live hosting unavailable.');}
 }
 /** Live directory: no audience count/list, room IDs only after an actual host
  * media publication has been confirmed recently. Creator own preparation

@@ -2,7 +2,7 @@ import {isResponse,requireUser} from '@/lib/guard';
 import {json,error,readJson} from '@/lib/http';
 import {withTransaction} from '@/lib/db';
 import {LIVE_PILOT,eligibleLiveAccount} from '@/lib/go-live-policy';
-import {productionLiveAvailable,productionLiveServiceConfig,liveDirectoryInTransaction,executeLiveActionInTransaction,lookupLiveGuestInTransaction} from '@/lib/go-live-service';
+import {productionLiveAvailable,productionLiveServiceConfig,liveDirectoryInTransaction,executeLiveAction,lookupLiveGuestInTransaction} from '@/lib/go-live-service';
 export const dynamic='force-dynamic';
 /** All active branches are hard-disabled, regardless of environment variables.
  * No current runtime provider config/credential path. */
@@ -19,7 +19,7 @@ export async function POST(request:Request){
  const s=await requireUser(request,{mutate:true});if(isResponse(s))return s;
  const config=productionLiveServiceConfig();if(!productionLiveAvailable()||!config)return error('Live hosting is not available.',503);
  const body=await readJson(request);if(!body)return error('Invalid live action.',400);
- const r=await withTransaction(q=>executeLiveActionInTransaction(q,s.user.id,s.sessionId,body,config,new Date()));
+ const r=await executeLiveAction(withTransaction,s.user.id,s.sessionId,body,config);
  if(!r.ok)return error(r.error,r.status);
  const {ok,...payload}=r;return json(payload);
 }

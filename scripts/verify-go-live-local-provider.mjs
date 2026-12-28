@@ -59,12 +59,28 @@ try{
  }
  await audience.page.getByRole('button',{name:'Publish synthetic fixture'}).click();await audience.page.getByText('Publish denied',{exact:true}).waitFor({timeout:15_000});
  const members=await service.listParticipants(roomName);assert.equal(members.find(x=>x.identity===audience.identity).tracks.length,0);for(const who of [host,guest]) assert.equal(members.find(x=>x.identity===who.identity).tracks.length,2);
+ await audience.page.waitForFunction(()=>window.events.filter(x=>x==='track').length>=4,{},{timeout:15_000});
  for(const p of [host,audience,guest])assert.equal(await p.page.evaluate(()=>window.captureCalls),0);
+ // Actual OSS SFU control-order exercise. Cloud cutoff persistence is not
+ // guaranteed by OSS; the delayed-provider mock covers the canonical fence.
+ // All currently connected opaque identities must receive their explicit
+ // removal before room deletion, and no normal close may rely on deletion
+ // alone. No extra room, media, credentials or cloud contact.
+ const cutoff=BigInt(Math.floor(Date.now()/1000)+1);
+ for(const who of [audience,guest,host]){
+  await service.removeParticipant(roomName,who.identity,{revokeTokenTs:cutoff});
+  await who.page.getByText('Disconnected',{exact:true}).waitFor({timeout:10_000});
+ }
+ assert.deepEqual(await service.listParticipants(roomName),[]);
  await service.deleteRoom(roomName);
  for(const who of [host,audience,guest])await who.page.getByText('Disconnected',{exact:true}).waitFor({timeout:10_000});
  assert.deepEqual(await service.listRooms([roomName]),[]);
  // Room auto-creation is disabled and join grants have roomCreate=false.
- await audience.page.getByRole('button',{name:'Join fixture'}).click();await audience.page.getByText('Join denied',{exact:true}).waitFor({timeout:15_000});
+ // Exercise exact old grants from every role, not just the viewer.
+ for(const who of [host,guest,audience]){
+  await who.page.getByRole('button',{name:'Join fixture'}).click();
+  await who.page.getByText('Join denied',{exact:true}).waitFor({timeout:15_000});
+ }
  assert.deepEqual(await service.listRooms([roomName]),[]);
- console.log('PASS actual local LiveKit room: host and guest published synthetic canvas/silence; audience denied publishing; server DeleteRoom disconnected all; no auto recreation, cloud, or device capture. Not evidence of LiveKit Cloud token-revocation or worker crash recovery.');
+ console.log('PASS actual local LiveKit room: host and guest published synthetic canvas/silence; audience subscribed four tracks and was denied publishing; explicit opaque removals preceded DeleteRoom; all old grants denied after closure; no auto recreation, cloud, or device capture. Not evidence of LiveKit Cloud token-revocation or worker crash recovery.');
 }finally{await browser?.close();if(fixture)await new Promise(r=>fixture.close(r));if(server.exitCode===null){server.kill('SIGTERM');await Promise.race([new Promise(r=>server.once('exit',r)),delay(3000)]);if(server.exitCode===null)server.kill('SIGKILL');}}

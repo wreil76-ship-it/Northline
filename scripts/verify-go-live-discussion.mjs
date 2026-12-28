@@ -16,7 +16,7 @@ try{
  await db.query('insert into podcast_creator_slot(slot,user_id) values(1,$1)',[host.id]);await db.exec('update go_live_pilot_guard set paused=false');
  const tx=fn=>db.transaction(t=>fn(async(s,p=[])=> (await t.query(s,p)).rows));
  async function room(){await db.query('update go_live_worker_lease set healthy_until=$1,verified_policy=true where singleton=true',[new Date(now.getTime()+8000).toISOString()]);const reservation=await tx(q=>reserveLiveRoomInTransaction(q,host.id,host.sessionId,'Synthetic fixture room',now));assert.equal(reservation.ok,true);
-  await db.query("insert into go_live_room_control(room_id,phase,create_attempt_id,created_at) values($1,'open',$2,$3)",[reservation.id,randomUUID(),now.toISOString()]);
+  await db.query("insert into go_live_room_control(room_id,phase,create_attempt_id,created_at,sentinel_arm_started_at,sentinel_created_ack_at,sentinel_heartbeat_until) values($1,'open',$2,$3,$3,$3,$4)",[reservation.id,randomUUID(),now.toISOString(),new Date(now.getTime()+8000).toISOString()]);
   await db.query("update go_live_rooms set status='running' where id=$1",[reservation.id]); // isolated provider-confirmed fixture, never production
   const h=await tx(q=>admitLiveParticipantInTransaction(q,{roomId:reservation.id,userId:host.id,sessionId:host.sessionId},now));assert.equal(h.role,'host');await db.query('insert into go_live_connected_presence(room_id,participant_id,confirmed_at,has_media) values($1,$2,$3,true)',[reservation.id,h.participantId,now.toISOString()]);
   assert.equal(await tx(q=>approveLiveGuestInTransaction(q,{roomId:reservation.id,hostId:host.id,sessionId:host.sessionId,guestId:guest.id},now)),true);

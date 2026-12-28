@@ -2,6 +2,7 @@ name: Giv’er assembled Go Live lifecycle
 on:
   pull_request:
     paths:
+      - 'migrations/130*'
       - 'migrations/129_go_live_connected_presence.sql'
       - 'src/lib/go-live-*.ts'
       - 'src/components/GoLive*.tsx'
