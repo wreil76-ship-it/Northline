@@ -12,6 +12,7 @@ import { createRequire } from "node:module";
 const dir = await mkdtemp(join(tmpdir(), "giver-follower-alerts-"));
 const db = new PGlite(join(dir, "db"));
 const ids = {}, tokens = {};
+const trueCrimeDescription="Discuss publicly documented cases using reliable sources. Respect victims and families. No doxxing, graphic content, glorification, vigilantism or speculative suspect naming.";
 const handles = ["viewer", "publicactor", "legacyactor", "privateactor", "newactor", "deniedactor", "mutedactor", "blockedactor", "suspendedactor", "ineligibleactor", "otheractor", "deletedactor"];
 try {
   await db.exec("create table schema_migrations (name text primary key)");
@@ -44,6 +45,19 @@ try {
   await db.query("insert into posts(author_id,body,cabin_id,hidden) values($1,'hidden fixture','hockey',true)",[ids.publicactor]);
   await db.query("insert into posts(author_id,body,cabin_id,removed) values($1,'removed fixture','hockey',true)",[ids.publicactor]);
   await db.query("insert into posts(author_id,body,cabin_id) values($1,'hidefixture phrase','hockey')",[ids.publicactor]);
+  // Reapply the new additive seed against a populated existing installation.
+  await db.query("insert into cabin_members(cabin_id,user_id) values('books',$1)",[ids.legacyactor]);
+  const cabinSeedsBefore=(await db.query("select * from cabins order by sort_order,id")).rows;
+  const existingMembershipBefore=(await db.query("select * from cabin_members where user_id=$1",[ids.legacyactor])).rows;
+  await db.exec(await readFile("migrations/114_true_crime_cabin.sql","utf8"));
+  assert.deepEqual((await db.query("select * from cabins order by sort_order,id")).rows,cabinSeedsBefore);
+  assert.deepEqual((await db.query("select * from cabin_members where user_id=$1",[ids.legacyactor])).rows,existingMembershipBefore);
+  for (const handle of ["blockedactor","suspendedactor","ineligibleactor","mutedactor"]) {
+    await db.query("insert into posts(author_id,body,cabin_id) values($1,$2,'true-crime')",[ids[handle],handle+" synthetic case fixture"]);
+  }
+  await db.query("insert into posts(author_id,body,cabin_id,hidden) values($1,'hidden synthetic case fixture','true-crime',true)",[ids.publicactor]);
+  await db.query("insert into posts(author_id,body,cabin_id,removed) values($1,'removed synthetic case fixture','true-crime',true)",[ids.publicactor]);
+  await db.query("insert into posts(author_id,body,cabin_id) values($1,'hidefixture synthetic case fixture','true-crime')",[ids.publicactor]);
 } finally { await db.close(); }
 const socket = createServer();
 await new Promise(done=>socket.listen(0,"127.0.0.1",done));
@@ -85,7 +99,9 @@ try {
   await req("viewer","/api/cabins/unknown","GET",undefined,404);
   await membership("viewer","unknown","POST",404);
   const allCabins=(await listing("viewer")).cabins;
-  assert.equal(allCabins.length,8);
+  assert.equal(allCabins.length,9);
+  assert.deepEqual(allCabins.map(c=>c.id),["canadian-politics","hockey","gaming","cooking","local-news","music","cinema","books","true-crime"]);
+  assert.deepEqual(allCabins.find(c=>c.id==="true-crime"),{id:"true-crime",name:"True Crime",description:trueCrimeDescription,icon:"🔎",joined:false});
   assert.deepEqual(allCabins.find(c=>c.id==="books"),{id:"books",name:"Books",description:"Books, reading recommendations, reviews, writing and Canadian authors. Be mindful of spoilers.",icon:"📚",joined:false});
   await post("viewer","Books requires membership",{cabinId:"books"},403);
   assert.deepEqual(allCabins.find(c=>c.id==="cinema"),{id:"cinema",name:"Cinema",description:"Movies, TV shows, reviews, recommendations and everything cinema. Be mindful of spoilers.",icon:"🎬",joined:false});
@@ -134,6 +150,44 @@ try {
   assert.equal(redacted.unavailable,true);assert.equal(redacted.cabinId,null);assert.equal(redacted.cabinName,null);
   const csrfResult=await fetch(base+"/api/cabins/hockey",{method:"POST",headers:{origin:base,cookie:"nl_session="+tokens.viewer+"; nl_csrf="+csrf}});
   assert.equal(csrfResult.status,403);
+
+  // The new Cabin uses exactly the same protected routes and generic scope
+  // rules, including the existing safety filter and private memberships.
+  await req(null,"/api/cabins/true-crime","GET",undefined,401);
+  await req(null,"/api/cabins/true-crime","POST",undefined,403);
+  await req("ineligibleactor","/api/cabins/true-crime","GET",undefined,403);
+  assert.equal((await cabin("viewer","true-crime")).cabin.joined,false);
+  await post("viewer","Synthetic nonmember case post",{cabinId:"true-crime"},403);
+  await req("viewer","/api/cabins/true-crime/posts","POST",{body:"Synthetic nonmember case post"},403);
+  assert.equal((await membership("publicactor","true-crime")).cabin.joined,true);
+  assert.equal((await membership("publicactor","true-crime")).cabin.joined,true,"idempotent join");
+  assert.equal((await cabin("viewer","true-crime")).cabin.joined,false,"another account cannot see member's membership");
+  await membership("privateactor","true-crime");
+  const crimePrivate=(await post("privateactor","Synthetic private case discussion",{cabinId:"true-crime"})).post;
+  const crimePublic=(await req("publicactor","/api/cabins/true-crime/posts","POST",{body:"Synthetic public case discussion #syntheticcasefixture"},201)).post;
+  assert.equal(crimePublic.cabinId,"true-crime");assert.equal(crimePublic.cabinName,"True Crime");
+  await req("publicactor","/api/cabins/true-crime/posts","POST",{body:"I will kill you."},422);
+  await membership("otheractor","true-crime");
+  const crimeOther=(await post("otheractor","Synthetic case source discussion #syntheticcasefixture",{cabinId:"true-crime"})).post;
+  await membership("viewer","true-crime");
+  const crimeOwn=(await post("viewer","Synthetic own case discussion #syntheticcasefixture",{cabinId:"true-crime"})).post;
+  await membership("viewer","true-crime","DELETE");
+  assert.equal((await cabin("viewer","true-crime")).cabin.joined,false);
+  assert.equal((await cabin("otheractor","true-crime")).cabin.joined,true);
+  const crimeReply=(await post("viewer","Synthetic respectful reply",{replyToId:crimePublic.id})).post;
+  assert.equal(crimeReply.cabinId,"true-crime");
+  const crimeQuote=(await post("viewer","Synthetic deliberate case quote",{quoteOfId:crimePublic.id})).post;
+  assert.equal(crimeQuote.cabinId,null);assert.equal(crimeQuote.quote.cabinId,"true-crime");assert.equal(crimeQuote.quote.cabinName,"True Crime");
+  await req("otheractor","/api/posts/"+crimePublic.id+"/react","POST",{action:"boost"});
+  const visibleCrime=(await cabin("viewer","true-crime")).posts;
+  assert.deepEqual(new Set(visibleCrime.map(p=>p.id)),new Set([crimePublic.id,crimeOther.id,crimeOwn.id]));
+  assert.ok(!visibleCrime.some(p=>p.id===crimePrivate.id||p.id===crimeReply.id||p.id===plain.id));
+  assert.equal((await req("viewer","/api/posts/"+crimePublic.id)).post.cabinName,"True Crime");
+  assert.ok(!(await cabin("viewer","books")).posts.some(p=>p.cabinId==="true-crime"));
+  for(const path of ["/api/feed?tab=latest","/api/feed?tab=following","/api/feed?tab=latest&scope=canada","/api/feed?tab=following&scope=canada"]){
+    const feed=(await req("viewer",path)).posts;assert.ok(feed.every(p=>p.cabinId==null));assert.ok(feed.some(p=>p.id===crimeQuote.id),"deliberate quote remains available");
+  }
+  assert.ok(!(await req("viewer","/api/trending")).tags.some(t=>t.tag==="syntheticcasefixture"),"three Canadian authors' Cabin hashtag is not a trending topic");
 
   if(process.env.PLAYWRIGHT_DRIVER_PATH) {
     const {chromium}=createRequire(resolve(process.env.PLAYWRIGHT_DRIVER_PATH,"package.json"))("playwright");
@@ -210,8 +264,32 @@ try {
     await page.getByText("Books recommendation fixture",{exact:true}).waitFor();
     await page.getByRole("button",{name:"Leave Cabin"}).click();
     await page.getByRole("button",{name:"Join Cabin"}).waitFor();
+    await page.getByRole("link",{name:"← Cabins"}).click();
+    await page.getByRole("heading",{name:/Cabins/}).first().waitFor();
+    await page.getByRole("link",{name:/True Crime/}).click();
+    await page.waitForURL("**/cabins/true-crime");
+    await page.getByRole("heading",{name:/True Crime/}).waitFor();
+    await page.getByText(trueCrimeDescription,{exact:true}).waitFor();
+    assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth+1),"long safety description fits mobile width");
+    await page.getByRole("button",{name:"Join Cabin"}).waitFor();
+    assert.equal(await page.getByRole("textbox",{name:"Write a post"}).count(),0);
+    const publicCaseCard=page.locator("article.post").filter({hasText:"Synthetic public case discussion"});
+    await publicCaseCard.waitFor();assert.equal(await page.getByText("Synthetic private case discussion",{exact:true}).count(),0);
+    await publicCaseCard.getByRole("button",{name:"Report",exact:true}).click();
+    await publicCaseCard.locator("select").selectOption("doxxing");
+    await publicCaseCard.getByRole("button",{name:"Submit report",exact:true}).click();
+    await publicCaseCard.getByText("Report sent. You can follow its status in Safety Center.",{exact:true}).waitFor();
+    await page.getByRole("button",{name:"Join Cabin"}).click();
+    await page.getByRole("button",{name:"Leave Cabin"}).waitFor();
+    await page.getByRole("textbox",{name:"Write a post"}).fill("Synthetic mobile case discussion fixture");
+    await page.getByRole("button",{name:"Full Send"}).click();
+    await page.getByText("Synthetic mobile case discussion fixture",{exact:true}).waitFor();
+    await page.getByRole("button",{name:"Leave Cabin"}).click();
+    await page.getByRole("button",{name:"Join Cabin"}).waitFor();
+    assert.equal(await page.getByRole("textbox",{name:"Write a post"}).count(),0);
     await page.goto(base+"/");
     await page.getByText("General fixture",{exact:true}).waitFor();
+    assert.equal(await page.getByText("Synthetic mobile case discussion fixture",{exact:true}).count(),0);
     assert.equal(await page.getByText("Mobile recipe fixture",{exact:true}).count(),0);
     assert.equal(await page.getByText("Cinema movie discussion fixture",{exact:true}).count(),0);
     assert.equal(await page.getByText("Books recommendation fixture",{exact:true}).count(),0);
@@ -228,9 +306,14 @@ try {
     assert.equal(books.posts[0].body,"Books recommendation fixture");
     assert.equal(books.posts[0].cabinName,"Books");
     assert.equal((await cabin("otheractor","books")).cabin.joined,false);
+    const trueCrime=await cabin("viewer","true-crime");
+    assert.equal(trueCrime.cabin.joined,false);
+    assert.equal(trueCrime.posts[0].body,"Synthetic mobile case discussion fixture");
+    assert.equal(trueCrime.posts[0].cabinName,"True Crime");
+    assert.ok((await cabin("otheractor","true-crime")).posts.some(p=>p.id===trueCrime.posts[0].id));
     assert.ok(!(await cabin("viewer","gaming")).posts.length);
   }
-  console.log("Cabins checks passed: private memberships, auth, CSRF, join/leave, post scope, privacy, blocks/mutes, removal, mobile UI.");
+  console.log("Nine Cabins checks passed: idempotent seed, private memberships, auth, CSRF, join/leave, post/quote/reply scope, privacy, blocks/mutes, removal, True Crime safety/reporting and mobile UI.");
 } catch(error) {
   console.error(log.split("\n").slice(-30).join("\n"));
   throw error;
