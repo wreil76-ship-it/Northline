@@ -406,6 +406,10 @@ html:has(.post-photo-viewer[open]) { overflow: hidden; }
   border-left: 1px solid var(--line);
 }
 .auth form, .stack { display: grid; gap: 10px; }
+.sign-in-password { display: grid; grid-template-columns: minmax(0, 1fr) 48px; gap: 6px; align-items: stretch; }
+.sign-in-password .field { min-width: 0; width: 100%; }
+.sign-in-password-toggle { display: grid; place-items: center; padding: 0; border: 1px solid var(--line); border-radius: 12px; background: var(--bg); color: var(--text); min-width: 48px; min-height: 48px; }
+.sign-in-password-toggle:focus-visible { outline: 2px solid var(--crimson); outline-offset: 2px; }
 .stack p, .auth p { margin: 0; }
 .auth h2 { font-family: Fraunces, Georgia, serif; margin: 0 0 8px; }
 .auth .spread { margin-bottom: 12px; align-items: flex-start; }

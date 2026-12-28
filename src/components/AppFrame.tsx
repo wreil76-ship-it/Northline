@@ -453,6 +453,7 @@ function Landing({
   startupProblem: boolean;
 }) {
   const [mode, setMode] = useState<"in" | "up" | "reset" | "codes">("in");
+  const [passwordVisible, setPasswordVisible] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [recoveryCodes, setRecoveryCodes] = useState<string[]>([]);
@@ -477,6 +478,7 @@ function Landing({
 
   useEffect(() => {
     if (mode === "in") return;
+    setPasswordVisible(false);
     authRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
   }, [mode]);
 
@@ -552,12 +554,23 @@ function Landing({
             onSubmit={(e) => {
               e.preventDefault();
               const credentials = new FormData(e.currentTarget);
+              setPasswordVisible(false);
               // Read the fields at submission to respect browser/password-manager autofill.
               submit("/api/auth/login", { login: credentials.get("username"), password: credentials.get("password") });
             }}
+            onReset={() => setPasswordVisible(false)}
           >
             <input className="field" type="text" name="username" autoComplete="username" autoCapitalize="none" autoCorrect="off" spellCheck={false} aria-label="Email or @username" placeholder="Email or @username" value={form.login} onChange={(e) => setForm({ ...form, login: e.target.value })} />
-            <input className="field" name="password" type="password" autoComplete="current-password" aria-label="Password" placeholder="Password" value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} />
+            <div className="sign-in-password">
+              {/* Keep the same native input and let password managers fill it directly. */}
+              <input id="sign-in-password" className="field" name="password" type={passwordVisible ? "text" : "password"} autoComplete="current-password" autoCapitalize="none" autoCorrect="off" spellCheck={false} aria-label="Password" placeholder="Password" />
+              <button className="sign-in-password-toggle" type="button" aria-label={passwordVisible ? "Hide password" : "Show password"} aria-controls="sign-in-password" onClick={() => setPasswordVisible((visible) => !visible)}>
+                <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false">
+                  <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/>
+                  {passwordVisible ? <path d="M3 3l18 18"/> : null}
+                </svg>
+              </button>
+            </div>
             <button className="primary" type="submit">Sign in</button>
           </form>
         ) : null}
