@@ -44,6 +44,8 @@ try{
  assert.equal((await reserve()).reason,'paused');
  // Test-only gate opening. No application route can do this.
  await database.exec('update go_live_pilot_guard set paused=false');
+ assert.equal((await reserve()).reason,'watchdog_unavailable');
+ await database.query('update go_live_worker_lease set verified_policy=true,healthy_until=$1',[new Date(testNow.getTime()+8000).toISOString()]);
  assert.equal((await reserve(unapproved)).reason,'unavailable');
  assert.equal((await reserve(host,'I will kill you')).reason,'unavailable');
  assert.equal((await reserve(host,'Meet at 12 Fiction Street')).reason,'unavailable');
@@ -55,11 +57,15 @@ try{
  assert.equal(simultaneous.filter(r=>r.reason==='busy').length,1);
  const room=simultaneous.find(r=>r.ok).id;
  assert.equal(await admit(viewer,room),null);
+ assert.equal(await admit(host,room),null);
+ // Confirmed provider creation simulated in isolated fixture only.
+ await database.query("insert into go_live_room_control(room_id,phase,create_attempt_id,created_at) values($1,'open',$2,$3)",[room,randomUUID(),testNow.toISOString()]);
+ await database.query("update go_live_rooms set status='running' where id=$1",[room]);
+ assert.equal(await admit(viewer,room),null);
  assert.equal(await admit(host,room,testNow,alternateHostSession),null);
  const hostAdmission=await admit(host,room);
  assert.equal(hostAdmission.role,'host');assert.notEqual(hostAdmission.participantId,host.id);assert.notEqual(hostAdmission.participantId,host.sessionId);
- // Fake provider creation confirmation in the isolated fixture only.
- await database.query("update go_live_rooms set status='running' where id=$1",[room]);
+
  const approve=(by,target)=>transaction(q=>approveLiveGuestInTransaction(q,{roomId:room,hostId:by.id,sessionId:by.sessionId,guestId:target.id},testNow));
  assert.equal(await approve(viewer,guest),false);assert.equal(await approve(host,host),false);assert.equal(await approve(host,privateUser),false);await database.query('update podcast_creator_slot set enrollment_id=$1 where slot=1',[randomUUID()]);assert.equal(await approve(host,guest),false);assert.equal(await admit(viewer,room),null);await database.query('update podcast_creator_slot set enrollment_id=$1 where slot=1',[approval.enrollmentId]); // fixture resets exact prior state
  assert.equal(await approve(host,guest),true);assert.equal(await approve(host,ordinary),false);
@@ -87,7 +93,9 @@ try{
  await database.query('update sessions set revoked_at=now() where id=$1',[host.sessionId]);
  assert.equal(await admit(viewer,room),null,'host revoked');
  const stale=new Date(testNow.getTime()+31*60_000);assert.equal(await admit(guest,room,stale),null);
- await database.query('delete from podcast_creator_slot');await database.query('insert into podcast_creator_slot(slot,user_id) values(1,$1)',[ordinary.id]);assert.equal((await reserve(ordinary,'Another studio',stale)).reason,'busy');
+ await database.query('delete from podcast_creator_slot');await database.query('insert into podcast_creator_slot(slot,user_id) values(1,$1)',[ordinary.id]);
+ assert.equal((await reserve(ordinary,'Another studio',stale)).reason,'watchdog_unavailable');
+ assert.equal((await reserve(ordinary)).reason,'busy');
  assert.deepEqual(await transaction(pauseLivePilotInTransaction),[room]);
  assert.equal(await admit(guest,room),null);
  await database.query('delete from users where id=$1',[host.id]);
@@ -110,6 +118,7 @@ try{
  let online=false;for(let i=0;i<150;i++){try{if((await fetch(base+'/api/health')).ok){online=true;break;}}catch{}await delay(200);}assert.ok(online,log.slice(-1000));
  const call=(user,path)=>fetch(base+path,{headers:user?{cookie:'nl_session='+user.token}:{}});
  assert.equal((await call(null,'/api/go-live')).status,401);assert.equal((await call(privateUser,'/api/go-live')).status,403);assert.equal((await call(young,'/api/go-live')).status,403);
+ const pageHeaders=await call(viewer,'/go-live');assert.equal(pageHeaders.status,200);assert.match(pageHeaders.headers.get('permissions-policy')??'',/camera=\(\), microphone=\(\)/);assert.doesNotMatch(pageHeaders.headers.get('content-security-policy')??'',/livekit\.cloud/i);
  const config=await call(viewer,'/api/go-live');assert.equal(config.status,200);assert.deepEqual(await config.json(),{enabled:false,status:'not_available',limits:{roomMinutes:30,listeners:25,guests:1}});
  const response=await fetch(base+'/api/go-live',{method:'POST',headers:{cookie:'nl_session='+viewer.token,origin:base,'sec-fetch-site':'same-origin','content-type':'application/json'},body:'{}'});assert.equal(response.status,403);
  const {chromium}=createRequire(resolve(process.env.PLAYWRIGHT_DRIVER_PATH??'.','package.json'))('playwright');

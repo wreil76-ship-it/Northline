@@ -1,0 +1,33 @@
+name: Giv’er Live discussion and moderation
+on:
+  pull_request:
+    paths:
+      - 'migrations/127_go_live_discussion_reports.sql'
+      - 'migrations/128_go_live_selected_safeguarding.sql'
+      - 'src/app/api/account/**'
+      - 'src/app/api/export/**'
+      - 'src/app/api/reports/**'
+      - 'src/lib/go-live-discussion.ts'
+      - 'src/app/api/go-live/**'
+      - 'src/app/api/moderation/**'
+      - 'src/app/moderation/**'
+      - 'src/lib/child-safety-holds.ts'
+      - 'scripts/verify-go-live-discussion.mjs'
+      - '.github/workflows/giver-go-live-discussion.yml'
+permissions:
+  contents: read
+jobs:
+  synthetic-discussion:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+      - run: npm ci && npm run typecheck && npm run build
+      - run: |
+          mkdir -p "$RUNNER_TEMP/giver-live-browser"
+          npm install --prefix "$RUNNER_TEMP/giver-live-browser" --no-save --package-lock=false playwright@1.64.1
+          "$RUNNER_TEMP/giver-live-browser/node_modules/.bin/playwright" install chromium --with-deps
+      - run: PLAYWRIGHT_DRIVER_PATH="$RUNNER_TEMP/giver-live-browser" node scripts/verify-go-live-discussion.mjs

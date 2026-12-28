@@ -1,0 +1,17 @@
+// Local filesystem only. Synthetic provider room ids; no cloud API, member info or data.
+import assert from 'node:assert/strict';import {mkdtemp,rm} from 'node:fs/promises';import {tmpdir} from 'node:os';import {join} from 'node:path';import {randomUUID} from 'node:crypto';import {createLiveStopSentinel} from '../media-worker/live-stop-sentinel.mjs';
+const dir=await mkdtemp(join(tmpdir(),'giver-stop-sentinel-'));let now=Date.now();const calls=[],rooms=new Set(),provider={isolation:'verified-fixture',fail:false,async deleteRoom(id){calls.push(['delete',id]);if(this.fail)throw Error('Fixture denied');rooms.delete(id)},async inspectRoom(id){calls.push(['inspect',id]);if(this.fail)throw Error('Fixture outage');return rooms.has(id)?{}:null;}};const make=()=>createLiveStopSentinel({directory:dir,provider,clock:()=>now});
+try{
+ let sentinel=await make();const input={roomId:randomUUID(),leaseId:randomUUID(),deadlineMs:now+1_800_000};const wrong={...input,roomId:randomUUID()};
+ assert.equal((await sentinel.register(input)).state,'armed');assert.equal(await sentinel.register(wrong),null);assert.equal(await sentinel.heartbeat({...input,leaseId:randomUUID()}),null);
+ rooms.add(input.roomId);assert.equal((await sentinel.confirmCreated(input)).createdAck,true);assert.equal(await sentinel.tick(),'armed');
+ // Independent process restarts while canonical web is unavailable; persisted deadline/heartbeat survive.
+ sentinel=await make();now+=9000;provider.fail=true;assert.equal(await sentinel.tick(),'stopping');assert.equal(await sentinel.heartbeat(input),null);assert.equal(await sentinel.acknowledgeClosed(input),false);
+ provider.fail=false;assert.equal(await sentinel.tick(),'closed');assert.equal(rooms.has(input.roomId),false);assert.ok(calls.every(c=>c[1]===input.roomId));assert.equal(await sentinel.register(wrong),null);assert.equal(await sentinel.acknowledgeClosed(input),true);
+ // Ambiguous create can arrive after absence. The sentinel retains stopping
+ // forever until exact creation ack or separately reviewed non-arrival proof.
+ const delayed={roomId:randomUUID(),leaseId:randomUUID(),deadlineMs:now+1_800_000};assert.ok(await sentinel.register(delayed));now+=9000;assert.equal(await sentinel.tick(),'stopping');rooms.add(delayed.roomId);assert.equal(await sentinel.tick(),'stopping');assert.equal(rooms.has(delayed.roomId),false);assert.equal(await sentinel.acknowledgeClosed(delayed),false);assert.equal((await sentinel.confirmCreated(delayed)).state,'stopping');assert.equal(await sentinel.tick(),'closed');assert.equal(await sentinel.acknowledgeClosed(delayed),true);
+ const hardDeadline={roomId:randomUUID(),leaseId:randomUUID(),deadlineMs:now+3000};assert.ok(await sentinel.register(hardDeadline));rooms.add(hardDeadline.roomId);await sentinel.confirmCreated(hardDeadline);now+=2000;await sentinel.heartbeat(hardDeadline);now+=1001;assert.equal(await sentinel.tick(),'closed');assert.equal(await sentinel.acknowledgeClosed(hardDeadline),true);
+ provider.isolation='unverified';assert.equal(await sentinel.register({...wrong,deadlineMs:now+1000}),null);
+ console.log('PASS independent durable local stop-sentinel fixture: exclusive exact pre-create arm, restart/lost app heartbeat, absolute deadline, provider refusal/unknown create retry, late create reconciliation, no false closure/other-room effects; no actual provider configuration.');
+}finally{await rm(dir,{recursive:true,force:true})}

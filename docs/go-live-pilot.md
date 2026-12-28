@@ -1,5 +1,7 @@
 # Go Live safety foundation (draft only, hard-disabled)
 
+For the assembled local implementation and remaining production blockers, see [integrated stage](go-live-integrated-stage.md). This earlier foundation describes the initial scope.
+
 The owner wants a normal, approved Giv’er creator (not an admin) to plug in their own camera, mic or audio interface, choose devices in the browser and **explicitly** Go Live. One independently approved guest could publish; signed-in adult viewers could choose to watch and discuss via existing Giv’er text moderation. Basic browser use should not require OBS. OBS/RTMP, recordings, archives, public RSS, background capture, AI and music re-broadcast are out of scope.
 
 ## What is in this draft
