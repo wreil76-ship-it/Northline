@@ -19,6 +19,9 @@ function useListeningBounds(active:boolean,tooSmall:()=>void){
     if(!active){setBounds(null);return;}
     const main=document.getElementById("main"),nav=document.querySelector(".mobile-nav"),viewport=window.visualViewport;
     const measure=()=>{
+      // Background tabs may temporarily report tiny or empty bounds. Keep
+      // existing foreground geometry, and revalidate when this tab returns.
+      if(document.hidden)return;
       if(!main)return tooSmall();
       const top=viewport?.offsetTop??0,left=viewport?.offsetLeft??0;
       const viewportWidth=viewport?.width??window.innerWidth;
@@ -37,8 +40,8 @@ function useListeningBounds(active:boolean,tooSmall:()=>void){
     measure();
     const observer=window.ResizeObserver?new ResizeObserver(measure):null;
     if(main)observer?.observe(main);if(nav)observer?.observe(nav);
-    window.addEventListener("resize",measure);viewport?.addEventListener("resize",measure);viewport?.addEventListener("scroll",measure);
-    return()=>{observer?.disconnect();window.removeEventListener("resize",measure);viewport?.removeEventListener("resize",measure);viewport?.removeEventListener("scroll",measure);};
+    window.addEventListener("resize",measure);viewport?.addEventListener("resize",measure);viewport?.addEventListener("scroll",measure);document.addEventListener("visibilitychange",measure);
+    return()=>{observer?.disconnect();window.removeEventListener("resize",measure);viewport?.removeEventListener("resize",measure);viewport?.removeEventListener("scroll",measure);document.removeEventListener("visibilitychange",measure);};
   },[active,tooSmall]);
   return bounds;
 }
@@ -49,6 +52,7 @@ function Room() {
   const [title,setTitle]=useState(""),[artist,setArtist]=useState(""),[link,setLink]=useState(""),[comment,setComment]=useState("");
   const [notice,setNotice]=useState("");
   const [activeApple,setActiveApple]=useState<string|null>(null);
+  const activeAppleRef=useRef<string|null>(null);activeAppleRef.current=activeApple;
   const [discussionId,setDiscussionId]=useState<string|null>(null);
   const scrollBeforeListening=useRef<number|null>(null);
   const workspaceScroll=useRef<HTMLDivElement>(null);
@@ -71,17 +75,22 @@ function Room() {
   useEffect(()=>{
     let pending:AbortController|undefined;
     const refresh=()=>{
-      if(document.hidden||pending)return;
+      // The existing same-origin 30-second queue check also revalidates
+      // an expressly selected player while hidden, so a removed track or
+      // revoked account closes it. No extra provider/presence calls or
+      // background polling when no player is selected.
+      if((document.hidden&&!activeAppleRef.current)||pending)return;
       const controller=new AbortController();pending=controller;
       void api<Inbox>("/api/jukebox",{cache:"no-store",signal:controller.signal})
         .then(r=>{if(!controller.signal.aborted)setInbox(r)})
-        .catch((e:Error)=>{if(!controller.signal.aborted){setError(e.message);setActiveApple(null);setDiscussionId(null);}})
+        .catch((e:Error)=>{if(!controller.signal.aborted){setError(e.message);setInbox(null);setActiveApple(null);setDiscussionId(null);}})
         .finally(()=>{if(pending===controller)pending=undefined});
     };
     refresh();
     const timer=window.setInterval(refresh,30000);
-    document.addEventListener("visibilitychange",refresh);
-    return()=>{pending?.abort();clearInterval(timer);document.removeEventListener("visibilitychange",refresh)};
+    const foreground=()=>{if(!document.hidden)refresh();};
+    document.addEventListener("visibilitychange",foreground);
+    return()=>{pending?.abort();clearInterval(timer);document.removeEventListener("visibilitychange",foreground)};
   },[revision]);
   async function join() {
     if(busy)return;setBusy(true);setError("");
@@ -97,7 +106,7 @@ function Room() {
     }catch(e){if(mounted.current)setError((e as Error).message)}
     finally{if(mounted.current)setBusy(false)}
   }
-  useEffect(()=>{if(activeApple&&!activeTrack)setActiveApple(null);if(discussionId&&!inbox?.tracks.some(t=>t.post.id===discussionId&&!t.post.hidden&&!t.post.removed))setDiscussionId(null);},[inbox,activeApple,activeTrack,discussionId]);
+  useEffect(()=>{if(activeApple&&(!activeTrack||!activeFrame))setActiveApple(null);if(discussionId&&!inbox?.tracks.some(t=>t.post.id===discussionId&&!t.post.hidden&&!t.post.removed))setDiscussionId(null);},[inbox,activeApple,activeTrack,activeFrame,discussionId]);
   const now=inbox?Date.parse(inbox.serverTime):0;
   const future=inbox?.tracks.filter(t=>Date.parse(t.endsAt)>now)??[];
   const current=future.find(t=>Date.parse(t.startsAt)<=now);
@@ -124,7 +133,7 @@ function Room() {
   }
   const roomContent=<>
     <div className="topbar spread"><h1>🎵 The Jukebox</h1><Link href="/cabins/music" className="ghost">Music Cabin</Link></div>
-    <p className="panel">Share a song, discover an artist, take turns and talk music. We feature each link for five minutes. Choose to load an individual Apple Music player here, or open songs on their own music service. Nothing plays automatically or in sync with the queue; Giv’er doesn’t stream or store the audio. Select a song to keep its player visible while you discuss it.</p>
+    <p className="panel">Share a song, discover an artist, take turns and talk music. We feature each link for five minutes. Choose to load an individual Apple Music player here, or open songs on their own music service. Nothing plays automatically or in sync with the queue; Giv’er doesn’t stream or store the audio. Select a song to keep its player visible while you discuss it. Switching browser tabs keeps this player open, but Apple or your browser may stop playback. Leaving the Jukebox in this tab ends the player.</p>
     <div className="row" style={{flexWrap:"wrap"}}>{!activeApple?<JukeboxPresenceCount count={activeCount}/>:null}<span className="badge">One pending turn per member</span><span className="badge">No consecutive turns</span><span className="badge">3-hour song cooldown</span></div>
     {error?<p className="panel error" role="alert">{error}</p>:null}
     {notice?<p className="panel" role="status">{notice}</p>:null}

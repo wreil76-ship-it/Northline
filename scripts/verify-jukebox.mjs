@@ -168,7 +168,7 @@ try {
       const u=new URL(r.request().url());if(u.origin===base)return r.continue();
       external.push(u.href);providerHeaders.push(await r.request().allHeaders());
       // Only synthetic HTML, never contact Apple's service or retrieve music.
-      if(u.href===appleSongFrame||u.href===appleAlbumFrame)return r.fulfill({contentType:"text/html",body:"<!doctype html><html><body>Synthetic Apple Music player (no audio or media)</body></html>"});
+      if(u.href===appleSongFrame||u.href===appleAlbumFrame)return r.fulfill({contentType:"text/html",body:`<!doctype html><html><body><p>Synthetic Apple Music player (no audio or media)</p><button type="button" id="start">Simulate personal play</button><output id="state">Synthetic idle</output><script>document.getElementById("start").onclick=()=>document.getElementById("state").textContent="Synthetic playing";</script></body></html>`});
       return r.abort();
     });
     const page=await context.newPage();await page.goto(base+"/cabins");
@@ -185,6 +185,12 @@ try {
     assert.equal(await page.locator('iframe[title="Apple Music embedded player"]').count(),0);
     const songCard=page.getByRole("heading",{name:"Synthetic Apple song",exact:true}).locator("..");
     const albumCard=page.getByRole("heading",{name:"Synthetic Apple album track",exact:true}).locator("..");
+    const hide=()=>page.evaluate(()=>{Object.defineProperty(document,"hidden",{configurable:true,get:()=>true});document.dispatchEvent(new Event("visibilitychange"));});
+    const show=()=>page.evaluate(()=>{delete document.hidden;document.dispatchEvent(new Event("visibilitychange"));});
+    // Even a synthetic attempted click while hidden must not start a player.
+    await hide();await songCard.getByRole("button",{name:"Load Apple Music player"}).dispatchEvent("click");
+    await page.waitForTimeout(200);assert.equal(await page.locator('iframe[title="Apple Music embedded player"]').count(),0);assert.equal(external.length,0);
+    await show();
     await songCard.getByRole("button",{name:"Load Apple Music player"}).click();
     await page.frameLocator('iframe[title="Apple Music embedded player"]').getByText("Synthetic Apple Music player (no audio or media)").waitFor();
     let iframe=page.locator('iframe[title="Apple Music embedded player"]');
@@ -229,26 +235,69 @@ try {
     await page.frameLocator('iframe[title="Apple Music embedded player"]').getByText("Synthetic Apple Music player (no audio or media)").waitFor();
     assert.equal(await iframe.count(),1);assert.equal(await iframe.getAttribute("src"),appleAlbumFrame);
     assert.equal(external.length,2);
-    await page.evaluate(()=>{Object.defineProperty(document,"hidden",{configurable:true,get:()=>true});document.dispatchEvent(new Event("visibilitychange"));});
-    await iframe.waitFor({state:"detached"});assert.equal(external.length,2,"background player closes without auto-reload");
-    await page.evaluate(()=>{Object.defineProperty(document,"hidden",{configurable:true,get:()=>false});document.dispatchEvent(new Event("visibilitychange"));});
-    assert.equal(await iframe.count(),0);assert.equal(external.length,2);
+    const albumFrame=await iframe.elementHandle();
+    const mock=page.frameLocator('iframe[title="Apple Music embedded player"]');
+    await mock.getByRole("button",{name:"Simulate personal play",exact:true}).click();
+    await mock.getByText("Synthetic playing",{exact:true}).waitFor();
+    // Exercise an actual second browser tab. Headless engines can differ in
+    // whether they emit hidden, so also deterministically exercise visibility
+    // events and a temporarily collapsed background visual viewport.
+    const otherTab=await context.newPage();await otherTab.goto(base+"/cabins");await otherTab.bringToFront();
+    await hide();await page.evaluate(()=>{const vv=window.visualViewport;Object.defineProperty(vv,"height",{configurable:true,get:()=>100});vv.dispatchEvent(new Event("resize"));});
+    await page.waitForTimeout(1700);
+    assert.equal(await page.evaluate(el=>el===document.querySelector('iframe[title="Apple Music embedded player"]'),albumFrame),true,"hidden tab retains the same selected iframe and ignores transient small bounds");
+    await mock.getByText("Synthetic playing",{exact:true}).waitFor();assert.equal(external.length,2,"no provider restart on background");
+    await page.getByRole("button",{name:"Reload Apple Music player"}).dispatchEvent("click");
+    await songCard.getByRole("button",{name:"Load Apple Music player"}).dispatchEvent("click");
+    await page.waitForTimeout(200);assert.equal(await iframe.getAttribute("src"),appleAlbumFrame);assert.equal(external.length,2,"no hidden retry or selection");
+    await page.evaluate(()=>{const vv=window.visualViewport;delete vv.height;vv.dispatchEvent(new Event("resize"));});
+    await otherTab.close();await page.bringToFront();await show();
+    await page.waitForTimeout(1600);
+    assert.equal(await page.evaluate(el=>el===document.querySelector('iframe[title="Apple Music embedded player"]'),albumFrame),true,"returning preserves exact iframe");
+    await mock.getByText("Synthetic playing",{exact:true}).waitFor();assert.equal(external.length,2,"returning does not reload or restart");
+    // A user-selected replacement in the foreground still ends the old embed.
+    await songCard.getByRole("button",{name:"Load Apple Music player"}).click();await mock.getByText("Synthetic idle",{exact:true}).waitFor();
+    assert.equal(await iframe.getAttribute("src"),appleSongFrame);assert.equal(external.length,3);
+    assert.equal(await page.evaluate(el=>!el.isConnected,albumFrame),true);
+    await albumCard.getByRole("button",{name:"Load Apple Music player"}).click();await mock.getByText("Synthetic idle",{exact:true}).waitFor();
+    assert.equal(await iframe.getAttribute("src"),appleAlbumFrame);assert.equal(external.length,4);
+    // Actual visible tiny layout still fails safe; background-only exception
+    // does not turn the player into an invisible page element.
+    await page.evaluate(()=>{const vv=window.visualViewport;Object.defineProperty(vv,"height",{configurable:true,get:()=>180});vv.dispatchEvent(new Event("resize"));});
+    await iframe.waitFor({state:"detached"});assert.equal(external.length,4);
+    await page.evaluate(()=>{const vv=window.visualViewport;delete vv.height;vv.dispatchEvent(new Event("resize"));});
+    assert.equal(await iframe.count(),0,"no auto reload when foreground viewport grows");
+    await albumCard.getByRole("button",{name:"Load Apple Music player"}).click();await mock.getByText("Synthetic idle",{exact:true}).waitFor();
+    await page.evaluate(()=>window.dispatchEvent(new PageTransitionEvent("pagehide")));
+    await iframe.waitFor({state:"detached"});assert.equal(external.length,5,"actual pagehide/navigation still closes");
     await albumCard.getByRole("button",{name:"Load Apple Music player"}).click();
-    await page.frameLocator('iframe[title="Apple Music embedded player"]').getByText("Synthetic Apple Music player (no audio or media)").waitFor();
+    await mock.getByText("Synthetic idle",{exact:true}).waitFor();
     await workspace.getByRole("link",{name:"Music Cabin",exact:true}).click();
     await page.waitForURL("**/cabins/music");await iframe.waitFor({state:"detached"});
     await page.getByText(/active in Jukebox/).waitFor({state:"detached"});
-    assert.equal(external.length,3,"route leave ends playback");
+    assert.equal(external.length,6,"route leave ends playback");
     await page.goto(base+"/jukebox");await page.getByRole("heading",{name:"Featured now"}).waitFor();assert.equal(await iframe.count(),0);
     await songCard.getByRole("button",{name:"Load Apple Music player"}).click();
     await page.frameLocator('iframe[title="Apple Music embedded player"]').getByText("Synthetic Apple Music player (no audio or media)").waitFor();
+    await hide();
     await req("otheractor","/api/posts/"+appleOne.id,"DELETE");
-    await workspace.getByRole("button",{name:"Refresh",exact:true}).click();
-    await iframe.waitFor({state:"detached"});assert.equal(external.length,4,"removed track closes without another provider request");
-    await context.close();
+    // While selected but hidden, the existing periodic queue check still
+    // detects track removal; only same-origin metadata is polled.
+    await iframe.waitFor({state:"detached",timeout:40000});assert.equal(external.length,7,"removed track closes during background without another provider request");
+    await show();assert.equal(await iframe.count(),0);
     assert.ok((await inbox("newactor")).tracks.some(t=>t.title==="Mobile tune"));
+    await albumCard.getByRole("button",{name:"Load Apple Music player"}).click();
+    await mock.getByText("Synthetic idle",{exact:true}).waitFor();
+    assert.equal(external.length,8);await hide();
+    await req("newactor","/api/auth/logout","POST");
+    await iframe.waitFor({state:"detached",timeout:40000});assert.equal(external.length,8,"revoked session closes selected background player without loading another provider");
+    await req("newactor","/api/jukebox","GET",undefined,401);
+    await show();assert.equal(await iframe.count(),0);
+    assert.ok(providerHeaders.every(h=>!h.referer&&!h.cookie?.includes("nl_session")),"no Giv’er referrer or session sent to any synthetic provider iframe");
+    assert.ok(external.every(url=>url===appleSongFrame||url===appleAlbumFrame),"only explicitly selected official embed URLs requested");
+    await context.close();
   }
-  console.log("Jukebox: authenticated private-safe queue, canonical external links, fair turns, duplicate cooldown, withdrawal, mobile interaction and no third-party playback checks passed.");
+  console.log("Jukebox: authenticated private-safe queue, canonical external links, fair turns, duplicate cooldown, withdrawal, mobile interaction, retained synthetic player on tab switch, no hidden starts/reloads, foreground/route/track/session teardown and no real provider calls passed.");
 } catch(error) {
   console.error(log.split("\n").slice(-30).join("\n"));
   throw error;

@@ -96,7 +96,10 @@ export default async function CharterPage() {
         <a href="https://www.apple.com/legal/privacy/en-ww/" rel="noreferrer"> privacy policy</a>.
         Apple controls the player, availability, previews, sign-in and subscription requirements.
         Close the player or open Apple Music directly at any time. No player starts with a featured turn,
-        and the selected player stays pinned visibly while the Jukebox discussion scrolls. Leaving the Jukebox, hiding the page or closing the player ends it.</p>
+        and the selected player stays pinned visibly while the Jukebox discussion scrolls. Switching browser tabs does not close
+        a player you already loaded, but Apple and your browser control whether playback continues. While a player is selected,
+        the Jukebox continues its usual periodic availability and session check when the browser allows it. No new music player
+        starts in a hidden tab. Leaving the Jukebox in that tab, closing the player or losing access to the track ends the embedded player.</p>
       <h2 id="external-videos">Optional Facebook, Instagram and TikTok embeds</h2>
       <p>On the website and supported versions of the iPhone and Android apps, public Facebook and TikTok video
         links and Instagram post links may offer an optional player provided by the external service. Players
