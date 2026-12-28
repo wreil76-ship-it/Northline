@@ -11,5 +11,5 @@ export async function PUT(request:Request,{params}:{params:Promise<{id:string}>}
  const retry=await rateLimitRetryAfter([{bucket:`podcast-upload:${session.user.id}`,limit:3,windowMs:86_400_000},{bucket:"podcast-upload-global",limit:6,windowMs:86_400_000}]);
  if(retry!==null)return json({error:"Podcast upload processing limit reached. Try again later."},429,{"retry-after":String(retry)});
  const result=await receivePodcast(session.user.id,session.sessionId,id,request);
- return "error" in result?error(result.error??"Could not upload episode.",result.status):json({ok:true,id:result.id},result.status);
+ return "error" in result?error(result.error??"Could not upload episode.",result.status):json({ok:true,id:result.id,queued:result.status===202},result.status);
 }

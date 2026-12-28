@@ -9,6 +9,7 @@ export function AccountDeletionForm({ onDeleted }: { onDeleted: () => void | Pro
   const [confirmed, setConfirmed] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [remotePending,setRemotePending]=useState(false);
 
   function clear() { setPassword(""); setConfirmed(false); }
 
@@ -18,12 +19,14 @@ export function AccountDeletionForm({ onDeleted }: { onDeleted: () => void | Pro
     setError("");
     try {
       await ensureCsrf();
-      await api("/api/account", { method: "DELETE", body: JSON.stringify({ password, confirmed: true }) });
-      await onDeleted();
+      const result=await api<{ok:true;remoteMediaPurgePending?:boolean}>("/api/account", { method: "DELETE", body: JSON.stringify({ password, confirmed: true }) });
+      if(result.remoteMediaPurgePending)setRemotePending(true);
+      else await onDeleted();
     } catch (err) { setError((err as Error).message); }
     finally { clear(); setBusy(false); }
   }
 
+  if(remotePending)return <div className="stack"><p role="status">Your account has been deleted and access to its recordings has been removed. Physical removal of remote recording storage is pending. The authorized deletion remains queued; you do not need to repeat this request.</p><button type="button" className="ghost" onClick={()=>void onDeleted()}>Continue</button></div>;
   return <form className="stack" aria-label="Delete my account" onSubmit={e => { e.preventDefault(); void removeAccount(); }}>
     <p>Enter your current account password to permanently delete your account. This cannot be undone.</p>
     <label>Account deletion password

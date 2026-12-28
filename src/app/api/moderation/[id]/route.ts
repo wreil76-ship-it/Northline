@@ -1,10 +1,11 @@
 import { isResponse, requireUser } from "@/lib/guard";
-import { withTransaction } from "@/lib/db";
+import { sql, withTransaction } from "@/lib/db";
 import { lockChildSafetyHoldGate } from "@/lib/child-safety-holds";
 import { error, json, readJson } from "@/lib/http";
 import { cleanText } from "@/lib/text";
 import { parseAdminHandles } from "@/lib/admin";
 import { CHILD_SAFETY_REPORT_CATEGORY } from "@/lib/report-categories";
+import { attemptRemotePurge } from "@/lib/podcast-remote-lifecycle";
 
 const ACTIONS = new Set(["remove", "hide", "warn", "suspend", "dismiss", "review"]);
 
@@ -21,7 +22,8 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
   }
 
   // Serialize human decisions on the same case, including its side effects.
-  return withTransaction(async (query) => {
+  let remoteObject:string|null=null;
+  const response=await withTransaction(async (query) => {
     await lockChildSafetyHoldGate(query);
     const [report] = await query<{
       id: string;
@@ -55,7 +57,10 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
       return json({ ok: true });
     }
 
-    if(action==="remove"&&report.podcast_media_id)await query("delete from media where id=$1 and podcast_audio and not safety_quarantined",[report.podcast_media_id]);
+    if(action==="remove"&&report.podcast_media_id){
+      const [removed]=await query<{podcast_remote_object_id:string|null}>("delete from media where id=$1 and podcast_audio and not safety_quarantined returning podcast_remote_object_id",[report.podcast_media_id]);
+      remoteObject=removed?.podcast_remote_object_id??null;
+    }
     if(action==="hide"&&report.podcast_media_id)await query("update media set review_status='rejected' where id=$1 and podcast_audio and not safety_quarantined",[report.podcast_media_id]);
     if(action==="remove"&&report.community_gif_media_id)await query("delete from media where id=$1 and community_gif and not safety_quarantined",[report.community_gif_media_id]);
     if(action==="hide"&&report.community_gif_media_id){
@@ -82,7 +87,7 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
 
     const outcome =
       action === "remove"
-        ? (report.podcast_media_id?"Podcast episode removed":report.community_gif_media_id?"GIF removed":"Post removed")
+        ? (report.podcast_media_id?(remoteObject?"Podcast episode access removed; physical remote removal queued":"Podcast episode removed"):report.community_gif_media_id?"GIF removed":"Post removed")
         : action === "hide"
           ? (report.podcast_media_id?"Podcast episode hidden":report.community_gif_media_id?"GIF hidden":"Post hidden")
           : action === "warn"
@@ -99,4 +104,10 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
     );
     return json({ ok: true, outcome });
   });
+  if(response.ok&&remoteObject){
+    const purged=await attemptRemotePurge(remoteObject);
+    if(purged)await sql("update reports set outcome='Podcast episode removed' where id=$1 and outcome='Podcast episode access removed; physical remote removal queued'",[id]).catch(()=>undefined);
+    return json({ok:true,outcome:purged?"Podcast episode removed":"Podcast episode access removed; physical remote removal pending",...(purged?{}:{remoteMediaPurgePending:true})});
+  }
+  return response;
 }

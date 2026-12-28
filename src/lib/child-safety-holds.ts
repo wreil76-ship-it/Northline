@@ -1,6 +1,7 @@
 // Owner-only legal safeguarding registry. Metadata, never evidence bytes/body.
 import { sql, sqlOne, withTransaction, type SqlQuery } from "./db";
 import { deleteUploadStrict } from "./uploads";
+import { attemptRemotePurge, remotePurgeVerified } from "./podcast-remote-lifecycle";
 
 const UUID = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i;
 export const validHoldRef = (value: unknown): value is string => typeof value === "string" && UUID.test(value);
@@ -14,7 +15,7 @@ function date(value:unknown): string|null {
 }
 type Case = {id:string;report_ref:string;target_type:string;report_id:string|null;post_id:string|null;message_id:string|null;review_on:string;revision_id:string|null;state:string;authority:string;rationale:string;lawful_until:string;created_at:string;updated_at:string;released_at:string|null};
 type Report = {id:string;target_type:string;target_post_id:string|null;message_id:string|null;category:string;status:string;reporter_id:string|null;target_user_id:string|null;community_gif_media_id?:string|null;community_gif_post_id?:string|null;podcast_media_id?:string|null};
-type Outcome = {status:number;error?:string;caseId?:string;state?:string};
+type Outcome = {status:number;error?:string;caseId?:string;state?:string;remoteMediaPurgePending?:boolean};
 const fail=(status:number,error:string):Outcome=>({status,error});
 export async function lockChildSafetyHoldGate(query:SqlQuery) {
   await query("select id from child_safety_hold_gate where id=1 for update");
@@ -149,9 +150,13 @@ export async function extendHold(actor:string,input:Record<string,unknown>):Prom
 async function finishFilePurge(id:string,actor:string):Promise<Outcome>{
   const row=await sqlOne<Case>("select *,lawful_until::text as lawful_until,review_on::text as review_on from child_safety_holds where id=$1 and state='purge_pending'",[id]);
   if(!row)return fail(404,"Pending disposition unavailable.");
-  const pending=await sql<{id:string;purge_ref:string}>("select id,purge_ref from child_safety_hold_media where hold_id=$1 and state='purge_pending'",[id]);
+  const pending=await sql<{id:string;purge_ref:string;purge_kind:"local_upload"|"podcast_remote"}>("select id,purge_ref,purge_kind from child_safety_hold_media where hold_id=$1 and state='purge_pending'",[id]);
   for(const item of pending){
-    try{await deleteUploadStrict(item.purge_ref);}catch{continue;}
+    if(item.purge_kind==="podcast_remote"){
+      // Purge only this exact retired object; a worker outage, denial or lost
+      // response is not evidence of physical removal. Retain the pending case.
+      if(!await attemptRemotePurge(item.purge_ref)||!await remotePurgeVerified(item.purge_ref))continue;
+    }else{try{await deleteUploadStrict(item.purge_ref);}catch{continue;}}
     await sql("update child_safety_hold_media set state='released',purge_ref=null where id=$1 and state='purge_pending'",[item.id]);
   }
   return withTransaction(async query=>{
@@ -161,6 +166,7 @@ async function finishFilePurge(id:string,actor:string):Promise<Outcome>{
     const [remaining]=await query("select id from child_safety_hold_media where hold_id=$1 and state='purge_pending' limit 1",[id]);
     if(remaining)return {status:503,error:"Existing file removal pending. Retry the authorized disposition; no content is accessible.",caseId:id,state:"purge_pending"};
     await query("update child_safety_holds set state='released',released_at=now(),updated_at=now() where id=$1",[id]);
+    await query("update reports set outcome='Safety case closed' where id=$1 and outcome='Safety disposition authorized; remote recording removal pending'",[current.report_ref]);
     await event(query,id,actor,"purge_complete",current.lawful_until,current.review_on,current.authority,current.rationale);
     return {status:200,caseId:id,state:"released"};
   });
@@ -174,10 +180,12 @@ export async function disposeHold(actor:string,input:Record<string,unknown>):Pro
     if(!row||row.state!=="active")return fail(404,"Active case unavailable.");
     const early=text(input.earlyReleaseBasis);
     if(row.lawful_until>=new Date().toISOString().slice(0,10)&&!early)return fail(400,"Verified legal authority expressly permitting early release is required.");
-    const attachments=await query<{id:string;media_id:string;mime:string}>("select id,media_id,mime from child_safety_hold_media where hold_id=$1 and state='active' for update",[row.id]);
-    const dbOnly=(mime:string)=>mime==="video/mp4"||mime==="audio/mpeg";
-    const fileRef=attachments.some(item=>!dbOnly(item.mime));
-    for(const item of attachments)await query("update child_safety_hold_media set media_id=null,state=$2,purge_ref=$3 where id=$1",[item.id,dbOnly(item.mime)?"released":"purge_pending",dbOnly(item.mime)?null:item.media_id]);
+    const attachments=await query<{id:string;media_id:string;mime:string;podcast_remote_object_id:string|null}>(`select h.id,h.media_id,h.mime,m.podcast_remote_object_id
+      from child_safety_hold_media h join media m on m.id=h.media_id where h.hold_id=$1 and h.state='active' for update of h,m`,[row.id]);
+    const dbOnly=(item:typeof attachments[number])=>!item.podcast_remote_object_id&&(item.mime==="video/mp4"||item.mime==="audio/mpeg");
+    const fileRef=attachments.some(item=>!dbOnly(item)),remoteRef=attachments.some(item=>Boolean(item.podcast_remote_object_id));
+    for(const item of attachments)await query("update child_safety_hold_media set media_id=null,state=$2,purge_ref=$3,purge_kind=$4 where id=$1",
+      [item.id,dbOnly(item)?"released":"purge_pending",dbOnly(item)?null:item.podcast_remote_object_id??item.media_id,item.podcast_remote_object_id?"podcast_remote":"local_upload"]);
     // Drop the RESTRICT references in the same transaction as removing selected evidence.
     // A failed disposition rolls all changes back. No public content is restored.
     await query(`update child_safety_holds set state=$2,report_id=null,post_id=null,message_id=null,revision_id=null,attribution=null,
@@ -199,7 +207,7 @@ export async function disposeHold(actor:string,input:Record<string,unknown>):Pro
     }
     for(const item of attachments)await query("delete from media where id=$1 and safety_quarantined",[item.media_id]);
     await query(`update reports set message_evidence=null,details='',target_post_id=null,message_id=null,target_user_id=null,community_gif_post_id=null,
-      status='resolved',outcome='Safety case closed',moderator_note=null,resolved_at=now() where id=$1`,[row.report_id]);
+      status='resolved',outcome=$2,moderator_note=null,resolved_at=now() where id=$1`,[row.report_id,remoteRef?"Safety disposition authorized; remote recording removal pending":"Safety case closed"]);
     await query("delete from reports where id=$1 and reporter_id is null",[row.report_id]);
     await event(query,row.id,actor,"disposition",row.lawful_until,row.review_on,authority,rationale,early);
     return {status:200,caseId:row.id,state:fileRef?"purge_pending":"released"};
@@ -222,7 +230,8 @@ export async function retryHoldPurge(actor:string,input:Record<string,unknown>):
 export async function dismissWithoutHold(actor:string,input:Record<string,unknown>):Promise<Outcome>{
   const reason=text(input.rationale);
   if(input.confirmed!==true||!validHoldRef(input.reportId)||!reason)return fail(400,"Confirm documented reason no lawful hold is required.");
-  return withTransaction(async query=>{
+  let remoteObject:string|null=null;
+  const result=await withTransaction(async query=>{
     await lockChildSafetyHoldGate(query);
     const [report]=await query<{id:string;community_gif_media_id:string|null;podcast_media_id:string|null}>("select id,community_gif_media_id,podcast_media_id from reports where id=$1 and category='child_safety' and status in ('open','reviewing') for update",[input.reportId]);
     if(!report)return fail(404,"Case unavailable.");
@@ -230,10 +239,15 @@ export async function dismissWithoutHold(actor:string,input:Record<string,unknow
     if(held)return fail(409,"A safeguarding case exists; use its lawful disposition process.");
     // A dismissal without lawful hold never republishes a referred GIF. Delete only the selected unavailable asset.
     if(report.community_gif_media_id)await query("delete from media where id=$1 and community_gif and not safety_quarantined and exists(select 1 from community_gifs g where g.media_id=media.id and g.safety_reported)",[report.community_gif_media_id]);
-    if(report.podcast_media_id)await query("delete from media where id=$1 and podcast_audio and not safety_quarantined and exists(select 1 from podcast_episodes e where e.media_id=media.id and e.safety_reported)",[report.podcast_media_id]);
+    if(report.podcast_media_id){
+      const [removed]=await query<{podcast_remote_object_id:string|null}>("delete from media where id=$1 and podcast_audio and not safety_quarantined and exists(select 1 from podcast_episodes e where e.media_id=media.id and e.safety_reported) returning podcast_remote_object_id",[report.podcast_media_id]);
+      remoteObject=removed?.podcast_remote_object_id??null;
+    }
     await query("insert into child_safety_no_hold_decisions(report_ref,actor_ref,reason) values($1,$2,$3)",[input.reportId,actor,reason]);
     await query("update reports set status='resolved',outcome='Safety report reviewed; no hold required',details='',moderator_note=null,resolved_at=now() where id=$1",[input.reportId]);
     await query("delete from reports where id=$1 and target_type in ('community_gif','podcast_episode') and reporter_id is null",[input.reportId]);
     return {status:200,state:"dismissed"};
   });
+  if(result.status===200&&remoteObject&&!await attemptRemotePurge(remoteObject))return {...result,remoteMediaPurgePending:true};
+  return result;
 }
