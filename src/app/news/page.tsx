@@ -26,6 +26,7 @@ function NewsScreen(){
   },[]);
   return <>
     <div className="topbar spread"><h1>Trending News</h1><Link href="/" className="ghost">Home</Link></div>
+    <div className="panel stack"><Link href="/local-alerts" className="ghost">Local Alerts</Link><p className="small muted">Official weather alerts and planned road closure information.</p></div>
     <div className="panel">
       <div className="chips" style={{flexWrap:"wrap"}}>
         <button type="button" aria-pressed={region==="canada"} className={region==="canada"?"active":""} onClick={()=>{if(region!=="canada"){setResult(null);setRegion("canada")}}}>🇨🇦 Canada</button>
