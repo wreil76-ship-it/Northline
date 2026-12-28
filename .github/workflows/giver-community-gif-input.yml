@@ -1,0 +1,17 @@
+name: Giv’er community GIF input foundation
+on:
+  pull_request:
+    paths:
+      - 'src/lib/community-gif-input.ts'
+      - 'scripts/verify-community-gif-input.mjs'
+      - '.github/workflows/giver-community-gif-input.yml'
+permissions:
+  contents: read
+jobs:
+  synthetic-gif:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - run: npm ci && npm run typecheck
+      - run: node --experimental-strip-types scripts/verify-community-gif-input.mjs
