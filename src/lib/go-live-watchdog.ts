@@ -1,10 +1,11 @@
-import {randomUUID} from 'node:crypto';
+import {createHash,randomUUID} from 'node:crypto';
 import type {SqlQuery} from './db';
 import {approvedPodcastCreatorGeneration,type PodcastUploadIdentity} from './podcast-creators';
 import {sessionExpired} from './limits';
 import {isLiveId,LIVE_PILOT,type LiveRole} from './go-live-policy';
 import {retireClosedLiveDiscussionLocked} from './go-live-discussion-cleanup';
 import {LIVE_WORKER_HEALTH_MS,LIVE_WORKER_LEASE_MS,LIVE_WORKER_RETRY_MS} from './go-live-worker-health';
+import {sameLiveSentinelRoom,validLiveArmed,liveIssuedRosterConsistentLocked,type LiveSentinelControl,type LiveSentinelRoom,type LiveSentinelStatus} from './go-live-issuance';
 
 export type LiveTransaction=<T>(fn:(query:SqlQuery)=>Promise<T>)=>Promise<T>;
 export type ProviderRoom={maxParticipants:number;recording:boolean;participants:ReadonlyArray<{identity:string|null;publishing:boolean;scopeSafe:boolean;hasMedia?:boolean}>};
@@ -20,7 +21,7 @@ export type LiveWatchdogProvider={
 };
 type Reason='requested'|'deadline'|'worker_stale'|'authorization'|'provider_unknown'|'provider_policy'|'host_absent';
 type Room={id:string;host_id:string|null;host_session_id:string|null;creator_generation:string|null;status:'reserved'|'running'|'stopping';deadline_at:string};
-type Control={phase:'new'|'creating'|'open'|'closed';create_attempt_id:string|null;created_at:string|null;retry_after:string|null;stop_reason:Reason|null};
+type Control={sentinel_lease_id:string;sentinel_generation_id:string;sentinel_arm_started_at:string|null;sentinel_created_ack_at:string|null;sentinel_heartbeat_until:string|null;stop_roster_digest:string|null;stop_revocations_proven_at:string|null;stop_delete_ack_at:string|null;stop_first_absence_at:string|null;stop_proof_invalidated_at:string|null;sentinel_close_ack_at:string|null;sentinel_no_arm_proven_at:string|null;phase:'new'|'creating'|'open'|'closed';create_attempt_id:string|null;created_at:string|null;retry_after:string|null;stop_reason:Reason|null};
 type Admission={id:string;user_id:string|null;session_id:string|null;role:LiveRole;leave_requested_at:string|null;leave_confirmed_at:string|null};
 type Lease={lease_id:string|null;lease_until:string|null;healthy_until:string|null;verified_policy:boolean};
 type Job={leaseId:string;room:Room|null;control:Control|null;admissions:Admission[];action:'probe'|'create'|'inspect'|'stop'|'wait'|'paused';reason?:Reason};
@@ -29,6 +30,9 @@ const iso=(n:number)=>new Date(n).toISOString();
 const clockMs=(clock:()=>Date)=>{const n=clock().getTime();if(!Number.isFinite(n))throw Error('Invalid Go Live worker time');return n;};
 const MAX_RPC_MS=2_500;
 const HOST_JOIN_GRACE_MS=45_000;
+export const LIVE_CLOSE_PROPAGATION_MS=2_000;
+const REVOKE_PROOF_MS=30_000;
+const descriptor=(r:Room,c:Control):LiveSentinelRoom=>({roomId:r.id,leaseId:c.sentinel_lease_id,generationId:c.sentinel_generation_id,deadlineMs:dateMs(r.deadline_at)});
 
 async function gate(q:SqlQuery){
  await q('select id from child_safety_hold_gate where id=1 for update');
@@ -40,7 +44,7 @@ async function gate(q:SqlQuery){
 async function getRoom(q:SqlQuery){return (await q<Room>("select id,host_id,host_session_id,creator_generation,status,deadline_at from go_live_rooms where status<>'closed' limit 1 for update"))[0]??null;}
 async function getControl(q:SqlQuery,id:string){
  await q('insert into go_live_room_control(room_id) values($1) on conflict do nothing',[id]);
- const [c]=await q<Control>('select phase,create_attempt_id,created_at,retry_after,stop_reason from go_live_room_control where room_id=$1 for update',[id]);
+ const [c]=await q<Control>('select phase,create_attempt_id,created_at,retry_after,stop_reason,sentinel_lease_id,sentinel_generation_id,sentinel_arm_started_at,sentinel_created_ack_at,sentinel_heartbeat_until,stop_roster_digest,stop_revocations_proven_at,stop_delete_ack_at,stop_first_absence_at,stop_proof_invalidated_at,sentinel_close_ack_at,sentinel_no_arm_proven_at from go_live_room_control where room_id=$1 for update',[id]);
  if(!c)throw Error('Go Live control missing');return c;
 }
 const admissions=(q:SqlQuery,id:string)=>q<Admission>(`select a.id,a.user_id,a.session_id,a.role,l.requested_at as leave_requested_at,l.confirmed_at as leave_confirmed_at from go_live_admissions a left join go_live_participant_leave_intents l on l.room_id=a.room_id and l.participant_id=a.id where a.room_id=$1 order by a.id`,[id]);
@@ -54,7 +58,7 @@ async function active(q:SqlQuery,userId:string|null,sessionId:string|null,now:nu
 async function roomAuthorized(q:SqlQuery,r:Room,rows:Admission[],now:number){
  const host=await active(q,r.host_id,r.host_session_id,now);
  if(!host||!isLiveId(r.creator_generation)||await approvedPodcastCreatorGeneration(q,host)!==r.creator_generation)return false;
- if(rows.length>LIVE_PILOT.maxParticipants||rows.filter(x=>x.role==='audience').length>LIVE_PILOT.listeners)return false;
+ if(!await liveIssuedRosterConsistentLocked(q,r.id)||rows.length>LIVE_PILOT.maxParticipants||rows.filter(x=>x.role==='audience').length>LIVE_PILOT.listeners)return false;
  const [guest]=await q<{guest_id:string|null}>('select guest_id from go_live_guest_grant where room_id=$1',[r.id]);
  const identities=new Set([host.id]);
  if(guest&&!rows.some(a=>a.role==='guest'&&a.leave_confirmed_at)){
@@ -168,9 +172,9 @@ function verifiedRoom(value:ProviderRoom|null,rows:Admission[],leaveAttempts:Set
  * supervised worker, never a request timer or browser; no provider calls under
  * DB transactions. The production provider adapter is deliberately unverified.
  */
-export async function runLiveWatchdogCycle(input:{transaction:LiveTransaction;provider:LiveWatchdogProvider;workerId:string;clock?:()=>Date}){
+export async function runLiveWatchdogCycle(input:{transaction:LiveTransaction;provider:LiveWatchdogProvider;workerId:string;sentinel?:LiveSentinelControl;clock?:()=>Date}){
  if(!isLiveId(input.workerId))throw Error('Invalid worker identity');
- const {transaction:tx,provider}=input,clock=input.clock??(()=>new Date()),policy=provider.isolation==='verified-fixture';
+ const {transaction:tx,provider,sentinel}=input,clock=input.clock??(()=>new Date()),policy=provider.isolation==='verified-fixture'&&sentinel?.isolation==='verified-fixture';
  const job=await begin(tx,input.workerId,clock,policy);
  if(!job)return 'busy' as const;
  if(job.action==='paused'||job.action==='wait'){
@@ -189,7 +193,7 @@ export async function runLiveWatchdogCycle(input:{transaction:LiveTransaction;pr
   // since reservation/attempt preparation, don't send the create RPC at all.
   const preflight=await fenced(tx,job,clock,async(q,n,paused)=>{
    const r=await getRoom(q),c=await getControl(q,id);
-   if(r?.id===id&&r.status==='reserved'&&!paused&&policy&&provider.isolation==='verified-fixture'&&dateMs(r.deadline_at)>n&&c.phase==='creating'&&c.create_attempt_id===job.control!.create_attempt_id&&await roomAuthorized(q,r,await admissions(q,id),n))return 'create' as const;
+   if(r?.id===id&&r.status==='reserved'&&!paused&&policy&&provider.isolation==='verified-fixture'&&dateMs(r.deadline_at)>n&&c.phase==='creating'&&c.create_attempt_id===job.control!.create_attempt_id&&await roomAuthorized(q,r,await admissions(q,id),n)){await q('update go_live_room_control set sentinel_arm_started_at=coalesce(sentinel_arm_started_at,$2) where room_id=$1',[id,iso(n)]);return 'create' as const;}
    if(!r||r.id!==id){await release(q,n,false);return 'unavailable' as const;}
    // Exact fenced attempt has not sent anything yet, so safe to reset the
    // creating marker. A stale worker may not reset or send this attempt.
@@ -198,20 +202,49 @@ export async function runLiveWatchdogCycle(input:{transaction:LiveTransaction;pr
   });
   if(!preflight)return 'lease_lost';
   if(preflight==='unavailable')return 'unavailable';
-  if(preflight==='stop')return stopCycle(tx,job,provider,clock,policy);
-  // A stop arriving after this preflight is reconciled after the RPC.
+  if(preflight==='stop')return stopCycle(tx,job,provider,clock,policy,sentinel);
+  const exact=descriptor(job.room!,job.control!);
+  let armed:LiveSentinelStatus|null=null;
+  try{if(sentinel?.isolation==='verified-fixture')armed=await bounded(()=>sentinel.register(exact));}catch{}
+  const armedFence=await fenced(tx,job,clock,async(q,n,paused)=>{
+   const r=await getRoom(q),c=await getControl(q,id);
+   if(r?.id===id&&r.status==='reserved'&&!paused&&policy&&sentinel?.isolation==='verified-fixture'&&validLiveArmed(armed,exact,n,false)&&c.phase==='creating'&&c.create_attempt_id===job.control!.create_attempt_id&&sameLiveSentinelRoom(descriptor(r,c),exact)&&dateMs(r.deadline_at)>n&&await roomAuthorized(q,r,await admissions(q,id),n))return true;
+   if(r?.id===id){
+    // No provider create sent. Independent arm may have arrived; keep it
+    // stopping until sentinel explicitly reconciles or refuses closure.
+    if(c.phase==='creating'&&c.create_attempt_id===job.control!.create_attempt_id)await q("update go_live_room_control set phase='new',create_attempt_id=null where room_id=$1",[id]);
+    await stopLocked(q,id,n,'provider_unknown');
+   }
+   return false;
+  });
+  if(armedFence===null)return 'lease_lost';
+  if(!armedFence)return stopCycle(tx,job,provider,clock,policy,sentinel);
+  // A stop arriving after this second preflight is reconciled after the RPC.
   // Only a successful exact create acknowledgement resolves 'creating'.
   try{await bounded(()=>provider.createRoom(id));}
   catch{
    const hit=await fenced(tx,job,clock,async(q,n)=>{await stopLocked(q,id,n,'provider_unknown');return true;});
    if(!hit)return 'lease_lost';
-   return stopCycle(tx,job,provider,clock,policy);
+   return stopCycle(tx,job,provider,clock,policy,sentinel);
   }
   const ack=await fenced(tx,job,clock,async(q,n)=>{
    const [row]=await q("update go_live_room_control set phase='open',created_at=$3 where room_id=$1 and phase='creating' and create_attempt_id=$2 returning room_id",[id,job.control!.create_attempt_id,iso(n)]);
    return !!row;
   });
   if(!ack)return 'lease_lost';
+  let created:LiveSentinelStatus|null=null;
+  try{if(sentinel?.isolation==='verified-fixture')created=await bounded(()=>sentinel.confirmCreated(exact));}catch{}
+  const confirmed=await fenced(tx,job,clock,async(q,n)=>{
+   const r=await getRoom(q);
+   if(!r||r.id!==id)return false;
+   if(!validLiveArmed(created,exact,n,true)||sentinel?.isolation!=='verified-fixture'){
+    await stopLocked(q,id,n,'provider_unknown');return false;
+   }
+   await q('update go_live_room_control set sentinel_created_ack_at=$2,sentinel_heartbeat_until=$3 where room_id=$1',[id,iso(n),iso(created!.heartbeatUntilMs)]);
+   return true;
+  });
+  if(confirmed===null)return 'lease_lost';
+  if(!confirmed)return stopCycle(tx,job,provider,clock,policy,sentinel);
  }
  if(job.action==='create'||job.action==='inspect'){
   // A deliberate Leave is durable before any RPC. Keep the lifetime seat
@@ -225,10 +258,13 @@ export async function runLiveWatchdogCycle(input:{transaction:LiveTransaction;pr
   if(left.some(a=>a===null)){
    const hit=await fenced(tx,job,clock,async(q,n)=>{await stopLocked(q,id,n,'provider_unknown');return true;});
    if(!hit)return 'lease_lost';
-   return stopCycle(tx,job,provider,clock,policy);
+   return stopCycle(tx,job,provider,clock,policy,sentinel);
   }
   const leaveAttempts=new Set(left.filter((a):a is string=>a!==null));
   let observation:ProviderRoom|null=null;try{observation=await bounded(()=>provider.inspectRoom(id));}catch{}
+  const exact=descriptor(job.room!,job.control!);
+  let freshSentinel:LiveSentinelStatus|null=null;
+  try{if(sentinel?.isolation==='verified-fixture')freshSentinel=await bounded(()=>sentinel.heartbeat(exact));}catch{}
   const decision=await fenced(tx,job,clock,async(q,n,paused)=>{
    const r=await getRoom(q);
    if(!r||r.id!==id){await release(q,n,false);return 'unavailable' as const;}
@@ -236,7 +272,7 @@ export async function runLiveWatchdogCycle(input:{transaction:LiveTransaction;pr
    let reason:Reason|undefined;
    if(r.status==='stopping'||paused)reason=c.stop_reason??'requested';
    else if(dateMs(r.deadline_at)<=n)reason='deadline';
-   else if(!policy||provider.isolation!=='verified-fixture'||c.phase!=='open'||!verifiedRoom(observation,rows,leaveAttempts))reason='provider_unknown';
+   else if(!policy||provider.isolation!=='verified-fixture'||sentinel?.isolation!=='verified-fixture'||!c.sentinel_created_ack_at||!validLiveArmed(freshSentinel,exact,n,true)||!sameLiveSentinelRoom(descriptor(r,c),exact)||c.phase!=='open'||!verifiedRoom(observation,rows,leaveAttempts))reason='provider_unknown';
    else{
     for(const participantId of leaveAttempts){
      await q('update go_live_participant_leave_intents set confirmed_at=$3 where room_id=$1 and participant_id=$2 and confirmed_at is null',[id,participantId,iso(n)]);
@@ -247,61 +283,160 @@ export async function runLiveWatchdogCycle(input:{transaction:LiveTransaction;pr
    if(!reason&&n-dateMs(c.created_at)>=HOST_JOIN_GRACE_MS&&!observation!.participants.some(p=>rows.some(a=>a.role==='host'&&a.id===p.identity)))reason='host_absent';
    if(reason){await stopLocked(q,id,n,reason);return 'stop' as const;}
    await q("update go_live_rooms set status='running' where id=$1 and status='reserved'",[id]);
+   await q('update go_live_room_control set sentinel_heartbeat_until=$2 where room_id=$1',[id,iso(freshSentinel!.heartbeatUntilMs)]);
    await q('delete from go_live_connected_presence where room_id=$1',[id]);
    for(const p of observation!.participants)await q('insert into go_live_connected_presence(room_id,participant_id,confirmed_at,has_media) values($1,$2,$3,$4)',[id,p.identity,iso(n),p.hasMedia===true]);
-   await release(q,n,true,dateMs(r.deadline_at));return 'healthy' as const;
+   await release(q,n,true,Math.min(dateMs(r.deadline_at),freshSentinel!.heartbeatUntilMs));return 'healthy' as const;
   });
   if(!decision)return 'lease_lost';
   if(decision!=='stop')return decision;
  }
- return stopCycle(tx,job,provider,clock,policy);
+ return stopCycle(tx,job,provider,clock,policy,sentinel);
 }
 
-async function stopCycle(tx:LiveTransaction,job:Job,provider:LiveWatchdogProvider,clock:()=>Date,policy:boolean){
- const id=job.room!.id;
+type RosterRow={participant_id:string;last_minted_nbf:string|number|bigint|null};
+async function stopRoster(q:SqlQuery,id:string,now:number):Promise<RosterRow[]>{
+ // Conservative repair of any legacy admission captured before migration.
+ await q('insert into go_live_issued_participants(room_id,participant_id,registered_at) select room_id,id,$2 from go_live_admissions where room_id=$1 on conflict do nothing',[id,iso(now)]);
+ return q<RosterRow>('select participant_id,last_minted_nbf from go_live_issued_participants where room_id=$1 order by participant_id',[id]);
+}
+const rosterDigest=(rows:RosterRow[])=>createHash('sha256').update(JSON.stringify(rows.map(r=>[r.participant_id,r.last_minted_nbf===null?null:String(r.last_minted_nbf)]))).digest('hex');
+const maxNbf=(rows:RosterRow[])=>Math.max(0,...rows.map(r=>Number(r.last_minted_nbf??0)));
+function sentinelProof(status:LiveSentinelStatus|null,exact:LiveSentinelRoom,rows:RosterRow[],n:number,requireExactRoster=true){
+ if(!sameLiveSentinelRoom(status,exact)||status?.state!=='closed'||!status.createdAck||!Array.isArray(status.revocations)||status.registeredIdentities!==status.revocations.length||!Number.isSafeInteger(status.deleteAckMs)||!Number.isSafeInteger(status.absenceFirstMs)||!Number.isSafeInteger(status.absenceConfirmedAtMs))return false;
+ const deletion=status.deleteAckMs!,first=status.absenceFirstMs!,last=status.absenceConfirmedAtMs!;
+ if(deletion<=0||first<deletion||last-first<LIVE_CLOSE_PROPAGATION_MS||last>n)return false;
+ const seen=new Set<string>();
+ for(const r of status.revocations){
+  if(!isLiveId(r.participantId)||seen.has(r.participantId)||!Number.isSafeInteger(r.cutoffMs)||!Number.isSafeInteger(r.confirmedAtMs)||r.confirmedAtMs>deletion||r.cutoffMs<=0)return false;
+  seen.add(r.participantId);
+ }
+ return (!requireExactRoster||status.revocations.length===rows.length)&&rows.every(r=>status.revocations!.some(v=>v.participantId===r.participant_id&&Math.floor(v.cutoffMs/1000)>Number(r.last_minted_nbf??0)));
+}
+type RevocationRecord={participant_id:string;cutoff_epoch:string|null;confirmed_at:string};
+const identityDigest=(rows:RosterRow[])=>createHash('sha256').update(rows.map(r=>r.participant_id).sort().join('\n')).digest('hex');
+const revokeDigest=(rows:RevocationRecord[])=>createHash('sha256').update(rows.map(r=>r.participant_id+':'+(Number(r.cutoff_epoch)*1000)+':'+dateMs(r.confirmed_at)).sort().join('\n')).digest('hex');
+async function retiredProof(q:SqlQuery,status:LiveSentinelStatus|null,exact:LiveSentinelRoom,rows:RosterRow[],now:number){
+ if(!sameLiveSentinelRoom(status,exact)||status?.state!=='closed'||status.retired!==true||status.allRevocationsAcknowledged!==true||!status.createdAck||status.registeredIdentities!==rows.length||status.issuedRosterDigest!==identityDigest(rows)||!Number.isSafeInteger(status.retiredAtMs)||!Number.isSafeInteger(status.deleteAckMs)||!Number.isSafeInteger(status.absenceFirstMs)||!Number.isSafeInteger(status.absenceConfirmedAtMs))return false;
+ if(status.deleteAckMs!<=0||status.absenceFirstMs!<status.deleteAckMs!||status.absenceConfirmedAtMs!-status.absenceFirstMs!<LIVE_CLOSE_PROPAGATION_MS||status.retiredAtMs!<status.absenceConfirmedAtMs!||status.retiredAtMs!>now)return false;
+ const c=await getControl(q,exact.roomId);
+ if(!c.stop_delete_ack_at||dateMs(c.stop_delete_ack_at)!==status.deleteAckMs||!c.stop_revocations_proven_at||c.stop_roster_digest!==rosterDigest(rows))return false;
+ const proof=await q<RevocationRecord>('select participant_id,cutoff_epoch,confirmed_at from go_live_provider_revocations where room_id=$1 order by participant_id',[exact.roomId]);
+ return proof.length===rows.length&&proof.every(p=>rows.some(r=>r.participant_id===p.participant_id&&Number(p.cutoff_epoch??0)>Number(r.last_minted_nbf??0)))&&status.revocationDigest===revokeDigest(proof);
+}
+async function stopCycle(tx:LiveTransaction,job:Job,provider:LiveWatchdogProvider,clock:()=>Date,policy:boolean,sentinel?:LiveSentinelControl){
+ const id=job.room!.id,exact=descriptor(job.room!,job.control!);
+ // Canonical STOPPING already prevents signing. Independently fence sentinel
+ // signing before accepting any closure, including autonomous sentinel stops.
+ let independent:LiveSentinelStatus|null=null;
+ try{
+  if(sentinel?.isolation==='verified-fixture'){
+   await bounded(()=>sentinel.requestStop(exact));
+   independent=await bounded(()=>sentinel.status(exact));
+  }
+ }catch{}
  const target=await fenced(tx,job,clock,async(q,n)=>{
-  const r=await getRoom(q);
-  if(!r||r.id!==id||r.status!=='stopping')return null;
-  const rows=await admissions(q,id);
-  const already=await q<{participant_id:string}>('select participant_id from go_live_provider_revocations where room_id=$1 and confirmed_at>$2',[id,iso(n-30_000)]);
-  const confirmed=new Set(already.map(r=>r.participant_id));
-  return {at:iso(n),ids:rows.map(a=>a.id).filter(a=>isLiveId(a)&&!confirmed.has(a)).slice(0,LIVE_PILOT.maxParticipants)};
+  const r=await getRoom(q);if(!r||r.id!==id||r.status!=='stopping')return null;
+  const rows=await stopRoster(q,id,n),digest=rosterDigest(rows),c=await getControl(q,id);
+  if(c.stop_roster_digest!==digest){
+   await q('update go_live_room_control set stop_roster_digest=$2,stop_revocations_proven_at=null,stop_delete_ack_at=null,stop_first_absence_at=null,sentinel_close_ack_at=null,sentinel_no_arm_proven_at=null where room_id=$1',[id,digest]);
+   await q('delete from go_live_provider_revocations where room_id=$1',[id]);
+  }
+  const prior=await getControl(q,id);
+  // A separately authenticated sentinel can have already revoked/deleted this
+  // exact room. Import only a complete exact roster proof, not absence alone.
+  if(policy&&sentinelProof(independent,exact,rows,n)&&!prior.stop_delete_ack_at&&(!prior.stop_proof_invalidated_at||independent!.deleteAckMs!>dateMs(prior.stop_proof_invalidated_at))){
+   for(const v of independent!.revocations!)if(rows.some(x=>x.participant_id===v.participantId))await q(`insert into go_live_provider_revocations(room_id,participant_id,confirmed_at,cutoff_epoch) values($1,$2,$3,$4) on conflict(room_id,participant_id) do update set confirmed_at=excluded.confirmed_at,cutoff_epoch=excluded.cutoff_epoch`,[id,v.participantId,iso(v.confirmedAtMs),Math.floor(v.cutoffMs/1000)]);
+   await q('update go_live_room_control set stop_revocations_proven_at=$2,stop_delete_ack_at=$2,stop_first_absence_at=$3 where room_id=$1',[id,iso(independent!.deleteAckMs!),iso(independent!.absenceFirstMs!)]);
+  }
+  const state=await getControl(q,id);
+  if(!state.sentinel_arm_started_at&&state.phase==='new'&&rows.length===0)await q('update go_live_room_control set sentinel_no_arm_proven_at=coalesce(sentinel_no_arm_proven_at,$2) where room_id=$1',[id,iso(n)]);
+  const records=await q<{participant_id:string;cutoff_epoch:string|null;confirmed_at:string}>('select participant_id,cutoff_epoch,confirmed_at from go_live_provider_revocations where room_id=$1',[id]);
+  // If deletion acknowledgement is durable for the same roster, its prior
+  // successful revocation proofs need not be renewed while observing absence.
+  const confirmed=new Set(records.filter(p=>rows.some(row=>row.participant_id===p.participant_id&&Number(p.cutoff_epoch??0)>Number(row.last_minted_nbf??0))&&(!!state.stop_delete_ack_at||dateMs(p.confirmed_at)>n-REVOKE_PROOF_MS)).map(p=>p.participant_id));
+  const cutoff=Math.max(Math.floor(n/1000)+10,maxNbf(rows)+1);
+  const canRevoke=Number.isSafeInteger(cutoff)&&cutoff<=Math.floor(n/1000)+45&&rows.length<=LIVE_PILOT.maxParticipants&&rows.every(x=>isLiveId(x.participant_id));
+  return {rows,digest,ids:rows.filter(a=>!confirmed.has(a.participant_id)).map(a=>a.participant_id),cutoff,canRevoke,deleteAck:state.stop_delete_ack_at,independentAck:state.sentinel_close_ack_at,noArm:!state.sentinel_arm_started_at&&state.phase==='new'&&rows.length===0};
  });
  if(!target)return 'lease_lost';
- // Remove all exact admitted identities (including disconnected participants).
- // Parallel bounded calls, then delete entire room even after partial failure.
- // A request timeout must not prevent promptly attempting room-wide deletion.
- const cutoff=new Date(new Date(target.at).getTime()+1000);
+ const wait=async()=>await fenced(tx,job,clock,async(q,n)=>{await q('update go_live_room_control set retry_after=$2 where room_id=$1',[id,iso(n+LIVE_WORKER_RETRY_MS)]);await release(q,n,false);return 'stopping' as const;})??'lease_lost';
+ if(!target.canRevoke)return wait();
+ // Normal authoritative sentinel is already stopping. Do not compete for
+ // revocations or DeleteRoom; import its exact authenticated closure proof.
+ if(!target.deleteAck&&!target.noArm&&sameLiveSentinelRoom(independent,exact)&&(independent?.state==='armed'||independent?.state==='stopping'))return wait();
+ // Explicitly revoke ALL exact potentially issued identities before deletion.
+ // A partial/timeout/refusal leaves STOPPING with roster and quota intact.
+ const cutoff=new Date(target.cutoff*1000);
  const removed=await Promise.all(target.ids.map(async participantId=>{
   try{await bounded(()=>provider.revokeParticipant(id,participantId,cutoff));return participantId;}catch{return null;}
  }));
- const canDelete=await fenced(tx,job,clock,async(q,n)=>{
-  for(const participantId of removed)if(participantId)await q(`insert into go_live_provider_revocations(room_id,participant_id,confirmed_at) values($1,$2,$3) on conflict(room_id,participant_id) do update set confirmed_at=excluded.confirmed_at`,[id,participantId,iso(n)]);
+ const readyDelete=await fenced(tx,job,clock,async(q,n)=>{
+  const r=await getRoom(q),rows=await stopRoster(q,id,n);
+  if(r?.id!==id||r.status!=='stopping'||rosterDigest(rows)!==target.digest)return false;
+  for(const participantId of removed)if(participantId)await q(`insert into go_live_provider_revocations(room_id,participant_id,confirmed_at,cutoff_epoch) values($1,$2,$3,$4) on conflict(room_id,participant_id) do update set confirmed_at=excluded.confirmed_at,cutoff_epoch=excluded.cutoff_epoch`,[id,participantId,iso(n),target.cutoff]);
+  const state=await getControl(q,id),proof=await q<{participant_id:string;cutoff_epoch:string|null;confirmed_at:string}>('select participant_id,cutoff_epoch,confirmed_at from go_live_provider_revocations where room_id=$1',[id]);
+  const complete=rows.every(row=>proof.some(p=>p.participant_id===row.participant_id&&Number(p.cutoff_epoch??0)>Number(row.last_minted_nbf??0)&&(!!state.stop_delete_ack_at||dateMs(p.confirmed_at)>n-REVOKE_PROOF_MS)));
+  if(!complete)return false;
+  if(!state.stop_revocations_proven_at)await q('update go_live_room_control set stop_revocations_proven_at=$2 where room_id=$1',[id,iso(n)]);
   return true;
  });
- if(!canDelete)return 'lease_lost';
- try{await bounded(()=>provider.deleteRoom(id));}catch{}
- let absent=false;try{absent=await bounded(()=>provider.inspectRoom(id))===null;}catch{}
- return (await fenced(tx,job,clock,async(q,n)=>{
+ if(readyDelete===null)return 'lease_lost';
+ if(!readyDelete)return wait();
+ if(!target.deleteAck&&!target.noArm&&sameLiveSentinelRoom(independent,exact)&&(independent?.state==='armed'||independent?.state==='stopping'||independent?.state==='closed'))return wait();
+ if(!target.deleteAck&&!target.noArm){
+  let ack=false;try{await bounded(()=>provider.deleteRoom(id));ack=true;}catch{}
+  if(!ack)return wait();
+  const saved=await fenced(tx,job,clock,async(q,n)=>{const c=await getControl(q,id);if(c.stop_roster_digest!==target.digest||!c.stop_revocations_proven_at)return false;await q('update go_live_room_control set stop_delete_ack_at=$2,stop_first_absence_at=null where room_id=$1',[id,iso(n)]);return true;});
+  if(!saved)return 'lease_lost';
+ }
+ let absence:'absent'|'present'|'unknown'='unknown';
+ try{absence=await bounded(()=>provider.inspectRoom(id))===null?'absent':'present';}catch{}
+ const observed=await fenced(tx,job,clock,async(q,n)=>{
   const r=await getRoom(q),c=await getControl(q,id);
-  // Create timeout/crash is ambiguous: a late create might still arrive. A
-  // successful list returning no room does not resolve that uncertainty.
-  if(!r||r.id!==id||r.status!=='stopping'||!absent||!policy||provider.isolation!=='verified-fixture'||c.phase==='creating'){
-   await q('update go_live_room_control set retry_after=$2 where room_id=$1',[id,iso(n+LIVE_WORKER_RETRY_MS)]);
-   await release(q,n,false);return 'stopping';
+  if(r?.id!==id||r.status!=='stopping'||c.stop_roster_digest!==target.digest||(!c.stop_delete_ack_at&&!c.sentinel_no_arm_proven_at)||!c.stop_revocations_proven_at)return false;
+  if(absence!=='absent'){
+   // Explicit contradictory observation invalidates previous delete/revoke
+   // proof; unknown never upgrades state. Retry exact revocations before delete.
+   if(absence==='present'){
+    await q('update go_live_room_control set stop_revocations_proven_at=null,stop_delete_ack_at=null,stop_first_absence_at=null,sentinel_close_ack_at=null,sentinel_no_arm_proven_at=null,stop_proof_invalidated_at=$2 where room_id=$1',[id,iso(n)]);
+    await q('delete from go_live_provider_revocations where room_id=$1',[id]);
+   }else await q('update go_live_room_control set stop_first_absence_at=null where room_id=$1',[id]);
+   return false;
   }
-  // Verified project denies automatic room creation; tokens have no roomCreate
-  // grant. A room confirmed absent cannot be re-created by old join tokens.
-  // Name is immutable and the worker never creates it again. Individual
-  // revocation RPCs may fail after deletion; absence+verified isolation
-  // resolves all identities. Never claim individual RPC success from absence.
+  if(!c.stop_first_absence_at){await q('update go_live_room_control set stop_first_absence_at=$2 where room_id=$1',[id,iso(n)]);return false;}
+  // Two successful observations separated by a conservative propagation guard
+  // are additional evidence, not isolation proof or hard guarantee.
+  return n-dateMs(c.stop_first_absence_at)>=LIVE_CLOSE_PROPAGATION_MS&&policy&&provider.isolation==='verified-fixture'&&sentinel?.isolation==='verified-fixture'&&c.phase!=='creating';
+ });
+ if(observed===null)return 'lease_lost';
+ if(!observed)return wait();
+ // Independent sentinel must also close and explicitly acknowledge its own
+ // exact descriptor. No canonical reuse on a failed/ambiguous handshake.
+ if(!target.independentAck&&!target.noArm){
+  let status:LiveSentinelStatus|null=null,ack=false;
+  try{if(sentinel?.isolation==='verified-fixture'){
+   status=await bounded(()=>sentinel.status(exact));
+   const exactProof=await fenced(tx,job,clock,async(q,n)=>sentinelProof(status,exact,target.rows,n)||await retiredProof(q,status,exact,target.rows,n));
+   if(exactProof)ack=await bounded(()=>sentinel.acknowledgeClosed(exact));
+  }}catch{}
+  if(!ack)return wait();
+  const saved=await fenced(tx,job,clock,async(q,n)=>{const c=await getControl(q,id);if(c.stop_roster_digest!==target.digest||!c.stop_first_absence_at)return false;await q('update go_live_room_control set sentinel_close_ack_at=$2 where room_id=$1',[id,iso(n)]);return true;});
+  if(!saved)return 'lease_lost';
+ }
+ return (await fenced(tx,job,clock,async(q,n)=>{
+  const r=await getRoom(q),c=await getControl(q,id),rows=await stopRoster(q,id,n);
+  if(r?.id!==id||r.status!=='stopping'||c.phase==='creating'||!policy||provider.isolation!=='verified-fixture'||sentinel?.isolation!=='verified-fixture'||rosterDigest(rows)!==target.digest||!c.stop_revocations_proven_at||(!c.stop_delete_ack_at&&!c.sentinel_no_arm_proven_at)||!c.stop_first_absence_at||(!c.sentinel_close_ack_at&&!(c.sentinel_no_arm_proven_at&&c.phase==='new'&&!c.sentinel_arm_started_at&&rows.length===0))||n-dateMs(c.stop_first_absence_at)<LIVE_CLOSE_PROPAGATION_MS){
+   await q('update go_live_room_control set retry_after=$2 where room_id=$1',[id,iso(n+LIVE_WORKER_RETRY_MS)]);await release(q,n,false);return 'stopping';
+  }
+  // Set both proof records before scrubbing specifically guarded opaque roster.
   await q("update go_live_rooms set status='closed',host_id=null,host_session_id=null,creator_generation=null,topic='Closed live room' where id=$1 and status='stopping'",[id]);
+  await q("update go_live_room_control set phase='closed',create_attempt_id=null,created_at=null,retry_after=null,close_verified_at=$2,sentinel_heartbeat_until=null where room_id=$1",[id,iso(n)]);
+  await q('delete from go_live_issued_participants where room_id=$1',[id]);
   await q('delete from go_live_admissions where room_id=$1',[id]);
   await q('delete from go_live_guest_grant where room_id=$1',[id]);
   await q('delete from go_live_provider_revocations where room_id=$1',[id]);
   await retireClosedLiveDiscussionLocked(q);
-  await q("update go_live_room_control set phase='closed',create_attempt_id=null,created_at=null,retry_after=null,close_verified_at=$2 where room_id=$1",[id,iso(n)]);
-  // No admission until a NEW independent healthy poll.
   await release(q,n,false);return 'closed';
  }))??'lease_lost';
 }
@@ -312,7 +447,7 @@ async function stopCycle(tx:LiveTransaction,job:Job,provider:LiveWatchdogProvide
  * restarts on error; lease/heartbeat survives termination and blocks admission.
  * A normal shutdown durably requests stop and attempts one fenced cleanup.
  */
-export async function runLiveWatchdogLoop(input:{transaction:LiveTransaction;provider:LiveWatchdogProvider;workerId:string;signal:AbortSignal;clock?:()=>Date;onResult?:(result:Awaited<ReturnType<typeof runLiveWatchdogCycle>>)=>void}){
+export async function runLiveWatchdogLoop(input:{transaction:LiveTransaction;provider:LiveWatchdogProvider;workerId:string;sentinel?:LiveSentinelControl;signal:AbortSignal;clock?:()=>Date;onResult?:(result:Awaited<ReturnType<typeof runLiveWatchdogCycle>>)=>void}){
  const clock=input.clock??(()=>new Date());
  const wait=()=>new Promise<void>(resolve=>{
   if(input.signal.aborted){resolve();return;}

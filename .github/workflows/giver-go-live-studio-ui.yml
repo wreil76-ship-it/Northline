@@ -2,6 +2,7 @@ name: Giv’er Go Live studio UI
 on:
   pull_request:
     paths:
+      - 'migrations/130*'
       - 'src/components/GoLiveStudio*'
       - 'src/lib/go-live-studio-*.ts'
       - 'scripts/verify-go-live-studio.mjs'

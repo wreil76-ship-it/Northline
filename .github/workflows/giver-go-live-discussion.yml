@@ -2,6 +2,7 @@ name: Giv’er Live discussion and moderation
 on:
   pull_request:
     paths:
+      - 'migrations/130*'
       - 'migrations/127_go_live_discussion_reports.sql'
       - 'migrations/128_go_live_selected_safeguarding.sql'
       - 'src/app/api/account/**'

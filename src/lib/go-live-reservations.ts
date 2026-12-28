@@ -2,6 +2,8 @@ import type {SqlQuery} from './db';
 import {LIVE_PILOT,normalizeLiveTopic,reservationWindow,isLiveId} from './go-live-policy';
 import {sessionExpired} from './limits';
 import {liveWatchdogHealthyInTransaction} from './go-live-worker-health';
+import {ensureLiveIssuedIdentityLocked,liveIssuedRosterConsistentLocked} from './go-live-issuance';
+import {requestLiveRoomStopInTransaction} from './go-live-watchdog';
 import {detectPii} from './pii';
 import {publicationSafetyProblem} from './publication-safety';
 import {approvedPodcastCreatorGeneration,type PodcastUploadIdentity} from './podcast-creators';
@@ -61,7 +63,7 @@ async function liveRoomForAdmission(query:SqlQuery, id:string, now:Date){
  await query('select id from child_safety_hold_gate where id=1 for update');
  const guard=(await query<{paused:boolean}>('select paused from go_live_pilot_guard where singleton=true for update'))[0];
  if(!guard||guard.paused||!await liveWatchdogHealthyInTransaction(query,now))return null;
- return (await query<{id:string;host_id:string|null;host_session_id:string|null;creator_generation:string|null;deadline_at:string;status:string}>(`select r.id,r.host_id,r.host_session_id,r.creator_generation,r.deadline_at,r.status from go_live_rooms r join go_live_room_control c on c.room_id=r.id where r.id=$1 and r.status='running' and c.phase='open' and r.deadline_at>$2`,[id,now.toISOString()]))[0]??null;
+ return (await query<{id:string;host_id:string|null;host_session_id:string|null;creator_generation:string|null;deadline_at:string;status:string}>(`select r.id,r.host_id,r.host_session_id,r.creator_generation,r.deadline_at,r.status from go_live_rooms r join go_live_room_control c on c.room_id=r.id where r.id=$1 and r.status='running' and c.phase='open' and c.sentinel_created_ack_at is not null and c.sentinel_heartbeat_until>$2 and r.deadline_at>$2`,[id,now.toISOString()]))[0]??null;
 }
 /** Only the authenticated host can grant a single guest in a running room.
  * A guest already admitted as audience must leave and join a later room: no
@@ -84,6 +86,7 @@ export async function approveLiveGuestInTransaction(query:SqlQuery, input:{roomI
 export async function admitLiveParticipantInTransaction(query:SqlQuery, input:{roomId:string;userId:string;sessionId:string}, now:Date){
  const room=await liveRoomForAdmission(query,input.roomId,now);
  if(!room?.host_id || !room.host_session_id || !room.creator_generation || !await activeLiveSession(query,input.userId,input.sessionId,now))return null;
+ if(!await liveIssuedRosterConsistentLocked(query,room.id)){await requestLiveRoomStopInTransaction(query,room.id,now);return null;}
  const host=(await query<PodcastUploadIdentity>("select id,handle,age_band,visibility,role,suspended from users where id=$1 for share",[room.host_id]))[0];
  if(!host || await approvedPodcastCreatorGeneration(query,host)!==room.creator_generation || await liveConflict(query,room.id,input.userId))return null;
  const guest=(await query<{guest_id:string|null}>('select guest_id from go_live_guest_grant where room_id=$1',[room.id]))[0];
@@ -100,11 +103,15 @@ export async function admitLiveParticipantInTransaction(query:SqlQuery, input:{r
  if(remainingSeconds<1)return null;
  if(previous){
   if((await query('select participant_id from go_live_participant_leave_intents where room_id=$1 and participant_id=$2',[room.id,previous.id])).length)return null;
-  return previous.session_id===input.sessionId&&previous.role===role?{roomId:room.id,participantId:previous.id,role,remainingSeconds}:null;
+  if(previous.session_id!==input.sessionId||previous.role!==role)return null;
+  await ensureLiveIssuedIdentityLocked(query,room.id,previous.id,now);
+  return {roomId:room.id,participantId:previous.id,role,remainingSeconds};
  }
  const counts=(await query<{total:number;audience:number}>("select count(*)::int as total,count(*) filter(where role='audience')::int as audience from go_live_admissions where room_id=$1",[room.id]))[0];
- if(!counts||counts.total>=LIVE_PILOT.maxParticipants||(role==='audience'&&counts.audience>=LIVE_PILOT.listeners))return null;
+ const [issued]=await query<{total:number}>('select count(*)::int total from go_live_issued_participants where room_id=$1',[room.id]);
+ if(!issued||issued.total>=LIVE_PILOT.maxParticipants||!counts||counts.total>=LIVE_PILOT.maxParticipants||(role==='audience'&&counts.audience>=LIVE_PILOT.listeners))return null;
  const created=(await query<{id:string}>('insert into go_live_admissions(room_id,user_id,session_id,role) values($1,$2,$3,$4) returning id',[room.id,input.userId,input.sessionId,role]))[0];
  if(!created)throw Error('Admission insert failed');
+ await ensureLiveIssuedIdentityLocked(query,room.id,created.id,now);
  return {roomId:room.id,participantId:created.id,role,remainingSeconds};
 }
