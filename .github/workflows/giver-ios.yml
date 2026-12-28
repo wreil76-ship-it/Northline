@@ -71,7 +71,7 @@ jobs:
           xcrun simctl status_bar "$device" override --time "9:41" --dataNetwork wifi --wifiMode active --wifiBars 3 --cellularMode active --cellularBars 4 --batteryState discharging --batteryLevel 100
           sleep 25
           xcrun simctl install "$device" "$RUNNER_TEMP/GiverPreviewBuild/Build/Products/Debug-iphonesimulator/Giver.app"
-      - name: Required medium iPhone native UI suite (16 actual tests)
+      - name: Required medium iPhone native UI suite (17 actual tests)
         timeout-minutes: 12
         run: |
           set -euo pipefail
@@ -81,7 +81,7 @@ jobs:
             -derivedDataPath "$RUNNER_TEMP/GiverPreviewBuild" -configuration Debug \
             -parallel-testing-enabled NO -only-testing:GiverUITests/ProfileEditorUITests CODE_SIGNING_ALLOWED=NO test \
             | tee "$RUNNER_TEMP/GiverRequiredUI.log"
-          grep -F "Executed 16 tests, with 0 failures" "$RUNNER_TEMP/GiverRequiredUI.log"
+          grep -F "Executed 17 tests, with 0 failures" "$RUNNER_TEMP/GiverRequiredUI.log"
       - name: Clean up required medium simulator (mandatory)
         if: always()
         timeout-minutes: 3
