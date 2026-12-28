@@ -194,7 +194,15 @@ final class ProfileEditorUITests: XCTestCase {
         for _ in 0..<3 where !approve.isHittable { app.swipeUp() }
         XCTAssertTrue(approve.isHittable)
         approve.tap()
-        XCTAssertTrue(app.staticTexts["Follow request approved."].waitForExistence(timeout:15))
+        let result = app.staticTexts["follow-request-result"].firstMatch
+        if !result.waitForExistence(timeout:15) {
+            // Form rows can move as the approved request disappears. Reveal
+            // the stable result at the top of that section before asserting.
+            app.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.36))
+                .press(forDuration:0.08,thenDragTo:app.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.56)))
+        }
+        XCTAssertTrue(result.waitForExistence(timeout:10))
+        XCTAssertEqual(result.label,"Follow request approved.")
         XCTAssertFalse(approve.exists)
     }
     @MainActor func testJukeboxManualApplePlayerStaysVisibleWithDiscussionAndPresence() {
@@ -250,19 +258,32 @@ final class ProfileEditorUITests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = ["--giver-preview","--giver-preview-photo-gallery"]
         app.launch()
-        let second=app.buttons["gallery-thumbnail-2"].firstMatch
+        let thumbnails = (1...4).map { app.buttons["gallery-thumbnail-\($0)"].firstMatch }
+        let second = thumbnails[1]
         XCTAssertTrue(second.waitForExistence(timeout:20))
-        if !second.isHittable { app.swipeUp() }
-        XCTAssertTrue(second.isHittable)
-        // All four image buttons must finish loading before measuring layout.
-        let fourth=app.buttons["gallery-thumbnail-4"].firstMatch
-        if !fourth.isHittable {
-            app.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.78))
-                .press(forDuration:0.08,thenDragTo:app.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.48)))
+        // A lazy second row may not be instantiated yet, or its activation
+        // point may be invalid before scrolling. Never query isHittable on an
+        // unrealized cell. Scroll in short increments using real geometry so
+        // all four authorized image buttons settle in the visible feed.
+        let viewport = app.frame.insetBy(dx: 0, dy: 64)
+        func visible(_ element: XCUIElement) -> Bool {
+            guard element.exists else { return false }
+            let frame = element.frame
+            return !frame.isEmpty && viewport.intersects(frame)
         }
-        for index in 1...4 {
-            XCTAssertTrue(app.buttons["gallery-thumbnail-\(index)"].firstMatch.waitForExistence(timeout:10))
+        var allVisible = false
+        for _ in 0..<12 {
+            if thumbnails.allSatisfy(visible) { allVisible = true; break }
+            if !visible(second) || second.frame.minY > viewport.minY + viewport.height * 0.26 {
+                app.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.78))
+                    .press(forDuration:0.08,thenDragTo:app.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.63)))
+            }
+            RunLoop.current.run(until:Date().addingTimeInterval(0.4))
         }
+        for thumbnail in thumbnails {
+            XCTAssertTrue(thumbnail.waitForExistence(timeout:10))
+        }
+        XCTAssertTrue(allVisible || thumbnails.allSatisfy(visible), "All four loaded thumbnails must be visible before measuring the feed.")
         XCTAssertTrue(second.isHittable)
         var stable=false
         for _ in 0..<12 {

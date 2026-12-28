@@ -524,7 +524,45 @@ struct GiverHome: View {
         _selectedCanadaOnly = State(initialValue: startingDiscovery.canadaOnly)
     }
 
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
     var body: some View {
+        Group {
+            // The idiom is constant for the process. Preserve the original
+            // iPhone hierarchy and measurement; only native iPad windows adapt.
+            if UIDevice.current.userInterfaceIdiom == .pad { tabletHome }
+            else { phoneHome }
+        }
+        .background(GiverColors.bg)
+        .preferredColorScheme(light ? .light : .dark)
+        .sheet(isPresented: $profile) {
+            NavigationStack { ProfileScreen(model: model, member: member).toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Done") { profile = false } }
+            } }
+        }
+        .task(id: phase) {
+            guard phase == .active else { return }
+            await push.refresh(api: model.api, memberId: member.id)
+        }
+        .onChange(of: push.destination, initial: true) { _, destination in
+            guard let destination else { return }
+            push.destination = nil
+            if destination == "dm" { section = .messages }
+            else if destination == "reply" || destination == "radar" { section = .alerts }
+            else if destination == "follower" { profile = true }
+        }
+        .onDisappear { push.detach(member.id) }
+        .task(id: phase) {
+            guard phase == .active else { return }
+            // Give the visible screen's initial request the head start.
+            do { try await Task.sleep(for: .seconds(1)) } catch { return }
+            while !Task.isCancelled {
+                await refreshBadges()
+                do { try await Task.sleep(for: .seconds(15)) } catch { return }
+            }
+        }
+    }
+    private var phoneHome: some View {
         VStack(spacing: 0) {
             HStack(spacing: 8) {
                 if section != .home {
@@ -604,35 +642,163 @@ struct GiverHome: View {
                 }.padding(.horizontal, 4)
             }.background(GiverColors.panel)
         }
-        .background(GiverColors.bg)
-        .preferredColorScheme(light ? .light : .dark)
-        .sheet(isPresented: $profile) {
-            NavigationStack { ProfileScreen(model: model, member: member).toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Done") { profile = false } }
-            } }
-        }
-        .task(id: phase) {
-            guard phase == .active else { return }
-            await push.refresh(api: model.api, memberId: member.id)
-        }
-        .onChange(of: push.destination, initial: true) { _, destination in
-            guard let destination else { return }
-            push.destination = nil
-            if destination == "dm" { section = .messages }
-            else if destination == "reply" || destination == "radar" { section = .alerts }
-            else if destination == "follower" { profile = true }
-        }
-        .onDisappear { push.detach(member.id) }
-        .task(id: phase) {
-            guard phase == .active else { return }
-            // Give the visible screen's initial request the head start.
-            do { try await Task.sleep(for: .seconds(1)) } catch { return }
-            while !Task.isCancelled {
-                await refreshBadges()
-                do { try await Task.sleep(for: .seconds(15)) } catch { return }
+    }
+
+    private var tabletHome: some View {
+        GeometryReader { viewport in
+            let layout = GiverTabletLayout(isPad: true, width: viewport.size.width,
+                                           accessibilityText: dynamicTypeSize.isAccessibilitySize)
+            HStack(spacing: 0) {
+                if layout.usesSidebar {
+                    tabletSidebar.frame(width: layout.sidebarWidth)
+                    Divider().overlay(GiverColors.line)
+                }
+                // Keep this NavigationStack in the same structural position while the
+                // window resizes or rotates. Only deliberate section changes reset it.
+                VStack(spacing: 0) {
+                    HStack(spacing: 8) {
+                        if section != .home {
+                            Button { section = .home } label: {
+                                HStack(spacing: 7) {
+                                    Image("GiverMark").resizable().scaledToFit().frame(width: 32, height: 32)
+                                    Text("Giv’er").font(.system(size: 23, weight: .semibold, design: .serif))
+                                        .lineLimit(1).minimumScaleFactor(0.65)
+                                }.foregroundStyle(GiverColors.ink)
+                            }.buttonStyle(.plain).accessibilityLabel("Giv’er Home")
+                        }
+                        Spacer()
+                        Button { profile = true } label: {
+                            MemberAvatar(api: model.api, name: member.displayName, path: member.avatarUrl, color: member.avatarColor, size: 32)
+                        }.accessibilityLabel("Your profile")
+                        Button { light.toggle() } label: { GiverPill(title: light ? "Dark" : "Light", selected: false) }
+                        Button {
+                            signingOut = true
+                            Task {
+                                defer { signingOut = false }
+                                do { NativePushCoordinator.shared.beginSignOut(member.id); try await model.api.signOut(); model.member = nil }
+                                catch { model.present(error) }
+                            }
+                        } label: { GiverPill(title: "Sign out", selected: false) }.disabled(signingOut)
+                    }.padding(.horizontal, 12).padding(.vertical, 5)
+                        .background(GiverColors.panel)
+                    Divider().overlay(GiverColors.line)
+                    NavigationStack {
+                        Group {
+                            switch section {
+                            case .home: FeedScreen(model: model, member: member, tab: $selectedFeed, canadaOnly: $selectedCanadaOnly, autoplayAllowed: !profile)
+                            case .search: SearchScreen(model: model, member: member)
+                            case .messages: MessagesScreen(model: model, didRead: { Task { await refreshBadges() } })
+                            case .alerts: AlertsScreen(model: model, member: member, didRead: { Task { await refreshBadges() } })
+                            case .saved: SavedScreen(model: model, member: member)
+                            case .safety: SafetyScreen(model: model)
+                            case .privacy:
+                                #if DEBUG
+                                if ProcessInfo.processInfo.arguments.contains("--giver-preview-admin") && member.isAdmin == true {
+                                    AdminScreen(model: model)
+                                } else {
+                                    AccountScreen(model: model, member: member)
+                                }
+                                #else
+                                AccountScreen(model: model, member: member)
+                                #endif
+                            case .modTools: ModerationScreen(model: model)
+                            }
+                        }.background(GiverColors.bg)
+                    }.id(section)
+                        .frame(maxWidth: layout.readingWidth)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    if !layout.usesSidebar {
+                        Divider().overlay(GiverColors.line)
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 0) {
+                                ForEach(MainArea.allCases.filter { $0 != .modTools || member.canModerate }) { item in
+                                    let n = item == .alerts ? alerts : (item == .messages ? messages : 0)
+                                    Button { section = item } label: {
+                                        HStack(spacing: 3) {
+                                            if let icon = item.navigationIcon {
+                                                Image(systemName: icon)
+                                                    .font(.system(size: 19, weight: .semibold))
+                                                    .accessibilityHidden(true)
+                                            } else {
+                                                Text(item.rawValue).font(.caption.weight(.semibold))
+                                            }
+                                            if n > 0 {
+                                                Text(n > 99 ? "99+" : String(n)).font(.caption2.bold())
+                                                    .padding(4).foregroundStyle(.white)
+                                                    .background(GiverColors.accent, in: Capsule())
+                                            }
+                                        }.foregroundStyle(section == item ? GiverColors.accent : GiverColors.muted)
+                                            .padding(.horizontal, 10).frame(minWidth: 44, minHeight: 48)
+                                    }.buttonStyle(.plain)
+                                        .accessibilityLabel(Text(item.rawValue))
+                                        .accessibilityValue(Text(n > 0 ? "\(n) unread" : ""))
+                                        .accessibilityAddTraits(section == item ? .isSelected : [])
+                                }
+                            }.padding(.horizontal, 4)
+                        }.background(GiverColors.panel)
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
+
+    private var tabletSidebar: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 8) {
+                    Image("GiverMark").resizable().scaledToFit().frame(width: 36, height: 36)
+                        .accessibilityHidden(true)
+                    Text("Giv’er").font(.system(.title2, design: .serif).weight(.semibold))
+                        .accessibilityIdentifier("tablet-navigation-heading")
+                }
+                .padding(.bottom, 18)
+                ForEach(MainArea.allCases.filter { $0 != .modTools || member.canModerate }) { item in
+                    let n = item == .alerts ? alerts : (item == .messages ? messages : 0)
+                    Button { section = item } label: {
+                        HStack(spacing: 10) {
+                            Image(systemName: tabletIcon(item))
+                                .font(.body.weight(.semibold))
+                                .frame(minWidth: 22).accessibilityHidden(true)
+                            Text(item.rawValue).font(.body.weight(section == item ? .semibold : .regular))
+                            Spacer(minLength: 4)
+                            if n > 0 {
+                                Text(n > 99 ? "99+" : String(n)).font(.caption2.bold())
+                                    .padding(5).foregroundStyle(.white)
+                                    .background(GiverColors.accent, in: Capsule())
+                            }
+                        }
+                        .foregroundStyle(section == item ? GiverColors.accent : GiverColors.ink)
+                        .padding(.horizontal, 12).padding(.vertical, 8)
+                        .frame(minHeight: 48)
+                        .background(section == item ? GiverColors.soft : Color.clear,
+                                    in: RoundedRectangle(cornerRadius: 12))
+                        .contentShape(Rectangle())
+                    }.buttonStyle(.plain)
+                        .accessibilityLabel(Text(item.rawValue))
+                        .accessibilityValue(Text(n > 0 ? "\(n) unread" : ""))
+                        .accessibilityAddTraits(section == item ? .isSelected : [])
+                }
+            }
+            .padding(16)
+        }
+        .frame(maxHeight: .infinity, alignment: .top)
+        .background(GiverColors.panel)
+    }
+    private func tabletIcon(_ item: MainArea) -> String {
+        switch item {
+        case .home: return "house"
+        case .search: return "magnifyingglass"
+        case .messages: return "envelope"
+        case .alerts: return "flame"
+        case .saved: return "bookmark"
+        case .safety: return "shield"
+        case .privacy: return "lock"
+        case .modTools: return "checkmark.shield"
+        }
+    }
+
     private func refreshBadges() async {
         async let nextAlerts = try? model.api.alertCount()
         async let nextMessages = try? model.api.dmCount()
@@ -824,15 +990,30 @@ struct PhotoGallery: View {
     }
     var body: some View {
         if available {
-            LazyVGrid(columns:[GridItem(.flexible(),spacing:4),GridItem(.flexible(),spacing:4)],spacing:4) {
-                ForEach(ids.indices,id:\.self) { index in
-                    PhotoAttachment(api:model.api,id:ids[index],
-                                    galleryLabel:"Open photo \(index + 1) of \(ids.count)",
-                                    galleryButtonID:"gallery-thumbnail-\(index + 1)",
-                                    onEnlarge:{ openAt(index) })
-                        .frame(maxWidth:.infinity,maxHeight:180)
+            // At most four reviewed thumbnails in this visible post. A small
+            // non-lazy grid keeps both rows and their hit targets stable while
+            // image data arrives. Reserve the same bounded cell height for
+            // loading, loaded and unavailable thumbnails: no feed jump.
+            Grid(horizontalSpacing:4,verticalSpacing:4) {
+                ForEach(0..<((ids.count + 1) / 2),id:\.self) { row in
+                    GridRow {
+                        ForEach(0..<2,id:\.self) { column in
+                            let index = row * 2 + column
+                            if ids.indices.contains(index) {
+                                PhotoAttachment(api:model.api,id:ids[index],
+                                                galleryLabel:"Open photo \(index + 1) of \(ids.count)",
+                                                galleryButtonID:"gallery-thumbnail-\(index + 1)",
+                                                onEnlarge:{ openAt(index) })
+                                    .frame(maxWidth:.infinity)
+                                    .frame(height:180)
+                            } else {
+                                Color.clear.frame(maxWidth:.infinity).frame(height:180)
+                                    .accessibilityHidden(true)
+                            }
+                        }
+                    }
                 }
-            }
+            }.frame(maxWidth:.infinity)
             .fullScreenCover(item:$open) { request in
                 FullScreenGallery(model:model,selection:request.selection,viewerID:request.viewerID,
                                   sourcePostID:sourcePostID,close:{open = nil})
@@ -3673,6 +3854,10 @@ private struct NativePrivacyPreferencesPanel: View {
             Button("Reload privacy settings") { Task { await load() } }.disabled(loading || busy)
         }.disabled(!eligible || busy)
         Section("Follow requests") {
+            if let requestNotice {
+                Text(requestNotice).font(.caption).foregroundStyle(GiverColors.muted)
+                    .accessibilityIdentifier("follow-request-result")
+            }
             if let requests {
                 if requests.isEmpty { Text("No pending follow requests.").font(.caption).foregroundStyle(GiverColors.muted) }
                 ForEach(requests) { request in
@@ -3689,7 +3874,6 @@ private struct NativePrivacyPreferencesPanel: View {
                 }
             } else if loading { ProgressView("Loading follow requests…") }
             else { Text("Follow requests are unavailable.").font(.caption) }
-            if let requestNotice { Text(requestNotice).font(.caption).foregroundStyle(GiverColors.muted) }
             Button("Refresh follow requests") { Task { await loadRequests() } }.disabled(loading || busy)
         }.disabled(!eligible || busy)
         }
@@ -3743,7 +3927,9 @@ private struct NativePrivacyPreferencesPanel: View {
                 try await model.api.resolveFollowRequest(member.id,handle:request.handle,approve:approve)
                 guard eligible, !Task.isCancelled else { return }
                 requests?.removeAll { $0.handle == request.handle }
-                requestNotice = approve ? "Follow request approved." : "Follow request denied."
+                let result = approve ? "Follow request approved." : "Follow request denied."
+                requestNotice = result
+                UIAccessibility.post(notification:.announcement,argument:result)
             } catch { if eligible, !Task.isCancelled { requestNotice = error.localizedDescription } }
         }
     }
