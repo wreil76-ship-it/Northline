@@ -3830,6 +3830,20 @@ struct AccountScreen: View {
                     }
                 }
             }
+            // Keep account deletion discoverable without scrolling through all
+            // privacy preferences. This row only opens the protected confirmation.
+            Section("Account data") {
+                Button(role: .destructive) { showDelete = true } label: {
+                    Text("Delete account")
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityIdentifier("account-deletion-open")
+                .accessibilityHint("Opens password confirmation. No account is deleted yet.")
+                .disabled(waiting)
+                Text("Requires your current password and a separate confirmation.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
             if model.member?.isAdmin == true {
                 Section("Owner tools") {
                     NavigationLink { AdminScreen(model: model) } label: { Label("Admin", systemImage: "shield.lefthalf.filled") }
@@ -3876,9 +3890,6 @@ struct AccountScreen: View {
                 Link("Privacy & Safety Charter", destination: URL(string: "https://joingiver.ca/charter")!)
                 Link("Contact Giv’er support", destination: URL(string: "mailto:wreil76@gmail.com")!)
                 NavigationLink("Send feedback or report an app bug") { FeedbackScreen() }
-            }
-            Section("Account data") {
-                Button("Delete account", role: .destructive) { showDelete = true }.disabled(waiting)
             }
         }.navigationTitle("Privacy & Security")
             .sheet(isPresented: $showDelete) { DeleteAccountScreen(model: model, member: member) }
@@ -4486,11 +4497,12 @@ struct DeleteAccountScreen: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
     @State private var password = ""
+    @FocusState private var passwordFocused: Bool
     @State private var confirmed = false
     @State private var waiting = false
     @State private var errorText: String?
 
-    private func clearConfirmation() { password = ""; confirmed = false }
+    private func clearConfirmation() { passwordFocused = false; password = ""; confirmed = false }
 
     var body: some View {
         NavigationStack {
@@ -4499,10 +4511,10 @@ struct DeleteAccountScreen: View {
                     Text("This deletes your account, posts, messages, sessions and related records from the active service on both iPhone and the web. Other members’ reports may retain selected evidence for safety or legal reasons, and protected backups may persist. You can’t undo account deletion.")
                     SecureField("Current account password",text:$password).textContentType(.password)
                         .accessibilityIdentifier("account-deletion-password").disabled(waiting)
+                        .focused($passwordFocused).submitLabel(.done)
+                        .onSubmit { passwordFocused = false }
                     Toggle("I understand this permanently deletes my account.",isOn:$confirmed)
                         .accessibilityIdentifier("account-deletion-confirmed").disabled(waiting)
-                    Link("Forgot your password?",destination:URL(string:"https://joingiver.ca/reset-password")!)
-                    Link("Account deletion support",destination:URL(string:"https://joingiver.ca/support")!)
                     if let errorText { Text(errorText).foregroundStyle(.red).accessibilityIdentifier("account-deletion-error") }
                 }
                 Section {
@@ -4524,9 +4536,19 @@ struct DeleteAccountScreen: View {
                         }
                     }.accessibilityIdentifier("account-deletion-submit").disabled(waiting || !confirmed || password.isEmpty || password.utf16.count > 128)
                 }
+                Section("Help") {
+                    Link("Forgot your password?",destination:URL(string:"https://joingiver.ca/reset-password")!)
+                    Link("Account deletion support",destination:URL(string:"https://joingiver.ca/support")!)
+                }
             }.navigationTitle("Delete account").navigationBarTitleDisplayMode(.inline)
+                .scrollDismissesKeyboard(.interactively)
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) { Button("Cancel") { clearConfirmation(); dismiss() }.disabled(waiting) }
+                    ToolbarItemGroup(placement: .keyboard) {
+                        Spacer()
+                        Button("Done") { passwordFocused = false }
+                            .accessibilityIdentifier("account-deletion-keyboard-done")
+                    }
                 }.interactiveDismissDisabled(waiting)
                 .onDisappear { clearConfirmation() }
                 .onChange(of:scenePhase) { _, phase in if phase == .background { clearConfirmation() } }
