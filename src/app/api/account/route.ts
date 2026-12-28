@@ -41,7 +41,7 @@ export async function DELETE(request: Request) {
     // identity or copied evidence is retained by this exception.
     await query(`update reports r set reporter_id=null,details='',message_evidence=null,moderator_note=null
       where r.reporter_id=$1 and r.target_type='community_gif' and r.category='child_safety'
-      and r.status in ('open','reviewing') and exists(select 1 from community_gifs g where g.media_id=r.community_gif_media_id and g.safety_reported)`,[session.user.id]);
+      and r.status in ('open','reviewing') and exists(select 1 from community_gifs g join media m on m.id=g.media_id where g.media_id=r.community_gif_media_id and g.safety_reported and m.owner_id is distinct from $1)`,[session.user.id]);
     await forgetEngagement(query,session.user.id);
     await query("delete from users where id = $1", [session.user.id]);
     return files;

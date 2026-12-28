@@ -119,6 +119,8 @@ try{
  await page.getByText("Happy dance",{exact:true}).first().waitFor();
  await call(viewer,"/api/reports","POST",{targetType:"community_gif",gifId:id,category:"spam"},201);
  const ordinaryBefore=(await call(moderator,"/api/moderation?category=spam")).reports[0];await bytes(moderator,id,"?report="+ordinaryBefore.id);
+ await call(owner,"/api/keywords","POST",{phrase:"dance"});
+ const mutedReviewer=(await call(owner,"/api/moderation?category=spam")).reports.find(x=>x.id===ordinaryBefore.id);assert.equal(mutedReviewer.community_gif_id,null);assert.equal(mutedReviewer.community_gif_actionable,true);await bytes(owner,id,"?report="+ordinaryBefore.id,404);
  // Withdraw public listing: other posts stay but no GIF IDs, no byte access.
  await call(author,endpoint+"/"+id+"?unlist=1","DELETE");
  assert.deepEqual((await search(viewer)).items,[]);
@@ -163,7 +165,8 @@ try{
  await bytes(owner,pending,"?review=1",404);await review(owner,pending,"approve",404);
  await call(contributor,"/api/me","PATCH",{visibility:"public"});await bytes(owner,pending,"?review=1",404);
  // Self moderation denied; emergency pause preserves owner removal only.
- const ownModerator=(await upload(moderator,{delay:21})).id;await bytes(moderator,ownModerator,"?review=1",404);await review(moderator,ownModerator,"approve",404);
+ const ownModerator=(await upload(moderator,{delay:21})).id;assert.ok(!(await call(moderator,"/api/moderation/community-gifs")).items.some(x=>x.id===ownModerator));await bytes(moderator,ownModerator,"?review=1",404);await review(moderator,ownModerator,"approve",404);
+ await review(owner,ownModerator);await call(viewer,"/api/reports","POST",{targetType:"community_gif",gifId:ownModerator,category:"spam"},201);const selfReport=(await call(moderator,"/api/moderation?category=spam")).reports.find(x=>x.target_handle===moderator.handle);assert.equal(selfReport.community_gif_id,null);assert.equal(selfReport.community_gif_actionable,true);await bytes(moderator,ownModerator,"?report="+selfReport.id,404);
  await stop();env.GIVER_COMMUNITY_GIFS_ENABLED="0";await start();
  const paused=await call(moderator,endpoint);assert.equal(paused.enabled,false);assert.equal(paused.items[0].id,ownModerator);assert.equal(paused.items[0].title,"");assert.deepEqual(paused.items[0].tags,[]);
  await bytes(moderator,ownModerator,"",404);await call(moderator,endpoint,"POST",{q:""},404);await upload(moderator,{delay:22,expect:404});

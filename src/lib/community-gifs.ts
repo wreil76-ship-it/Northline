@@ -105,10 +105,10 @@ export async function readCommunityGifBytes(viewer:string,id:string,head:boolean
    return m??null;
  });
 }
-export async function communityReviewQueue(){
+export async function communityReviewQueue(reviewer:string){
  return sql(`select m.id,g.listed,g.title,g.tags,u.handle,m.created_at as "createdAt",g.duration_ms as "durationMs" from community_gifs g join media m on m.id=g.media_id join users u on u.id=m.owner_id
- where m.community_gif and not m.safety_quarantined and not g.safety_reported and m.review_status='pending' and not u.suspended and ${pendingReviewable}
- order by m.created_at,m.id limit 20`);
+ where m.community_gif and not m.safety_quarantined and not g.safety_reported and m.review_status='pending' and not u.suspended and ${publicAgeSql("u")} and m.owner_id<>$1 and ${pendingReviewable}
+ order by m.created_at,m.id limit 20`,[reviewer]);
 }
 export async function reviewCommunityGif(reviewer:string,id:string,approve:boolean,note:string){
  return withTransaction(async query=>{

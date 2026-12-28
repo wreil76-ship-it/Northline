@@ -5,7 +5,7 @@ import {cleanText} from "@/lib/text";
 export async function GET(request:Request){
  const session=await requireUser(request,{reportReviewer:true});if(isResponse(session))return session;
  if(!communityGifsEnabled())return error("Community GIFs are not enabled.",404);
- return json({items:await communityReviewQueue()});
+ return json({items:await communityReviewQueue(session.user.id)});
 }
 export async function POST(request:Request){
  const session=await requireUser(request,{mutate:true,reportReviewer:true});if(isResponse(session))return session;
