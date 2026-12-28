@@ -318,6 +318,7 @@ export default function SettingsPage() {
 
       <div className="panel stack">
         <h2>Your data</h2>
+        <a className="ghost" href="/podcasts/manage" style={{display:"inline-block",width:"fit-content"}}>Manage my podcast uploads</a>
         <a className="ghost" href="/community-gifs" style={{display:"inline-block",width:"fit-content"}}>Manage my GIF uploads</a>
         <a className="ghost" href="/api/export" style={{ display: "inline-block", width: "fit-content" }}>Export my data (JSON)</a>
         <p className="small muted">Deletion removes your account, posts, messages, sessions and related records from the active service. Other members’ reports may retain selected evidence for safety or legal reasons, and protected backups may persist. Read the <a href="/charter">Privacy &amp; Safety Charter</a> for details.</p>

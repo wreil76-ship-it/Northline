@@ -31,12 +31,13 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
       category: string;
       message_id: string|null;
       community_gif_media_id:string|null;
+      podcast_media_id:string|null;
       target_type:string;
-    }>("select id, target_post_id, target_user_id, status, category, message_id,community_gif_media_id,target_type from reports where id = $1 for update", [id]);
+    }>("select id, target_post_id, target_user_id, status, category, message_id,community_gif_media_id,podcast_media_id,target_type from reports where id = $1 for update", [id]);
     if (!report) return error("Report not found.", 404);
     if(report.category!==CHILD_SAFETY_REPORT_CATEGORY){
-      if(report.target_type==='community_gif'&&report.target_user_id===session.user.id)return error("Another authorized moderator must review reports about your own GIF.",403);
-      const [held]=await query("select 1 where exists(select 1 from posts where id=$1 and safety_quarantined) or exists(select 1 from direct_messages where id=$2 and safety_quarantined) or exists(select 1 from media where id=$3 and safety_quarantined) or exists(select 1 from community_gifs where media_id=$3 and safety_reported)",[report.target_post_id,report.message_id,report.community_gif_media_id]);
+      if(['community_gif','podcast_episode'].includes(report.target_type)&&report.target_user_id===session.user.id)return error(report.target_type==="community_gif"?"Another authorized moderator must review reports about your own GIF.":"Another authorized moderator must review reports about your own recording.",403);
+      const [held]=await query("select 1 where exists(select 1 from posts where id=$1 and safety_quarantined) or exists(select 1 from direct_messages where id=$2 and safety_quarantined) or exists(select 1 from media where id=$3 and safety_quarantined) or exists(select 1 from community_gifs where media_id=$3 and safety_reported) or exists(select 1 from media where id=$4 and safety_quarantined) or exists(select 1 from podcast_episodes where media_id=$4 and safety_reported)",[report.target_post_id,report.message_id,report.community_gif_media_id,report.podcast_media_id]);
       if(held)return error("Report not found.",404);
     }
     if (report.category === CHILD_SAFETY_REPORT_CATEGORY) {
@@ -47,13 +48,15 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
       return error("This report is already closed. Refresh the queue.", 409);
     }
     if ((action === "warn" || action === "suspend") && !report.target_user_id) return error("Account no longer available for this report.", 404);
-    if ((action === "hide" || action === "remove") && !report.target_post_id && !report.community_gif_media_id) return error("Choose an account action for this report.", 400);
+    if ((action === "hide" || action === "remove") && !report.target_post_id && !report.community_gif_media_id && !report.podcast_media_id) return error("Choose an account action for this report.", 400);
 
     if (action === "review") {
       await query("update reports set status = 'reviewing', moderator_id = $2 where id = $1", [id, session.user.id]);
       return json({ ok: true });
     }
 
+    if(action==="remove"&&report.podcast_media_id)await query("delete from media where id=$1 and podcast_audio and not safety_quarantined",[report.podcast_media_id]);
+    if(action==="hide"&&report.podcast_media_id)await query("update media set review_status='rejected' where id=$1 and podcast_audio and not safety_quarantined",[report.podcast_media_id]);
     if(action==="remove"&&report.community_gif_media_id)await query("delete from media where id=$1 and community_gif and not safety_quarantined",[report.community_gif_media_id]);
     if(action==="hide"&&report.community_gif_media_id){
       await query("update community_gifs set listed=false,credit=false,title='',tags='{}' where media_id=$1",[report.community_gif_media_id]);
@@ -79,9 +82,9 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
 
     const outcome =
       action === "remove"
-        ? (report.community_gif_media_id?"GIF removed":"Post removed")
+        ? (report.podcast_media_id?"Podcast episode removed":report.community_gif_media_id?"GIF removed":"Post removed")
         : action === "hide"
-          ? (report.community_gif_media_id?"GIF hidden":"Post hidden")
+          ? (report.podcast_media_id?"Podcast episode hidden":report.community_gif_media_id?"GIF hidden":"Post hidden")
           : action === "warn"
             ? "User warned"
             : action === "suspend"

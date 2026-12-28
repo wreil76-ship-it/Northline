@@ -77,6 +77,8 @@ export default function SupportPage() {
       <p>If a player is blank or unavailable, use Retry player where offered, close it, or choose Open original
         to visit the provider. Some videos are private or restricted and cannot play inside Giv’er.
         Read about what external players may share with the provider in our <Link href="/charter#external-videos">Privacy &amp; Safety Charter</Link>.</p>
+      <h2>Podcast hosting pilot</h2>
+      <p>When the optional hosted podcast pilot is enabled, approved creators can create a show and upload original authorized spoken recordings in <Link href="/podcasts/manage">My podcast studio</Link>. Episodes require independent review before listing; the player loads only after a listener chooses Play episode. Current length, file-size and hosting limits appear in the studio and can stop an upload or playback. No external podcast distribution is provided. To unlist or remove an upload, including during a pause, use My podcast studio or Privacy settings. For retained information, export or rights concerns contact Giv’er Support; never email passwords or suspected abusive recordings.</p>
       <h2>Privacy and account deletion</h2>
       <p>Read the <Link href="/charter">Privacy &amp; Safety Charter</Link>. To permanently delete your account,
         sign in and open <Link href="/settings">Privacy settings</Link>, then enter your current account password and confirm permanent deletion. If an older app shows a handle field, use the website instead.

@@ -13,7 +13,7 @@ function date(value:unknown): string|null {
   return value;
 }
 type Case = {id:string;report_ref:string;target_type:string;report_id:string|null;post_id:string|null;message_id:string|null;review_on:string;revision_id:string|null;state:string;authority:string;rationale:string;lawful_until:string;created_at:string;updated_at:string;released_at:string|null};
-type Report = {id:string;target_type:string;target_post_id:string|null;message_id:string|null;category:string;status:string;reporter_id:string|null;target_user_id:string|null;community_gif_media_id?:string|null;community_gif_post_id?:string|null};
+type Report = {id:string;target_type:string;target_post_id:string|null;message_id:string|null;category:string;status:string;reporter_id:string|null;target_user_id:string|null;community_gif_media_id?:string|null;community_gif_post_id?:string|null;podcast_media_id?:string|null};
 type Outcome = {status:number;error?:string;caseId?:string;state?:string};
 const fail=(status:number,error:string):Outcome=>({status,error});
 export async function lockChildSafetyHoldGate(query:SqlQuery) {
@@ -39,7 +39,7 @@ export async function holdCandidate(ref:string){
   if(!validHoldRef(ref))return null;
   const existing=await sqlOne(`${summarySql} where report_ref=$1`,[ref]);
   if(existing)return {existing};
-  const report=await sqlOne<Report>("select id,target_type,target_post_id,message_id,category,status,reporter_id,target_user_id,community_gif_media_id,community_gif_post_id from reports where id=$1 and category='child_safety'",[ref]);
+  const report=await sqlOne<Report>("select id,target_type,target_post_id,message_id,category,status,reporter_id,target_user_id,community_gif_media_id,community_gif_post_id,podcast_media_id from reports where id=$1 and category='child_safety'",[ref]);
   if(!report||!["open","reviewing"].includes(report.status))return null;
   if(report.target_type==="post"){
     if(!report.target_post_id)return {reportRef:ref,targetType:report.target_type,available:false,attachments:[]};
@@ -58,6 +58,10 @@ export async function holdCandidate(ref:string){
     const attachments=report.community_gif_media_id?await sql("select m.id,m.mime,1 as position from media m join community_gifs g on g.media_id=m.id where m.id=$1 and m.community_gif and not m.safety_quarantined and g.safety_reported",[report.community_gif_media_id]):[];
     return {reportRef:ref,targetType:report.target_type,available:attachments.length===1,attachments};
   }
+  if(report.target_type==="podcast_episode"){
+    const attachments=report.podcast_media_id?await sql("select m.id,m.mime,1 as position from media m join podcast_episodes e on e.media_id=m.id where m.id=$1 and m.podcast_audio and not m.safety_quarantined and e.safety_reported",[report.podcast_media_id]):[];
+    return {reportRef:ref,targetType:report.target_type,available:attachments.length===1,attachments};
+  }
   if(report.target_type==="message"){
     const exists=report.message_id?await sqlOne("select id from direct_messages where id=$1 and not safety_quarantined",[report.message_id]):null;
     return {reportRef:ref,targetType:report.target_type,available:Boolean(exists),attachments:[]};
@@ -74,7 +78,7 @@ export async function createHold(actor:string,input:Record<string,unknown>):Prom
     await lockChildSafetyHoldGate(query);
     const [prior]=await query("select id from child_safety_holds where report_ref=$1",[input.reportId]);
     if(prior)return fail(409,"A safeguarding case already exists for this report.");
-    const [report]=await query<Report>("select id,target_type,target_post_id,message_id,category,status,reporter_id,target_user_id,community_gif_media_id,community_gif_post_id from reports where id=$1 for update",[input.reportId]);
+    const [report]=await query<Report>("select id,target_type,target_post_id,message_id,category,status,reporter_id,target_user_id,community_gif_media_id,community_gif_post_id,podcast_media_id from reports where id=$1 for update",[input.reportId]);
     if(!report||report.category!=="child_safety"||!["open","reviewing"].includes(report.status))return fail(404,"Case unavailable.");
     let postId:string|null=null,messageId:string|null=null; const attachments:{id:string;mime:string;position:number}[]=[]; let revisionId:string|null=null,evidenceVersion='not_applicable'; const attribution:Record<string,unknown>={reporterId:report.reporter_id,targetUserId:report.target_user_id};
     if(report.target_type==="post"){
@@ -100,6 +104,11 @@ export async function createHold(actor:string,input:Record<string,unknown>):Prom
       const [m]=await query<{id:string;mime:string;owner_id:string}>(`select m.id,m.mime,m.owner_id from media m join community_gifs g on g.media_id=m.id where m.id=$1 and m.community_gif and not m.safety_quarantined and g.safety_reported for update of m,g`,[selected[0]]);
       if(!m)return fail(409,"The selected GIF is no longer available.");
       Object.assign(attribution,{contributorId:m.owner_id,contextPostId:report.community_gif_post_id??null});attachments.push({id:m.id,mime:m.mime,position:1});
+    }else if(report.target_type==="podcast_episode"){
+      if(selected.length!==1||selected[0]!==report.podcast_media_id)return fail(400,"Select the exact reported recording.");
+      const [m]=await query<{id:string;mime:string;owner_id:string}>("select m.id,m.mime,m.owner_id from media m join podcast_episodes e on e.media_id=m.id where m.id=$1 and m.podcast_audio and not m.safety_quarantined and e.safety_reported for update of m,e",[selected[0]]);
+      if(!m)return fail(409,"The selected recording is no longer available.");
+      Object.assign(attribution,{creatorId:m.owner_id});attachments.push({id:m.id,mime:m.mime,position:1});
     }else if(report.target_type==="message"){
       if(selected.length!==0)return fail(400,"This message has no eligible attachment.");
       const [m]=report.message_id?await query<{id:string;sender_id:string;recipient_id:string}>("select id,sender_id,recipient_id from direct_messages where id=$1 and not safety_quarantined for update",[report.message_id]):[];
@@ -118,6 +127,7 @@ export async function createHold(actor:string,input:Record<string,unknown>):Prom
       await query("update users set avatar_id=null where avatar_id=$1",[mediaId]);
       // Remove non-evidentiary listing metadata and every reuse reference. The one selected media row remains held.
       if(report.target_type==="community_gif")await query("delete from community_gifs where media_id=$1",[mediaId]);
+      if(report.target_type==="podcast_episode")await query("delete from podcast_episodes where media_id=$1",[mediaId]);
     }
     await query("update reports set status='reviewing' where id=$1",[report.id]);
     await event(query,held.id,actor,"create",until,review,authority,rationale);
@@ -165,8 +175,9 @@ export async function disposeHold(actor:string,input:Record<string,unknown>):Pro
     const early=text(input.earlyReleaseBasis);
     if(row.lawful_until>=new Date().toISOString().slice(0,10)&&!early)return fail(400,"Verified legal authority expressly permitting early release is required.");
     const attachments=await query<{id:string;media_id:string;mime:string}>("select id,media_id,mime from child_safety_hold_media where hold_id=$1 and state='active' for update",[row.id]);
-    const fileRef=attachments.some(item=>item.mime!=="video/mp4");
-    for(const item of attachments)await query("update child_safety_hold_media set media_id=null,state=$2,purge_ref=$3 where id=$1",[item.id,item.mime==="video/mp4"?"released":"purge_pending",item.mime==="video/mp4"?null:item.media_id]);
+    const dbOnly=(mime:string)=>mime==="video/mp4"||mime==="audio/mpeg";
+    const fileRef=attachments.some(item=>!dbOnly(item.mime));
+    for(const item of attachments)await query("update child_safety_hold_media set media_id=null,state=$2,purge_ref=$3 where id=$1",[item.id,dbOnly(item.mime)?"released":"purge_pending",dbOnly(item.mime)?null:item.media_id]);
     // Drop the RESTRICT references in the same transaction as removing selected evidence.
     // A failed disposition rolls all changes back. No public content is restored.
     await query(`update child_safety_holds set state=$2,report_id=null,post_id=null,message_id=null,revision_id=null,attribution=null,
@@ -213,15 +224,16 @@ export async function dismissWithoutHold(actor:string,input:Record<string,unknow
   if(input.confirmed!==true||!validHoldRef(input.reportId)||!reason)return fail(400,"Confirm documented reason no lawful hold is required.");
   return withTransaction(async query=>{
     await lockChildSafetyHoldGate(query);
-    const [report]=await query<{id:string;community_gif_media_id:string|null}>("select id,community_gif_media_id from reports where id=$1 and category='child_safety' and status in ('open','reviewing') for update",[input.reportId]);
+    const [report]=await query<{id:string;community_gif_media_id:string|null;podcast_media_id:string|null}>("select id,community_gif_media_id,podcast_media_id from reports where id=$1 and category='child_safety' and status in ('open','reviewing') for update",[input.reportId]);
     if(!report)return fail(404,"Case unavailable.");
     const [held]=await query("select id from child_safety_holds where report_ref=$1",[input.reportId]);
     if(held)return fail(409,"A safeguarding case exists; use its lawful disposition process.");
     // A dismissal without lawful hold never republishes a referred GIF. Delete only the selected unavailable asset.
     if(report.community_gif_media_id)await query("delete from media where id=$1 and community_gif and not safety_quarantined and exists(select 1 from community_gifs g where g.media_id=media.id and g.safety_reported)",[report.community_gif_media_id]);
+    if(report.podcast_media_id)await query("delete from media where id=$1 and podcast_audio and not safety_quarantined and exists(select 1 from podcast_episodes e where e.media_id=media.id and e.safety_reported)",[report.podcast_media_id]);
     await query("insert into child_safety_no_hold_decisions(report_ref,actor_ref,reason) values($1,$2,$3)",[input.reportId,actor,reason]);
     await query("update reports set status='resolved',outcome='Safety report reviewed; no hold required',details='',moderator_note=null,resolved_at=now() where id=$1",[input.reportId]);
-    await query("delete from reports where id=$1 and target_type='community_gif' and reporter_id is null",[input.reportId]);
+    await query("delete from reports where id=$1 and target_type in ('community_gif','podcast_episode') and reporter_id is null",[input.reportId]);
     return {status:200,state:"dismissed"};
   });
 }

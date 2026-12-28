@@ -14,7 +14,7 @@ export async function GET(request: Request) {
   let csrf = readCookie(request, CSRF_COOKIE);
   if (!csrf) csrf = newToken();
   const user = session
-    ? { ...publicUser(session.user), isAdmin: await isAdminUser(session.user) }
+    ? { ...publicUser(session.user), isAdmin: await isAdminUser(session.user), podcastPilot: process.env.GIVER_PODCASTS_ENABLED==="1" }
     : null;
   const response = json({ user, csrf, photoGallery: true });
   applyCsrfCookie(response, csrf, request);
@@ -73,6 +73,7 @@ export async function PATCH(request: Request) {
   );
     // A move to approved-only revokes community listing consent; switching back never automatically relists prior uploads.
     if(visibility==="approved"){
+      await query("update podcast_shows set listed=false where owner_id=$1",[session.user.id]);
       await query("update posts set community_gif_id=null where author_id is distinct from $1 and not safety_quarantined and community_gif_id in (select m.id from media m where m.owner_id=$1 and m.community_gif and not m.safety_quarantined)",[session.user.id]);
       await query("update community_gifs g set listed=false,credit=false,title='',tags='{}' from media m where m.id=g.media_id and m.owner_id=$1 and not m.safety_quarantined",[session.user.id]);
     }

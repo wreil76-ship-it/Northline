@@ -37,6 +37,7 @@ export type Me = {
   dmPolicy: DmPolicy;
   warningNote: string | null;
   isAdmin?: boolean;
+  podcastPilot?: boolean;
   agePolicy?: AgePolicy;
 };
 
@@ -300,6 +301,7 @@ export function AppFrame({ children }: { children: React.ReactNode }) {
     ["/charter", "Charter"],
 
   ];
+  if (me?.podcastPilot) links.splice(4,0,["/podcasts","Podcast Hub"]);
   if (canReviewContext(me)) links.push(["/moderation", "Moderation"]);
   if (canReviewContext(me)) links.push(["/context-review", "Context reviews"]);
   if (me?.isAdmin) links.push(["/admin", "Admin"]);
@@ -425,6 +427,7 @@ export function AppFrame({ children }: { children: React.ReactNode }) {
         <Link href="/bookmarks" className={pathname === "/bookmarks" ? "active" : ""}>Saved</Link>
         <Link href="/safety" className={pathname === "/safety" ? "active" : ""}>Safety</Link>
         <Link href="/settings" className={pathname === "/settings" ? "active" : ""}>Privacy</Link>
+        {me?.podcastPilot ? <Link href="/podcasts" className={pathname.startsWith("/podcasts") ? "active" : ""}>Podcasts</Link> : null}
         {modLink ? <Link href={modLink} aria-label="Moderator tools"
           aria-current={pathname === "/moderation" || pathname === "/context-review" ? "page" : undefined}
           className={pathname === "/moderation" || pathname === "/context-review" ? "active" : ""}>Mod tools</Link> : null}
