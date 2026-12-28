@@ -794,8 +794,15 @@ private final class NoRedirects: NSObject, URLSessionTaskDelegate, Sendable {
         viewerID = nil
         csrf = nil
     }
-    func deleteAccount(confirmation: String) async throws {
-        let _: Reply = try await write("/api/account", ["confirm": confirmation], method: "DELETE")
+    func deleteAccount(ownerID: String, password: String, confirmed: Bool) async throws {
+        guard confirmed, !password.isEmpty, password.utf16.count <= 128 else {
+            throw APIError(status:400,message:"Enter your current password and confirm permanent deletion.")
+        }
+        guard let current = try await viewer() else { throw APIError(status:401,message:"Sign in to continue.") }
+        guard current.id == ownerID else { throw APIError(status:403,message:"Your account changed. Sign in again.") }
+        struct Input: Encodable { let password: String; let confirmed: Bool }
+        let reply: Reply = try await write("/api/account",Input(password:password,confirmed:true),method:"DELETE")
+        guard reply.ok == true else { throw URLError(.badServerResponse) }
         invalidateSessionWork()
         viewerID = nil
         csrf = nil

@@ -12,6 +12,22 @@ final class PrivacyParityTests: XCTestCase {
         config.protocolClasses = [PrivacyParityProtocol.self]
         return GiverAPI(base:URL(string:"https://privacy-fixture.invalid")!,configuration:config)
     }
+    @MainActor func testDeletionRequiresExplicitPasswordAndOwnSession() async throws {
+        let api=fixture()
+        for (password,confirmed) in [("",true),(String(repeating:"a",count:129),true),("fixture password",false)] {
+            do {try await api.deleteAccount(ownerID:"fixture-owner",password:password,confirmed:confirmed);XCTFail("Missing confirmation or password must fail")}
+            catch {XCTAssertEqual((error as? APIError)?.status,400)}
+        }
+        do {try await api.deleteAccount(ownerID:"other-owner",password:"fixture password",confirmed:true);XCTFail("Stale account must not delete")}
+        catch {XCTAssertEqual((error as? APIError)?.status,403)}
+        XCTAssertEqual(PrivacyParityProtocol.writes(),[])
+        do {try await api.deleteAccount(ownerID:"fixture-owner",password:"wrong synthetic password",confirmed:true);XCTFail("Wrong password must fail")}
+        catch {XCTAssertEqual((error as? APIError)?.status,403)}
+        let retained=try await api.viewer();XCTAssertEqual(retained?.id,"fixture-owner")
+        try await api.deleteAccount(ownerID:"fixture-owner",password:"valid synthetic deletion password",confirmed:true)
+        let deleted=try await api.viewer();XCTAssertNil(deleted)
+        XCTAssertEqual(PrivacyParityProtocol.writes(),["/api/account","/api/account"])
+    }
     func testPostRefreshFingerprintIncludesServerTextAndPiiPolicy() throws {
         func fixture(_ body: String, flags: [String]) throws -> Post {
             let payload:[String:Any] = ["id":"00000000-0000-4000-8000-000000000001","body":body,
@@ -102,7 +118,8 @@ private final class PrivacyParityProtocol: URLProtocol {
     private static let lock = NSLock()
     private static var observed: [String] = []
     private static var privateAccount = false
-    static func reset() { lock.lock(); defer { lock.unlock() }; observed = []; privateAccount = false }
+    private static var deletedAccount = false
+    static func reset() { lock.lock(); defer { lock.unlock() }; observed = []; privateAccount = false; deletedAccount = false }
     static func writes() -> [String] { lock.lock(); defer { lock.unlock() }; return observed }
     override class func canInit(with request: URLRequest) -> Bool { request.url?.host == "privacy-fixture.invalid" }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
@@ -129,10 +146,15 @@ private final class PrivacyParityProtocol: URLProtocol {
         let payload:[String:Any]
         switch (path,method) {
         case ("/api/me","GET"):
-            Self.lock.lock(); let hidden = Self.privateAccount; Self.lock.unlock()
-            payload = ["csrf":"fixture-csrf","user":["id":"fixture-owner","handle":"owner","displayName":"Fixture Owner",
-                "visibility":hidden ? "approved" : "public","hideFollowLists":hidden,"searchIndexable":true,
-                "mentionPolicy":"everyone","replyPolicy":"everyone","dmPolicy":"following"]]
+            Self.lock.lock(); let hidden=Self.privateAccount, deleted=Self.deletedAccount; Self.lock.unlock()
+            let viewer:[String:Any] = ["id":"fixture-owner","handle":"owner","displayName":"Fixture Owner","visibility":hidden ? "approved" : "public","hideFollowLists":hidden,"searchIndexable":true,"mentionPolicy":"everyone","replyPolicy":"everyone","dmPolicy":"following"]
+            payload=["csrf":"fixture-csrf","user":deleted ? NSNull() as Any : viewer as Any]
+        case ("/api/account","DELETE"):
+            let input=body();XCTAssertEqual(Set(input.keys),Set(["password","confirmed"]));XCTAssertEqual(input["confirmed"] as? Bool,true)
+            XCTAssertNil(request.url?.query)
+            if input["password"] as? String == "valid synthetic deletion password" {
+                Self.lock.lock();Self.deletedAccount=true;Self.lock.unlock();payload=["ok":true]
+            } else {status=403;payload=["error":"That password did not match."]}
         case ("/api/me","PATCH"):
             let input = body()
             XCTAssertEqual(Set(input.keys),Set(["visibility","hideFollowLists"]))
