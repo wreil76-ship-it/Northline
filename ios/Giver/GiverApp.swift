@@ -1877,7 +1877,8 @@ struct ComposeScreen: View {
                         }
                     }
                     MentionTextEditor(text: $bodyText, selection: $mentionSelection,
-                                      label: replyToId == nil ? "Post text" : "Reply text", enabled: !waiting)
+                                      label: replyToId == nil ? "Post text" : "Reply text", enabled: !waiting,
+                                      showsDoneAccessory: inlineCancel != nil)
                         .frame(height: inlineCancel == nil ? 125 : 94)
                         .padding(8).overlay(RoundedRectangle(cornerRadius: 12).stroke(GiverColors.line))
                     if !mentionQuery.isEmpty, mentionResultQuery == mentionQuery, !mentionPeople.isEmpty {
@@ -1970,9 +1971,14 @@ struct ComposeScreen: View {
                         Text("This may include personal information (" + piiFlags.map { $0 == "phone" ? "possible phone number" : $0 == "sin" ? "possible SIN-like number" : "possible street address" }.joined(separator:", ") + "). Publishing it can put someone at risk. Edit the post or confirm only if safe to share.").font(.caption).foregroundStyle(GiverColors.warning)
                         Button("Confirm and publish",role:.destructive) { submit(confirmPii:true) }.buttonStyle(.bordered).accessibilityIdentifier("confirm-pii-publish").disabled(waiting || preparingMedia || privateShareBlocked)
                     }
-                    Button { submit() } label: { GiverPill(title: waiting ? "Posting…" : "Full Send", selected: true).frame(maxWidth: .infinity, alignment: .trailing) }
-                        .accessibilityIdentifier("publish-public-draft")
-                        .disabled(waiting || preparingMedia || privateShareBlocked || (bodyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && photoData.isEmpty && videoData == nil && selectedGIF == nil && quoteOfId == nil))
+                    // Keep the visible trailing pill itself as the accessible
+                    // button; blank layout space is not a publish hit target.
+                    HStack {
+                        Spacer(minLength: 0)
+                        Button { submit() } label: { GiverPill(title: waiting ? "Posting…" : "Full Send", selected: true) }
+                            .accessibilityIdentifier("publish-public-draft")
+                            .disabled(waiting || preparingMedia || privateShareBlocked || (bodyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && photoData.isEmpty && videoData == nil && selectedGIF == nil && quoteOfId == nil))
+                    }
         }.padding(inlineCancel == nil ? 18 : 10).disabled(waiting)
             .background(GiverColors.bg, in: RoundedRectangle(cornerRadius: 12))
     }
@@ -4513,8 +4519,28 @@ struct DeleteAccountScreen: View {
                         .accessibilityIdentifier("account-deletion-password").disabled(waiting)
                         .focused($passwordFocused).submitLabel(.done)
                         .onSubmit { passwordFocused = false }
-                    Toggle("I understand this permanently deletes my account.",isOn:$confirmed)
-                        .accessibilityIdentifier("account-deletion-confirmed").disabled(waiting)
+                    // Use one explicit, fully tappable confirmation checkbox.
+                    // The password guard and destructive submit remain separate.
+                    Button {
+                        confirmed.toggle()
+                    } label: {
+                        HStack(alignment: .center, spacing: 12) {
+                            Image(systemName: confirmed ? "checkmark.square.fill" : "square")
+                                .font(.system(size: 24))
+                                .foregroundStyle(confirmed ? GiverColors.accent : Color.secondary)
+                                .accessibilityHidden(true)
+                            Text("I understand this permanently deletes my account.")
+                                .foregroundStyle(.primary)
+                            Spacer(minLength: 0)
+                        }
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("I understand this permanently deletes my account.")
+                    .accessibilityValue(confirmed ? "Confirmed" : "Not confirmed")
+                    .accessibilityIdentifier("account-deletion-confirmed")
+                    .disabled(waiting)
                     if let errorText { Text(errorText).foregroundStyle(.red).accessibilityIdentifier("account-deletion-error") }
                 }
                 Section {
