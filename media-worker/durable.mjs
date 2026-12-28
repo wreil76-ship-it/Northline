@@ -1,14 +1,15 @@
 // Draft durable media worker. Explicit fixture or mutually authenticated TLS only.
 import { createServer as createHttpServer, request as httpRequest } from "node:http";
 import { createServer as createHttpsServer, request as httpsRequest } from "node:https";
-import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, timingSafeEqual, X509Certificate } from "node:crypto";
 import { createReadStream, constants } from "node:fs";
 import { chmod, mkdir, open, readFile, readdir, rename, rm, stat, lstat, statfs } from "node:fs/promises";
 import { join, dirname } from "node:path";
 import { execFile, spawn } from "node:child_process";
 import { promisify } from "node:util";
+import {createDirectListener,validateDirectConfig} from "./direct.mjs";
 const exec=promisify(execFile), MiB=1024*1024, chunkSize=64*1024, wrapper=28;
-export const LIMITS=Object.freeze({input:40*MiB,output:24*MiB,seconds:3600,objects:12,storage:288*MiB,range:MiB,monthly:1024*MiB,queue:1,free:1024*MiB,ram:256*MiB});
+export const LIMITS=Object.freeze({input:40*MiB,output:24*MiB,seconds:3600,objects:12,storage:288*MiB,range:MiB,monthly:1024*MiB,directMonthlyDefault:1024*MiB,directMonthlyMax:20*1024*MiB,queue:1,free:1024*MiB,ram:256*MiB});
 const ID=/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 const FORMATS="mp3,wav,mov,flac,ogg",CODECS=new Set(["mp3","aac","flac","opus","vorbis","pcm_s16le","pcm_s24le","pcm_s32le","pcm_f32le","pcm_u8"]);
 const error=(status,message)=>Object.assign(new Error(message),{status});
@@ -99,32 +100,41 @@ export function createWorkerAuthority({url,callbackKey,tls,fixture=false}){
  const authority=scope=>new Promise(resolve=>{
   const body=Buffer.from(JSON.stringify(scope)),time=String(Date.now()),nonce=randomBytes(16).toString("hex");
   const headers={"content-type":"application/json","content-length":String(body.length),"x-giver-worker-time":time,"x-giver-worker-nonce":nonce,"x-giver-worker-auth":mac(key,JSON.stringify(["POST",CALLBACK,time,nonce,sha(body)]))};
-  let finished=false;const finish=value=>{if(finished)return;finished=true;clearTimeout(deadline);resolve(value===true);};
+  let finished=false;const finish=value=>{if(finished)return;finished=true;clearTimeout(deadline);resolve(value===true||scope.op==="direct-open"&&value&&typeof value==="object"?value:false);};
   const req=(local?httpRequest:httpsRequest)(target,{method:"POST",headers,agent:false,...(!local?{...tlsCopy,rejectUnauthorized:true,minVersion:"TLSv1.2"}:{})},res=>{
    if(res.statusCode!==200||res.headers["content-encoding"]){res.destroy();finish(false);return;}let size=0,parts=[];
-   res.on("data",part=>{size+=part.length;if(size>1024){res.destroy();finish(false);}else parts.push(part);});res.on("error",()=>finish(false));res.on("end",()=>{try{const data=JSON.parse(Buffer.concat(parts).toString("utf8"));finish(Object.keys(data).length===1&&data.allowed===true);}catch{finish(false);}});
+   res.on("data",part=>{size+=part.length;if(size>1024){res.destroy();finish(false);}else parts.push(part);});res.on("error",()=>finish(false));res.on("end",()=>{try{const data=JSON.parse(Buffer.concat(parts).toString("utf8"));finish(scope.op==="direct-open"&&data?.allowed===true?data:Object.keys(data).length===1&&data.allowed===true);}catch{finish(false);}});
   });
   const deadline=setTimeout(()=>{req.destroy();finish(false);},3000);deadline.unref();req.on("error",()=>finish(false));req.end(body);
  });
  authorities.set(authority,{local:local||tlsFixture||hmacTlsFixture,tlsFixture,key,dispose:()=>{key.fill(0);tlsCopy?.key?.fill(0);}});return authority;
 }
-export async function createDurableWorker({root,requestKey,storageKey,authority,monthlyBytes=LIMITS.monthly,fixture=false,tls,encryptedScratch=false}){
+export function verifyProductionPrivateTLS(tls){
+ if(!tls||![443,8443].includes(tls.port)||!new X509Certificate(tls.cert).checkHost("podcast-media.joingiver.ca",{wildcards:false,subject:"never"}))throw Error("Exact private worker hostname certificate and port 443 or 8443 are required");
+ return true;
+}
+export async function createDurableWorker({root,requestKey,storageKey,authority,monthlyBytes=LIMITS.monthly,directMonthlyBytes=LIMITS.directMonthlyDefault,fixture=false,tls,encryptedScratch=false,direct}){
  const local=fixture===true,tlsFixture=fixture==="mtls",adapter=authorities.get(authority);
- if(!root||!root.startsWith("/")||typeof authority!=="function"||!Number.isSafeInteger(monthlyBytes)||monthlyBytes<1||monthlyBytes>LIMITS.monthly)throw Error("Explicit worker configuration required");
+ if(!root||!root.startsWith("/")||typeof authority!=="function"||!Number.isSafeInteger(monthlyBytes)||monthlyBytes<1||monthlyBytes>LIMITS.monthly||!Number.isSafeInteger(directMonthlyBytes)||directMonthlyBytes<1||directMonthlyBytes>LIMITS.directMonthlyMax)throw Error("Explicit worker configuration required");
  if(!local&&(!adapter||(tlsFixture?(!adapter.tlsFixture||tls?.host!=="127.0.0.1"):adapter.local)||!tls?.key||!tls?.cert||!tls?.ca||typeof tls.host!=="string"||!tls.host||!Number.isInteger(tls.port)||tls.port<1||tls.port>65535||!CAP.test(tls.peerFingerprint)||encryptedScratch!==true))throw Error("Production mutual TLS, pinned client and verified encrypted scratch are required");
+ if(!local&&!tlsFixture)verifyProductionPrivateTLS(tls);
+ const directTest=direct?validateDirectConfig(direct,fixture,tls):false;
  const auth=checkedKey(requestKey,"Request authentication key"),encryption=checkedKey(storageKey,"Storage key");
  if(auth.equals(encryption)||adapter&&(auth.equals(adapter.key)||encryption.equals(adapter.key)))throw Error("Independent transport and storage keys required");
- let fatal=false,closed=false,server,activeId=null,receivingId=null,activeTask=Promise.resolve(),pressure=null,activeTranscode=null;
+ let fatal=false,closed=false,server,directListener,activeId=null,receivingId=null,activeTask=Promise.resolve(),pressure=null,activeTranscode=null;
  await privateDir(root);
- const unlock=await acquireLock(join(root,"worker.lock"),()=>{fatal=true;pressure?.abort();server?.close();});
+ const unlock=await acquireLock(join(root,"worker.lock"),()=>{fatal=true;pressure?.abort();server?.close();void directListener?.close();});
  const objects=join(root,"objects"),scratch=join(root,"scratch"),records=join(root,"jobs"),controlFile=join(root,"control.json"),jobs=new Map(),queue=[],reconciling=new Set(),purging=new Set();
  let control,controlQueue=Promise.resolve();
  const unusable=()=>closed||fatal;
- const allowed=async(scope)=>{if(unusable())return false;let timer;try{return await Promise.race([authority(Object.freeze({...scope})),new Promise(resolve=>{timer=setTimeout(()=>resolve(false),3000);timer.unref();})])===true&&!unusable();}catch{return false;}finally{clearTimeout(timer);}};
+ 
+ const queryAuthority=async(scope)=>{if(unusable())return false;let timer;try{const result=await Promise.race([authority(Object.freeze({...scope})),new Promise(resolve=>{timer=setTimeout(()=>resolve(false),3000);timer.unref();})]);return unusable()?false:result;}catch{return false;}finally{clearTimeout(timer);}};
+ const allowed=async(scope)=>await queryAuthority(scope)===true;
+
  const controlOp=fn=>{const op=controlQueue.then(async()=>{if(unusable())return false;try{
   const now=Date.now(),month=new Date(now).toISOString().slice(0,7);
   if(control.month>month||now<control.lastClock-5000){fatal=true;return false;}
-  const updated={version:1,lastClock:Math.max(now,control.lastClock),month,bytes:month===control.month?control.bytes:0,nonces:control.nonces.filter(([,t])=>now-t<=90_000)};
+  const updated={version:2,lastClock:Math.max(now,control.lastClock),month,bytes:month===control.month?control.bytes:0,directBytes:month===control.month?control.directBytes:0,nonces:control.nonces.filter(([,t])=>now-t<=90_000)};
   if(!fn(updated))return false;
   await writeSigned(controlFile,encryption,"control",updated);control=updated;return true;
  }catch{fatal=true;return false;}});controlQueue=op.catch(()=>{fatal=true;});return op;};
@@ -132,6 +142,7 @@ export async function createDurableWorker({root,requestKey,storageKey,authority,
   if(!/^\d{13}$/.test(ts)||!Number.isSafeInteger(n)||Math.abs(now-n)>30_000||!NONCE.test(nonce)||!CAP.test(capability)||!same(sig,mac(auth,canonical(req.method,req.url,ts,nonce,len,range,capability))))return false;
   return await controlOp(c=>{if(c.nonces.length>=2048||c.nonces.some(([key])=>key===nonce))return false;c.nonces.push([nonce,now]);return true;})?capability:false;};
  const reserve=bytes=>controlOp(c=>{if(!Number.isSafeInteger(bytes)||bytes<1||c.bytes+bytes>monthlyBytes)return false;c.bytes+=bytes;return true;});
+ const reserveDirect=bytes=>controlOp(c=>{if(!Number.isSafeInteger(bytes)||bytes<1||c.directBytes+bytes>directMonthlyBytes)return false;c.directBytes+=bytes;return true;});
  const jobPath=id=>join(records,id+".json"),objectPath=id=>join(objects,id),scratchPath=id=>join(scratch,id);
  const purgeReceipt=id=>mac(encryption,"giver-podcast-purge-v1:"+id);
  async function saveJob(job){if(!validJob(job,job.id))throw Error("Invalid worker job");try{await writeSigned(jobPath(job.id),encryption,"job:"+job.id,job);jobs.set(job.id,job);}catch(e){fatal=true;throw e;}}
@@ -155,10 +166,16 @@ export async function createDurableWorker({root,requestKey,storageKey,authority,
   if(rootNames.some(name=>!["worker.lock","objects","scratch","jobs","control.json"].includes(name)&&!/^control\.json\.new-[a-f0-9]{16}$/.test(name)))throw Error("Unexpected worker root entry");
   if(!hasControl){
    if(recordNames.length||(await readdir(objects)).length||(await readdir(scratch)).length||rootNames.some(n=>n.startsWith("control.json.new-")))throw Error("Worker durable control record missing");
-   control={version:1,lastClock:Date.now(),month:new Date().toISOString().slice(0,7),bytes:0,nonces:[]};await writeSigned(controlFile,encryption,"control",control);
+   const now=Date.now();control={version:2,lastClock:now,month:new Date(now).toISOString().slice(0,7),bytes:0,directBytes:0,nonces:[]};await writeSigned(controlFile,encryption,"control",control);
   }else{
    control=await readSigned(controlFile,encryption,"control");
-   if(control.version!==1||!Number.isSafeInteger(control.lastClock)||!Number.isSafeInteger(control.bytes)||control.bytes<0||control.bytes>LIMITS.monthly||!/^\d{4}-\d{2}$/.test(control.month)||!Array.isArray(control.nonces)||control.nonces.length>2048||control.nonces.some(n=>!Array.isArray(n)||n.length!==2||!NONCE.test(n[0])||!Number.isSafeInteger(n[1]))||new Set(control.nonces.map(n=>n[0])).size!==control.nonces.length)throw Error("Invalid durable control record");
+   if(![1,2].includes(control.version)||!Number.isSafeInteger(control.lastClock)||control.lastClock<0||control.lastClock>8.64e15||!Number.isSafeInteger(control.bytes)||control.bytes<0||control.bytes>LIMITS.monthly||!/^\d{4}-(0[1-9]|1[0-2])$/.test(control.month)||new Date(control.lastClock).toISOString().slice(0,7)!==control.month||!Array.isArray(control.nonces)||control.nonces.length>2048||control.nonces.some(n=>!Array.isArray(n)||n.length!==2||!NONCE.test(n[0])||!Number.isSafeInteger(n[1]))||new Set(control.nonces.map(n=>n[0])).size!==control.nonces.length)throw Error("Invalid durable control record");
+   if(control.version===1){
+    if(Object.keys(control).sort().join(",")!=="bytes,lastClock,month,nonces,version")throw Error("Invalid legacy durable control record");
+    // Old records shared the ledger across transports. Conservatively carry the old
+    // total into BOTH ledgers for this UTC month; never grant a free migration reset.
+    control={...control,version:2,directBytes:control.bytes};await writeSigned(controlFile,encryption,"control",control);
+   }else if(Object.keys(control).sort().join(",")!=="bytes,directBytes,lastClock,month,nonces,version"||!Number.isSafeInteger(control.directBytes)||control.directBytes<0||control.directBytes>LIMITS.directMonthlyMax)throw Error("Invalid direct bandwidth record");
   }
   // A .new record was never committed; never interpret it as authorization.
   for(const n of rootNames)if(/^control\.json\.new-[a-f0-9]{16}$/.test(n))await rm(join(root,n),{force:true});
@@ -208,7 +225,9 @@ export async function createDurableWorker({root,requestKey,storageKey,authority,
  async function handle(req,res){
  try{
   if(unusable()||local&&req.socket.remoteAddress!=="127.0.0.1")return noStore(res,503);
-  if(!local){const pin=req.socket.getPeerCertificate()?.fingerprint256?.replaceAll(":","").toLowerCase();if(!req.socket.authorized||!same(pin,tls.peerFingerprint))return noStore(res,403);}
+  if(!local){const pin=req.socket.getPeerCertificate()?.fingerprint256?.replaceAll(":","").toLowerCase();if(!req.socket.authorized||!same(pin,tls.peerFingerprint))return noStore(res,403);
+   if(!tlsFixture&&(req.socket.servername!=="podcast-media.joingiver.ca"||!(tls.port===443?["podcast-media.joingiver.ca","podcast-media.joingiver.ca:443"]:["podcast-media.joingiver.ca:8443"]).includes(req.headers.host)))return noStore(res,403);
+  }
   const capability=await authenticate(req);if(!capability)return noStore(res,401);
   const match=/^\/v1\/(jobs|objects)\/([a-f0-9-]+)$/.exec(req.url??"");if(!match||!ID.test(match[2]))return noStore(res,404);
   const [,kind,id]=match,method=req.method,len=ownHeader(req,"content-length"),range=ownHeader(req,"range"),scope=(op,extras={})=>({op,id,capability,...extras});
@@ -262,8 +281,14 @@ export async function createDurableWorker({root,requestKey,storageKey,authority,
  }catch(e){if(!res.headersSent)noStore(res,Number.isInteger(e.status)?e.status:503);else res.destroy();}
  }
  const options={maxHeaderSize:8192,requestTimeout:95_000,headersTimeout:10_000};
- server=local?createHttpServer(options,handle):createHttpsServer({...options,key:tls.key,cert:tls.cert,ca:tls.ca,requestCert:true,rejectUnauthorized:true,minVersion:"TLSv1.2"},handle);
+ server=local?createHttpServer(options,handle):createHttpsServer({...options,key:tls.key,cert:tls.cert,ca:tls.ca,requestCert:true,rejectUnauthorized:true,minVersion:"TLSv1.2",handshakeTimeout:10_000},handle);
  server.maxConnections=12;server.keepAliveTimeout=3000;
- return {server,async listen(){if(unusable())throw Error("Worker unavailable");await new Promise((resolve,reject)=>{server.once("error",reject);server.listen(local?0:tls.port,local?"127.0.0.1":tls.host,resolve);});return (local?"http://127.0.0.1:":"https://"+tls.host+":")+server.address().port;},async close(){closed=true;pressure?.abort();await new Promise(resolve=>server.close(()=>resolve()));await activeTask.catch(()=>{});await controlQueue;await unlock();auth.fill(0);encryption.fill(0);adapter?.dispose();}};
+ const directAsset=async(id)=>{
+  if(unusable()||jobs.get(id)?.state!=="ready"||purging.has(id))return null;
+  const manifest=await readManifest(objectPath(id),id,encryption);
+  return !unusable()&&jobs.get(id)?.state==="ready"&&!purging.has(id)&&sameReceipt(manifest,jobs.get(id)?.receipt)?manifest:null;
+ };
+ try{if(direct)directListener=createDirectListener({direct,test:directTest,available:()=>!unusable(),authority:queryAuthority,allow:allowed,asset:directAsset,read:(id,meta,start,end)=>readRange(objectPath(id),id,encryption,meta,start,end),reserve:reserveDirect});}catch(e){await unlock();auth.fill(0);encryption.fill(0);adapter?.dispose();throw e;}
+ return {server,directOrigin:()=>directListener?.origin(),async listen(){if(unusable())throw Error("Worker unavailable");await new Promise((resolve,reject)=>{server.once("error",reject);server.listen(local?0:tls.port,local?"127.0.0.1":tls.host,resolve);});try{await directListener?.listen();}catch(e){await this.close();throw e;}return (local?"http://127.0.0.1:":"https://"+tls.host+":")+server.address().port;},async close(){if(closed)return;closed=true;pressure?.abort();await directListener?.close();await new Promise(resolve=>server.close(()=>resolve()));await activeTask.catch(()=>{});await controlQueue;await unlock();auth.fill(0);encryption.fill(0);adapter?.dispose();}};
 }
 

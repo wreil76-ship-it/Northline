@@ -5,6 +5,7 @@ import { GIPHY_MEDIA_CSP } from "./lib/giphy-id";
 import { getSession } from "./lib/auth";
 import { ownAgePolicy, restrictedPathAllowed } from "./lib/age-policy";
 import { isIndexablePage, PUBLIC_CRAWLER_FILES } from "./lib/public-pages";
+import { directPodcastOrigin } from "./lib/podcast-worker-client";
 
 const SESSION_COOKIE = "nl_session";
 
@@ -37,7 +38,9 @@ export async function proxy(request: NextRequest) {
   const publicFile = PUBLIC_CRAWLER_FILES.some((file) => file === path);
   const publicPage = isIndexablePage(path) && !request.nextUrl.search;
   if (!publicFile && !publicPage) response.headers.set("X-Robots-Tag", "noindex, nofollow");
-  const secured = applySecurityHeaders(response, nonce);
+  const directMediaOrigin=/^\/podcasts\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(path)?directPodcastOrigin():null;
+  const secured = applySecurityHeaders(response, nonce, directMediaOrigin);
+  if(directMediaOrigin)secured.headers.set("Referrer-Policy","no-referrer");
   if (path === "/reset-password") {
     secured.headers.set("Referrer-Policy", "no-referrer");
     secured.headers.set("Cache-Control", "private, no-store");
@@ -96,7 +99,7 @@ function deny(api: boolean, message: string, status: number) {
   });
 }
 
-function applySecurityHeaders(response: NextResponse, nonce: string) {
+function applySecurityHeaders(response: NextResponse, nonce: string, directMediaOrigin:string|null=null) {
   const dev = process.env.NODE_ENV !== "production";
   const giphy = Boolean(process.env.GIPHY_WEB_KEY?.trim());
   const csp = [
@@ -104,9 +107,9 @@ function applySecurityHeaders(response: NextResponse, nonce: string) {
     `script-src 'self' 'nonce-${nonce}' 'strict-dynamic'${dev ? " 'unsafe-eval'" : ""}`,
     "style-src 'self' 'unsafe-inline'",
     `img-src 'self' blob: data:${giphy ? " " + GIPHY_MEDIA_CSP : ""}`,
-    `media-src 'self' blob:${giphy ? " " + GIPHY_MEDIA_CSP : ""}`,
+    `media-src 'self' blob:${giphy ? " " + GIPHY_MEDIA_CSP : ""}${directMediaOrigin?" "+directMediaOrigin:""}`,
     "font-src 'self'",
-    `connect-src 'self'${giphy ? " https://api.giphy.com" : ""}`,
+    `connect-src 'self'${giphy ? " https://api.giphy.com" : ""}${directMediaOrigin?" "+directMediaOrigin:""}`,
     "worker-src 'self'",
     "manifest-src 'self'",
     "object-src 'none'",
