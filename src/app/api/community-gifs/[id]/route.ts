@@ -1,7 +1,7 @@
 import {isResponse,requireUser} from "@/lib/guard";
-import {error,json} from "@/lib/http";
+import {error,json,readJson} from "@/lib/http";
 import {hitRateLimit,rateLimitRetryAfter} from "@/lib/rate-limit";
-import {communityGifsEnabled,validCommunityGif,readCommunityGifBytes,removeCommunityGif} from "@/lib/community-gifs";
+import {communityGifsEnabled,validCommunityGif,readCommunityGifBytes,removeCommunityGif,communityLabels,submitCommunityGif} from "@/lib/community-gifs";
 
 type Context={params:Promise<{id:string}>};
 async function bytes(request:Request,context:Context){
@@ -29,4 +29,17 @@ export async function DELETE(request:Request,context:Context){
  if(!validCommunityGif(id))return error("GIF unavailable.",404);
  const result=await removeCommunityGif(session.user.id,id,new URL(request.url).searchParams.get("unlist")==="1");
  return "error" in result?error(result.error??"GIF unavailable.",result.status):json({ok:true});
+}
+
+export async function POST(request:Request,context:Context){
+ const session=await requireUser(request,{mutate:true});if(isResponse(session))return session;
+ const {id}=await context.params;
+ if(!communityGifsEnabled()||!validCommunityGif(id))return error("GIF unavailable.",404);
+ if(await hitRateLimit("community-gif-upload:"+session.user.id,3,60000))return error("Try submitting again shortly.",429);
+ const body=await readJson(request);
+ if(body?.contribute!==true||body?.rights!==true||typeof body.credit!=="boolean")return error("Confirm your permission and choice to submit this GIF for community reuse.",400);
+ const labels=communityLabels(body.title,body.tags,true);
+ if(!labels)return error("Use a short descriptive title and up to five word tags, without contact information or links.",400);
+ const result=await submitCommunityGif(session.user.id,id,{...labels,credit:body.credit});
+ return "error" in result?error(result.error??"GIF unavailable.",result.status):json({ok:true,reviewStatus:"pending"});
 }
