@@ -70,7 +70,8 @@ try{
  await ctx.addCookies([{name:"nl_session",value:author.token,url:base}]);
  const page=await ctx.newPage();await page.goto(base);await page.getByRole("button",{name:"GIF",exact:true}).first().click();
  const dialog=page.getByRole("dialog",{name:"GIF picker"});await dialog.getByRole("heading",{name:"Giv’er community GIFs"}).waitFor();
- assert.equal(external,0);assert.equal(plays,0);
+ assert.equal(external,0);assert.equal(plays,0);assert.equal(await dialog.getByAltText("Powered by GIPHY").count(),0);
+ await dialog.getByRole("button",{name:"GIPHY",exact:true}).click();await dialog.getByAltText("Powered by GIPHY").waitFor();await dialog.getByRole("button",{name:"Back to Giv’er community GIFs"}).click();await dialog.getByRole("heading",{name:"Giv’er community GIFs"}).waitFor();
  await dialog.getByText("Upload your own GIF",{exact:true}).click();
  await dialog.getByLabel("Choose GIF").setInputFiles({name:"synthetic.gif",mimeType:"image/gif",buffer:gif(12)});
  await dialog.getByLabel("I made this GIF",{exact:false}).check();await dialog.getByLabel("Contribute to the searchable Giv’er",{exact:false}).check();
@@ -110,6 +111,7 @@ try{
  const ownAfter=(await call(author,"/api/posts/"+source.id)).post;assert.equal(ownAfter.communityGif.id,id);assert.equal(ownAfter.communityGif.uploadedBy,null);
  await bytes(viewer,id,"",404);await bytes(viewer,id,"?post="+source.id);
  // Private owner upload: no review/byte or public search until attached.
+ await upload(priv,{listed:false,credit:false,rights:false,delay:15,expect:400});
  const ownPrivate=(await upload(priv,{listed:false,credit:false,delay:15})).id;
  await review(moderator,ownPrivate,"approve",404);await bytes(moderator,ownPrivate,"?review=1",404);
  const privatePost=(await call(priv,"/api/posts","POST",{communityGifId:ownPrivate},201)).post;assert.equal(privatePost.communityGif.status,"pending");
@@ -121,5 +123,18 @@ try{
  await call(viewer,"/api/reports","POST",{targetType:"community_gif",gifId:ownPrivate,postId:privatePost.id,category:"child_safety"},201);
  await bytes(viewer,ownPrivate,"?post="+privatePost.id,404);await bytes(priv,ownPrivate,"",404);assert.equal((await call(viewer,"/api/posts/"+privatePost.id)).post.communityGif,null);
  await ctx.close();
- console.log("Actual Chromium community GIF composer: explicit rights/listing/tag/upload, no external providers or autoplay request, search/preview/attach, uploader gallery, standalone reuse. API quote/reply, block, unlist source remains private-to-post, private draft review, approved follower, unauthorized reuse and child report fail closed.");
+ // Reopen only the disposable fixture, fill quotas with original normalized fixture bytes (no real data).
+ const payload=await bytes(author,id);await stop();const check=new PGlite(join(dir,"db"));
+ let pendingQuota;
+ try{
+   for(let i=0;i<10;i++){const x=randomUUID();await check.query("insert into media(id,owner_id,mime,bytes,width,height,review_status,community_gif) values($1,$2,'image/webp',$3,1,1,'pending',true)",[x,blocker.id,payload]);await check.query("insert into community_gifs(media_id,sha256,frames,duration_ms) values($1,$2,2,240)",[x,randomBytes(32).toString("hex")]);}
+ }finally{await check.close();}
+ await start();await upload(blocker,{delay:23,expect:409});await stop();const full=new PGlite(join(dir,"db"));
+ try{
+   const [{n}]=(await full.query("select count(*)::int as n from media where community_gif")).rows;
+   for(let i=n;i<200;i++){const x=randomUUID();await full.query("insert into media(id,owner_id,mime,bytes,width,height,review_status,community_gif) values($1,$2,'image/webp',$3,1,1,'pending',true)",[x,author.id,payload]);await full.query("insert into community_gifs(media_id,sha256,frames,duration_ms,listed,title) values($1,$2,2,240,$3,$4)",[x,randomBytes(32).toString("hex"),i===n,i===n?"Synthetic pending":""]);if(i===n)pendingQuota=x;}
+   await full.query("insert into rate_events(bucket,created_at) select 'community-gif-global-daily',now() from generate_series(1,500)");
+ }finally{await full.close();}
+ await start();await upload(viewer,{delay:24,expect:507});await bytes(author,id,"",429);await bytes(author,id,"",200,"HEAD");await bytes(moderator,pendingQuota,"?review=1",200);
+ console.log("Actual Chromium community GIF composer: explicit rights/listing/tag/upload, no external providers or autoplay request, search/preview/attach, uploader gallery, standalone reuse. API quote/reply, block, unlist source remains private-to-post, private draft review, approved follower, unauthorized reuse and child report fail closed. Exact member/global storage capacity and daily public playback cap deny further requests; separate staff review reserve still works.");
 }catch(e){console.error(log.slice(-18000));throw e;}finally{await browser?.close();await stop();await rm(dir,{recursive:true,force:true});}

@@ -111,8 +111,8 @@ export async function communityReviewQueue(){
 export async function reviewCommunityGif(reviewer:string,id:string,approve:boolean,note:string){
  return withTransaction(async query=>{
    await lockChildSafetyHoldGate(query);
-   const [m]=await query<{owner_id:string}>(`select m.owner_id from media m join community_gifs g on g.media_id=m.id
-    where m.id=$1 and m.community_gif and not m.safety_quarantined and not g.safety_reported and m.review_status='pending' and (g.listed or exists(select 1 from posts cp where cp.community_gif_id=m.id and cp.author_id=m.owner_id and not cp.hidden and not cp.removed and not cp.safety_quarantined)) for update of m,g`,[id]);
+   const [m]=await query<{owner_id:string}>(`select m.owner_id from media m join community_gifs g on g.media_id=m.id join users u on u.id=m.owner_id
+    where not u.suspended and ${publicAgeSql("u")} and m.id=$1 and m.community_gif and not m.safety_quarantined and not g.safety_reported and m.review_status='pending' and (g.listed or exists(select 1 from posts cp where cp.community_gif_id=m.id and cp.author_id=m.owner_id and not cp.hidden and not cp.removed and not cp.safety_quarantined)) for update of m,g`,[id]);
    if(!m||m.owner_id===reviewer)return {status:404,error:"GIF unavailable; another moderator must review this upload."};
    if(!approve){
      await query("update community_gifs set listed=false,credit=false,title='',tags='{}' where media_id=$1",[id]);
