@@ -990,15 +990,30 @@ struct PhotoGallery: View {
     }
     var body: some View {
         if available {
-            LazyVGrid(columns:[GridItem(.flexible(),spacing:4),GridItem(.flexible(),spacing:4)],spacing:4) {
-                ForEach(ids.indices,id:\.self) { index in
-                    PhotoAttachment(api:model.api,id:ids[index],
-                                    galleryLabel:"Open photo \(index + 1) of \(ids.count)",
-                                    galleryButtonID:"gallery-thumbnail-\(index + 1)",
-                                    onEnlarge:{ openAt(index) })
-                        .frame(maxWidth:.infinity,maxHeight:180)
+            // At most four reviewed thumbnails in this visible post. A small
+            // non-lazy grid keeps both rows and their hit targets stable while
+            // image data arrives. Reserve the same bounded cell height for
+            // loading, loaded and unavailable thumbnails: no feed jump.
+            Grid(horizontalSpacing:4,verticalSpacing:4) {
+                ForEach(0..<((ids.count + 1) / 2),id:\.self) { row in
+                    GridRow {
+                        ForEach(0..<2,id:\.self) { column in
+                            let index = row * 2 + column
+                            if ids.indices.contains(index) {
+                                PhotoAttachment(api:model.api,id:ids[index],
+                                                galleryLabel:"Open photo \(index + 1) of \(ids.count)",
+                                                galleryButtonID:"gallery-thumbnail-\(index + 1)",
+                                                onEnlarge:{ openAt(index) })
+                                    .frame(maxWidth:.infinity)
+                                    .frame(height:180)
+                            } else {
+                                Color.clear.frame(maxWidth:.infinity).frame(height:180)
+                                    .accessibilityHidden(true)
+                            }
+                        }
+                    }
                 }
-            }
+            }.frame(maxWidth:.infinity)
             .fullScreenCover(item:$open) { request in
                 FullScreenGallery(model:model,selection:request.selection,viewerID:request.viewerID,
                                   sourcePostID:sourcePostID,close:{open = nil})
@@ -3839,6 +3854,10 @@ private struct NativePrivacyPreferencesPanel: View {
             Button("Reload privacy settings") { Task { await load() } }.disabled(loading || busy)
         }.disabled(!eligible || busy)
         Section("Follow requests") {
+            if let requestNotice {
+                Text(requestNotice).font(.caption).foregroundStyle(GiverColors.muted)
+                    .accessibilityIdentifier("follow-request-result")
+            }
             if let requests {
                 if requests.isEmpty { Text("No pending follow requests.").font(.caption).foregroundStyle(GiverColors.muted) }
                 ForEach(requests) { request in
@@ -3855,7 +3874,6 @@ private struct NativePrivacyPreferencesPanel: View {
                 }
             } else if loading { ProgressView("Loading follow requests…") }
             else { Text("Follow requests are unavailable.").font(.caption) }
-            if let requestNotice { Text(requestNotice).font(.caption).foregroundStyle(GiverColors.muted) }
             Button("Refresh follow requests") { Task { await loadRequests() } }.disabled(loading || busy)
         }.disabled(!eligible || busy)
         }
@@ -3909,7 +3927,9 @@ private struct NativePrivacyPreferencesPanel: View {
                 try await model.api.resolveFollowRequest(member.id,handle:request.handle,approve:approve)
                 guard eligible, !Task.isCancelled else { return }
                 requests?.removeAll { $0.handle == request.handle }
-                requestNotice = approve ? "Follow request approved." : "Follow request denied."
+                let result = approve ? "Follow request approved." : "Follow request denied."
+                requestNotice = result
+                UIAccessibility.post(notification:.announcement,argument:result)
             } catch { if eligible, !Task.isCancelled { requestNotice = error.localizedDescription } }
         }
     }

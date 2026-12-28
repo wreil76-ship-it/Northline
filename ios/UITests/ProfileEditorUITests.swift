@@ -194,7 +194,15 @@ final class ProfileEditorUITests: XCTestCase {
         for _ in 0..<3 where !approve.isHittable { app.swipeUp() }
         XCTAssertTrue(approve.isHittable)
         approve.tap()
-        XCTAssertTrue(app.staticTexts["Follow request approved."].waitForExistence(timeout:15))
+        let result = app.staticTexts["follow-request-result"].firstMatch
+        if !result.waitForExistence(timeout:15) {
+            // Form rows can move as the approved request disappears. Reveal
+            // the stable result at the top of that section before asserting.
+            app.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.36))
+                .press(forDuration:0.08,thenDragTo:app.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.56)))
+        }
+        XCTAssertTrue(result.waitForExistence(timeout:10))
+        XCTAssertEqual(result.label,"Follow request approved.")
         XCTAssertFalse(approve.exists)
     }
     @MainActor func testJukeboxManualApplePlayerStaysVisibleWithDiscussionAndPresence() {
