@@ -41,8 +41,9 @@ export async function searchCommunityGifs(viewer:string,term:string,handle:strin
  order by g.created_at desc,m.id desc limit 12`,[viewer,term,handle]);
 }
 export async function ownCommunityGifs(viewer:string,paused=false){
- return sql(`select m.id,g.listed,case when $2 then false else g.credit end as credit,case when $2 then '' else g.title end as title,case when $2 then '{}'::text[] else g.tags end as tags,m.review_status as status,g.created_at as "createdAt"
- from community_gifs g join media m on m.id=g.media_id where m.owner_id=$1 and m.community_gif and not m.safety_quarantined and not g.safety_reported
+ return sql(`select m.id,g.listed,case when $2 then false else g.credit end as credit,case when $2 then '' else g.title end as title,case when $2 then '{}'::text[] else g.tags end as tags,m.review_status as status,g.created_at as "createdAt",
+ case when $2 then false else (m.review_status='pending' and not u.suspended and ${publicAgeSql("u")} and ${pendingReviewable}) end as "reviewQueued"
+ from community_gifs g join media m on m.id=g.media_id join users u on u.id=m.owner_id where m.owner_id=$1 and m.community_gif and not m.safety_quarantined and not g.safety_reported
  order by g.created_at desc,m.id desc limit 10`,[viewer,paused]);
 }
 const uploadState=globalThis as unknown as {giverCommunityGifDecoding?:boolean};
@@ -67,6 +68,19 @@ export async function uploadCommunityGif(viewer:string,input:Buffer,opts:{listed
    await query(`insert into community_gifs(media_id,listed,credit,title,tags,sha256,frames,duration_ms)
      values($1,$2,$3,$4,$5,$6,$7,$8)`,[m.id,opts.listed,opts.listed&&opts.credit,opts.title,opts.tags,processed.sha256,processed.frames,processed.durationMs]);
    return {status:201,id:m.id,reviewStatus:"pending"};
+ });
+}
+// Explicit owner opt-in can submit an already saved, pending private draft
+// without copying or re-uploading bytes. Never auto-list or bypass review.
+export async function submitCommunityGif(viewer:string,id:string,opts:{title:string;tags:string[];credit:boolean}){
+ return withTransaction(async query=>{
+   await lockChildSafetyHoldGate(query);
+   const [u]=await query<{visibility:string;age_band:string;suspended:boolean}>("select visibility,age_band,suspended from users where id=$1 for update",[viewer]);
+   if(!u||u.suspended||u.age_band!=="adult"||u.visibility!=="public")return {status:403,error:"Only an eligible public account may contribute to the community library."};
+   const [m]=await query("select m.id from media m join community_gifs g on g.media_id=m.id where m.id=$1 and m.owner_id=$2 and m.community_gif and not m.safety_quarantined and not g.safety_reported and m.review_status='pending' and not g.listed for update of m,g",[id,viewer]);
+   if(!m)return {status:404,error:"Private pending GIF unavailable."};
+   await query("update community_gifs set listed=true,credit=$2,title=$3,tags=$4 where media_id=$1",[id,opts.credit,opts.title,opts.tags]);
+   return {status:200};
  });
 }
 // Unlisting removes other-member reuse and retains an author's own posts.
