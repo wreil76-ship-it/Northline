@@ -4,6 +4,10 @@ on:
     paths:
       - 'src/app/api/account/**'
       - 'src/app/settings/**'
+      - 'src/components/AccountDeletionForm.tsx'
+      - 'src/components/AgeSafetyPanel.tsx'
+      - 'src/app/support/page.tsx'
+      - 'src/app/charter/page.tsx'
       - 'scripts/verify-account-deletion-audit.mjs'
       - '.github/workflows/giver-account-deletion-audit.yml'
 permissions:

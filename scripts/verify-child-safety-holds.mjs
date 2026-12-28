@@ -111,7 +111,7 @@ try{
  videoCase=await hold(owner,clipReport,[video]);await deniedMedia([owner.j,subject.j,mod.j,peer.j],video,clipReport);
  
  // Delete reporter and target independently. Unrelated content must still follow normal cascade.
- await json(reporter.j,"/api/account","DELETE",{confirm:reporter.handle});await json(subject.j,"/api/account","DELETE",{confirm:subject.handle});
+ await json(reporter.j,"/api/account","DELETE",{password:pw,confirmed:true});await json(subject.j,"/api/account","DELETE",{password:pw,confirmed:true});
  await decline(peer.j,"/api/users/"+subject.handle);await decline(peer.j,"/api/posts/"+reply);await denyFile(otherPhoto);
  await access(join(temp,"uploads",secondPhoto+".webp"));await access(join(temp,"uploads",photo+".webp"));assert.deepEqual(await readFile(join(temp,"uploads",photo+".webp")),originalDisk);
  const list=(await json(owner.j,hook)).cases;assert.equal(list.filter(x=>[postCase,msgCase,videoCase].includes(x.id)&&x.state==="active").length,3);
@@ -143,7 +143,7 @@ try{
  const racer=await signup("syntheticholdrace"),raceReporter=await signup("syntheticholdrpt");
  const racePhoto=await image(racer.j,"purple"),racePost=(await json(racer.j,"/api/posts","POST",{body:"Synthetic race marker",mediaId:racePhoto},201)).post.id;
  await approve(mod,racePhoto);const raceReport=await report(raceReporter.j,{targetType:"post",postId:racePost,category:"child_safety"});
- const [a,b]=await Promise.all([call(owner.j,hook,"POST",JSON.stringify({action:"create",reportId:raceReport,mediaIds:[racePhoto],...basis})),call(racer.j,"/api/account","DELETE",JSON.stringify({confirm:racer.handle}))]);
+ const [a,b]=await Promise.all([call(owner.j,hook,"POST",JSON.stringify({action:"create",reportId:raceReport,mediaIds:[racePhoto],...basis})),call(racer.j,"/api/account","DELETE",JSON.stringify({password:pw,confirmed:true}))]);
  assert.equal(b.status,200);assert.ok([201,404,409].includes(a.status));await decline(peer.j,media(racePhoto));
  if(a.status===201){const data=await a.json();await access(join(temp,"uploads",racePhoto+".webp"));await json(owner.j,hook,"POST",{action:"dispose",caseId:data.caseId,authority:"Synthetic authority disposition",rationale:"Synthetic approved race disposition",earlyReleaseBasis:"Synthetic express early disposition authority",confirmed:true});}
  await assert.rejects(access(join(temp,"uploads",racePhoto+".webp")));

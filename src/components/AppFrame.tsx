@@ -285,7 +285,7 @@ export function AppFrame({ children }: { children: React.ReactNode }) {
     return <main className="charter" id="main"><Link href="/">Back to Giv’er</Link>{children}</main>;
   }
   if (me && restrictedAge && !publicPage && me.agePolicy) {
-    return <AgeSafetyPanel key={me.id} policy={me.agePolicy} handle={me.handle} refresh={refresh} logout={logout}/>;
+    return <AgeSafetyPanel key={me.id} policy={me.agePolicy} refresh={refresh} logout={logout}/>;
   }
   const links = [
     ["/", "Home"],

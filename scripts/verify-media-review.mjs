@@ -157,7 +157,7 @@ try{
   assert.equal((await req(alice,media(pendingPublic))).status,200);
   assert.equal((await req(bob,media(vid))).status,404,"Rejected media stays held after disabling flag");
   assert.equal((await req(bob,media(draft))).status,404);
-  await json(alice,"/api/account","DELETE",{confirm:"reviewalice"});
+  await json(alice,"/api/account","DELETE",{password:pw,confirmed:true});
   assert.equal((await req(mod,media(photo))).status,404);
   // Both flags enabled: no ordinary or explicit queue preview for age-restricted owners.
   const minor=await signup("reviewlegacyminor");

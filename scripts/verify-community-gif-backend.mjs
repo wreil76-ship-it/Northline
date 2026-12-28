@@ -1,5 +1,8 @@
 // Isolated synthetic DB and actual local Next/Chromium entry points, no production accounts or provider traffic.
 import assert from "node:assert/strict";
+import { hashPassword } from "../src/lib/crypto.ts";
+const fixturePassword = randomBytes(12).toString("base64url")+"A1";
+const fixtureHash = await hashPassword(fixturePassword);
 import { PGlite } from "@electric-sql/pglite";
 import { randomUUID,randomBytes,createHash } from "node:crypto";
 import { mkdtemp,readdir,readFile,rm } from "node:fs/promises";
@@ -16,7 +19,7 @@ try {
  for(const label of ["owner","moderator","author","viewer","blocker","private"]){
    const handle="gif"+label,id=randomUUID(),token=randomBytes(32).toString("base64url");
    users[label]={id,handle,token,cookies:new Map([["nl_session",token]])};
-   await db.query("insert into users(id,handle,display_name,email,password_hash,province,visibility,role,age_band,age_declared_at,created_at) values($1,$2,$3,$4,'fixture-only','Ontario, Canada',$5,$6,'adult',now(),now()-interval '48 hours')",[id,handle,"Synthetic "+label,handle+"@fixture.invalid",label==="private"?"approved":"public",["owner","moderator"].includes(label)?"moderator":"user"]);
+   await db.query("insert into users(id,handle,display_name,email,password_hash,province,visibility,role,age_band,age_declared_at,created_at) values($1,$2,$3,$4,$7,'Ontario, Canada',$5,$6,'adult',now(),now()-interval '48 hours')",[id,handle,"Synthetic "+label,handle+"@fixture.invalid",label==="private"?"approved":"public",["owner","moderator"].includes(label)?"moderator":"user",fixtureHash]);
    await db.query("insert into sessions(user_id,token_hash) values($1,$2)",[id,createHash("sha256").update(token).digest("hex")]);
  }
 } finally {await db.close();}
@@ -94,7 +97,7 @@ try{
  const second=(await upload(author,{delay:12,credit:false})).id;await review(moderator,second);assert.equal((await search(viewer)).items[0].uploadedBy,null);
  await call(author,"/api/me","PATCH",{visibility:"approved"});assert.deepEqual((await search(viewer)).items,[]);await bytes(viewer,second,"",404);
  await call(author,"/api/me","PATCH",{visibility:"public"});assert.deepEqual((await search(viewer)).items,[]);await bytes(viewer,second,"",404);
- await call(author,"/api/account","DELETE",{confirm:author.handle});await bytes(owner,second,"",404);
+ await call(author,"/api/account","DELETE",{password:fixturePassword,confirmed:true});await bytes(owner,second,"",404);
  await bytes(owner,first,"",404);
  const disposed=await call(owner,"/api/admin/child-safety-holds","POST",{action:"dispose",caseId:held.caseId,authority:"Synthetic authority",rationale:"Synthetic lawful decision",earlyReleaseBasis:"Synthetic permission",confirmed:true});
  assert.equal(disposed.state,"released");

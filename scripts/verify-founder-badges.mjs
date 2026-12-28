@@ -142,7 +142,7 @@ assert.equal(redacted.status,200);
 assert.equal(redacted.data.post.quote.unavailable,true);
 assert.equal(redacted.data.post.quote.authorFounderBadge,false,"Privacy redaction must remove founder status with hidden identity");
 
-assert.equal((await request(first.jar,"/api/account","DELETE",{confirm:first.handle})).status,200);
+assert.equal((await request(first.jar,"/api/account","DELETE",{password,confirmed:true})).status,200);
 assert.equal((await request(owner.jar,"/api/admin/suspend","POST",{handle:second.handle,suspended:true})).status,200);
 assert.equal((await request(owner.jar,activation)).data.slotsClaimed,100);
 const newMember=await signup("founderafterdelete");

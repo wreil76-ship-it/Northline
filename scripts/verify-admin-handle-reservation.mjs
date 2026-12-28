@@ -53,11 +53,11 @@ assert.ok(!exp.raw.includes(reserved));
 assert.ok(!exp.raw.includes("ADMIN_HANDLES"));
 // Existing owner ID and access remain unchanged, then synthetic owner can delete normally.
 assert.equal((await call(ownerJar,"/api/me")).data.user.id,loginId);
-assert.equal((await call(ownerJar,"/api/account","DELETE",{confirm:owner})).status,200);
+assert.equal((await call(ownerJar,"/api/account","DELETE",{password:ownerPassword,confirmed:true})).status,200);
 assert.equal((await call(ownerJar,"/api/me")).data.user,null);
 const reclaim=await signup(session(),owner.toUpperCase(),"reclaim@giver.test");
 assert.equal(reclaim.status,409,reclaim.raw);
 assert.deepEqual(reclaim.data,taken.data);
-assert.equal((await call(normal,"/api/account","DELETE",{confirm:"ordinarymember"})).status,200);
+assert.equal((await call(normal,"/api/account","DELETE",{password,confirmed:true})).status,200);
 assert.equal((await signup(session(),"ordinarymember","newmember@giver.test")).status,200);
 console.log("Reserved configured handles reject case-insensitive public signup; original synthetic owner privileges, account deletion, ordinary reuse and API non-disclosure verified.");
