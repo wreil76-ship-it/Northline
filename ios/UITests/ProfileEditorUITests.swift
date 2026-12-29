@@ -68,7 +68,7 @@ final class ProfileEditorUITests: XCTestCase {
 
     @MainActor func testCopyPostLinkInFeedThreadAndReplyUsesLocalClipboard() {
         let app=XCUIApplication()
-        app.launchArguments=["--giver-preview","--giver-preview-social-video","--giver-preview-feed-stability"]
+        app.launchArguments=["--giver-preview","--giver-preview-social-video","--giver-preview-feed-stability","--giver-preview-thread-return"]
         app.launch()
         let postID="00000000-0000-4000-8000-000000000001"
         let replyID="00000000-0000-4000-8000-000000000010"
@@ -92,6 +92,30 @@ final class ProfileEditorUITests: XCTestCase {
         XCTAssertTrue(app.navigationBars["Conversation"].waitForExistence(timeout:15))
         checkCopy(postID)
         checkCopy(replyID)
+        app.navigationBars["Conversation"].buttons.firstMatch.tap()
+        XCTAssertTrue(app.scrollViews["giver-home-feed-scroll"].waitForExistence(timeout:20))
+        let following=app.buttons["feed-tab-following"].firstMatch
+        reveal(following,upward:false)
+        XCTAssertTrue(following.isHittable); following.tap()
+        let deep=app.buttons["open-post-00000000-0000-4000-8000-000000000004"].firstMatch
+        reveal(deep)
+        XCTAssertTrue(deep.isHittable)
+        RunLoop.current.run(until:Date().addingTimeInterval(0.5))
+        let expectedY=deep.frame.minY
+        deep.tap()
+        XCTAssertTrue(app.navigationBars["Conversation"].waitForExistence(timeout:15))
+        XCTAssertTrue(app.staticTexts.containing(NSPredicate(format:"label BEGINSWITH %@","Synthetic feed card 4.")).firstMatch.waitForExistence(timeout:15))
+        app.navigationBars["Conversation"].buttons.firstMatch.tap()
+        XCTAssertTrue(app.scrollViews["giver-home-feed-scroll"].waitForExistence(timeout:20))
+        let restored=NSPredicate { _, _ in deep.exists && deep.isHittable && abs(deep.frame.minY-expectedY)<=16 }
+        XCTAssertEqual(XCTWaiter.wait(for:[XCTNSPredicateExpectation(predicate:restored,object:nil)],timeout:15),.completed,
+                       "Back must restore the deep card and its pre-open viewport offset after earlier server row removal")
+        XCTAssertFalse(app.buttons["open-public-composer"].isHittable,"Must not jump to feed top")
+        // Verify the server-omitted row was not restored from stale content.
+        reveal(app.buttons["open-public-composer"],upward:false)
+        XCTAssertTrue(app.buttons["open-public-composer"].isHittable)
+        XCTAssertTrue(following.isSelected, "Returning must retain the chosen Following feed")
+        XCTAssertFalse(app.buttons["open-post-00000000-0000-4000-8000-000000000002"].exists)
     }
 
     @MainActor func testCanonicalFacebookCardLoadsClosesAndKeepsFallback() {
