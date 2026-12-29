@@ -487,7 +487,7 @@ final class ProfileEditorUITests: XCTestCase {
         let keyboard=app.keyboards.firstMatch
         let web=app.webViews.firstMatch
         func rect(_ element:XCUIElement)->String {
-            element.exists ? NSStringFromCGRect(element.frame) : "absent"
+            element.exists ? String(describing: element.frame) : "absent"
         }
         func layoutEvidence(_ stage:String) {
             let warning=app.staticTexts["jukebox-player-too-small"].firstMatch
