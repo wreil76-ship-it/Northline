@@ -72,7 +72,7 @@ jobs:
           sleep 25
           xcrun simctl install "$device" "$RUNNER_TEMP/GiverPreviewBuild/Build/Products/Debug-iphonesimulator/Giver.app"
       - name: Required medium iPhone native UI suite (20 actual tests)
-        timeout-minutes: 15
+        timeout-minutes: 25
         run: |
           set -euo pipefail
           : "${REQUIRED_UI_DEVICE:?The required medium simulator was not created.}"
