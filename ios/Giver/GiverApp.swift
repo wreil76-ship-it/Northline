@@ -1213,7 +1213,7 @@ struct VideoAttachment: View {
     var body: some View {
         Group {
             if let player {
-                VideoPlayer(player: player).frame(height: 240)
+                VideoPlayer(player: player)
                     .clipShape(RoundedRectangle(cornerRadius: 12))
             } else {
                 Button {
@@ -1222,10 +1222,12 @@ struct VideoAttachment: View {
                     HStack {
                         Image(systemName: "play.circle.fill").font(.title2)
                         Text(failed ? "Retry video" : requested ? "Loading video…" : "Play video")
-                    }.padding(16).frame(maxWidth: .infinity).background(GiverColors.soft, in: RoundedRectangle(cornerRadius: 12))
+                    }.padding(16).frame(maxWidth: .infinity, maxHeight: .infinity).background(GiverColors.soft, in: RoundedRectangle(cornerRadius: 12))
                 }.buttonStyle(.plain).disabled(requested)
             }
         }
+        // Loading, playback, failure and cleanup use one bounded footprint.
+        .frame(height: 240)
         .task(id: requested) {
             guard requested else { return }
             do {
@@ -1325,9 +1327,12 @@ struct FeedScreen: View {
                     Text(canadaOnly ? "No Canadian posts here yet. Switch to Anywhere to see more." : "The feed is quiet.").foregroundStyle(GiverColors.muted).padding(24)
                 }
                 ForEach(posts.filter { !model.deletedPostIDs.contains($0.id) }) { post in
-                    PostTile(model: model, member: member, post: post, autoplayOnHome: autoplayAllowed && !compose, didBlock: { author in
-                        hiddenAuthors.insert(author.id); posts.removeAll { $0.author.id == author.id }
-                    })
+                    VStack(spacing: 0) {
+                        PostTile(model: model, member: member, post: post, autoplayOnHome: autoplayAllowed && !compose, didBlock: { author in
+                            hiddenAuthors.insert(author.id); posts.removeAll { $0.author.id == author.id }
+                        })
+                        Divider().overlay(GiverColors.line)
+                    }.id(post.id)
                     .task(id: tab) {
                         guard tab == .campfire else { return }
                         do { try await Task.sleep(for: .milliseconds(800)) } catch { return }
@@ -1335,7 +1340,6 @@ struct FeedScreen: View {
                         seen = Dictionary(uniqueKeysWithValues: seen.sorted { $0.value > $1.value }.prefix(250).map { ($0.key, $0.value) })
                         UserDefaults.standard.set(seen, forKey: seenKey)
                     }
-                    Divider().overlay(GiverColors.line)
                 }
             }
         }.background(GiverColors.bg)
@@ -1513,6 +1517,7 @@ struct PostTile: View {
                     NavigationLink { AnyView(ThreadScreen(model: model, member: member, id: post.id, initialPost: post)) } label: {
                         Text("Open").font(.caption).foregroundStyle(GiverColors.muted)
                     }.buttonStyle(.plain)
+                        .accessibilityIdentifier("open-post-" + post.id)
                 }
                 Text("@" + post.author.handle + (post.province.map { " · " + $0 } ?? ""))
                     .font(.caption).foregroundStyle(GiverColors.muted)
@@ -1554,7 +1559,7 @@ struct PostTile: View {
                             if ids.count == 1 { PhotoAttachment(api: model.api, id: ids[0]) }
                             else { PhotoGallery(model:model,ids:ids,sourcePostID:post.id) }
                         } else if post.photoIds?.isEmpty != false, let id = post.permittedMediaID(viewerID: member.id) {
-                            if post.mediaKind == "video" { VideoAttachment(api: model.api, id: id) }
+                            if post.mediaKind == "video" { VideoAttachment(api: model.api, id: id).id(member.id + ":" + post.id + ":" + id) }
                             else { PhotoAttachment(api: model.api, id: id) }
                         }
                     }
@@ -1590,7 +1595,7 @@ struct PostTile: View {
                                             if ids.count == 1 { PhotoAttachment(api: model.api, id: ids[0]) }
                                             else { PhotoGallery(model:model,ids:ids,sourcePostID:quoted.id) }
                                         } else if quoted.photoIds?.isEmpty != false, let id = previewID {
-                                            if quoted.mediaKind == "video" { VideoAttachment(api: model.api, id: id) }
+                                            if quoted.mediaKind == "video" { VideoAttachment(api: model.api, id: id).id(member.id + ":" + quoted.id + ":" + id) }
                                             else { PhotoAttachment(api: model.api, id: id) }
                                         }
                                     }
@@ -1659,6 +1664,12 @@ struct PostTile: View {
                     if post.canSuggestNote == true && post.hidden != true {
                         Button("Suggest a Context Note") { suggest = true }
                             .font(.caption).buttonStyle(.plain).foregroundStyle(GiverColors.accent).padding(.vertical, 6)
+                    }
+                    if let permalink = post.canonicalPermalink, model.member?.id == member.id {
+                        CopyPostLinkButton(postID: post.id, link: permalink, canCopy: {
+                            model.member?.id == member.id && !model.deletedPostIDs.contains(post.id) &&
+                            !model.blockedProfileIDs.contains(post.author.id) && post.canonicalPermalink == permalink
+                        })
                     }
                     HStack {
                         Button("Quote") { quote = true }.disabled(post.removed == true)
@@ -3045,6 +3056,50 @@ struct MessagesScreen: View {
     guard !value.isEmpty else { return }
     UIPasteboard.general.setItems([[UTType.utf8PlainText.identifier: value]], options: [.localOnly: true])
     UIAccessibility.post(notification: .announcement, argument: "Copied")
+}
+
+// Explicit local-only clipboard action for a visible server-authorized post
+// or reply. No share sheet, remote request, clipboard read or access grant.
+private struct CopyPostLinkButton: View {
+    let postID: String
+    let link: String
+    let canCopy: () -> Bool
+    @State private var copied = false
+    #if DEBUG
+    @State private var verifiedSyntheticCopy = false
+    #endif
+    var body: some View {
+        Button {
+            guard canCopy() else { return }
+            copyVisibleText(link)
+            copied = true
+            #if DEBUG
+            // Read only our just-written synthetic URL in the isolated UI fixture.
+            // No production clipboard read or value displayed/logged.
+            if ProcessInfo.processInfo.arguments.contains("--giver-preview-feed-stability") {
+                verifiedSyntheticCopy = (UIPasteboard.general.string == link)
+            }
+            #endif
+        } label: {
+            ZStack(alignment: .leading) {
+                Label("Link copied", systemImage: "checkmark").hidden().accessibilityHidden(true)
+                Label(copied ? "Link copied" : "Copy link", systemImage: copied ? "checkmark" : "link")
+            }.font(.caption.weight(.semibold)).foregroundStyle(GiverColors.muted)
+                .frame(minWidth:44,minHeight:44,alignment:.leading)
+                .contentShape(Rectangle())
+        }.buttonStyle(.plain)
+            .accessibilityIdentifier("copy-post-link-" + postID)
+            .accessibilityLabel(copied ? "Link copied" : "Copy link")
+            .accessibilityHint("Copies the post address to this device. Viewers must still have access.")
+            #if DEBUG
+            .accessibilityValue(verifiedSyntheticCopy ? "Synthetic clipboard verified" : "")
+            #endif
+            .task(id: copied) {
+                guard copied else { return }
+                do { try await Task.sleep(for: .seconds(3)); copied = false } catch {}
+            }
+            .onChange(of: link) { _, _ in copied = false }
+    }
 }
 
 private struct CopyVisibleTextButton: View {
@@ -4645,6 +4700,7 @@ final class GiverPreviewProtocol: URLProtocol, @unchecked Sendable {
         let now = ISO8601DateFormatter().string(from: Date().addingTimeInterval(-120))
         let youtubePreview = ProcessInfo.processInfo.arguments.contains("--giver-preview-youtube")
         let socialVideoPreview = ProcessInfo.processInfo.arguments.contains("--giver-preview-social-video")
+        let feedStabilityPreview = ProcessInfo.processInfo.arguments.contains("--giver-preview-feed-stability")
         let tikTokPreview = ProcessInfo.processInfo.arguments.contains("--giver-preview-tiktok")
         let opaqueViewerPreview = ProcessInfo.processInfo.arguments.contains("--giver-preview-opaque-viewer")
         let authorRepairPreview = ProcessInfo.processInfo.arguments.contains("--giver-preview-author-repair")
@@ -4686,6 +4742,23 @@ final class GiverPreviewProtocol: URLProtocol, @unchecked Sendable {
             "id":"00000000-0000-4000-8000-000000000002","body":"A little kindness goes a long way. Glad to have a Canadian place to connect.",
             "author":marc,"likeCount":8,"replyCount":1,"viewCount":29,"boostCount":1,"createdAt":now,"province":"Québec"
         ]
+        var scrollFixturePosts: [[String:Any]] = []
+        var scrollFixtureReply: [String:Any] = [:]
+        if feedStabilityPreview {
+            first["hidden"] = false; first["removed"] = false; first["piiFlags"] = [String]()
+            for index in 2...9 {
+                var card = second
+                card["id"] = "00000000-0000-4000-8000-" + String(format:"%012d",index)
+                card["body"] = "Synthetic feed card " + String(index) + ". " + String(repeating:"Local test only. ",count:9)
+                card["hidden"] = false; card["removed"] = false; card["piiFlags"] = [String]()
+                scrollFixturePosts.append(card)
+            }
+            scrollFixtureReply = second
+            scrollFixtureReply["id"] = "00000000-0000-4000-8000-000000000010"
+            scrollFixtureReply["replyToId"] = first["id"]
+            scrollFixtureReply["body"] = "Synthetic local reply"
+            scrollFixtureReply["hidden"] = false; scrollFixtureReply["removed"] = false; scrollFixtureReply["piiFlags"] = [String]()
+        }
         var quotedPreview = first
         let originalID = "00000000-0000-4000-8000-000000000002"
         quotedPreview["quote"] = ["id":originalID,"body":"A little kindness goes a long way. Glad to have a Canadian place to connect.", "authorHandle":"marcqc","authorName":"Marc T.","unavailable":false,"hidden":false,"removed":false]
@@ -4873,8 +4946,13 @@ final class GiverPreviewProtocol: URLProtocol, @unchecked Sendable {
             } else { status = 400; data = ["error":"Invalid fixture reaction."] }
         case "/api/feed":
             let args = ProcessInfo.processInfo.arguments
-            if args.contains("--giver-preview-media-review") { data = ["posts":[pendingMediaPreview,rejectedMediaPreview]] }
+            if feedStabilityPreview { data = ["posts":[first] + scrollFixturePosts] }
+            else if args.contains("--giver-preview-media-review") { data = ["posts":[pendingMediaPreview,rejectedMediaPreview]] }
             else { data = ["posts": args.contains("--giver-preview-quote") ? [quotedPreview,redactedPreview] : [first,second]] }
+        case "/api/posts/00000000-0000-4000-8000-000000000001" where feedStabilityPreview:
+            data = ["post":first,"replies":[scrollFixtureReply]]
+        case "/api/posts/00000000-0000-4000-8000-000000000010" where feedStabilityPreview:
+            data = ["post":scrollFixtureReply,"parent":first,"replies":[]]
         case "/api/posts/00000000-0000-4000-8000-000000000002":
             data = ["post":second,"replies":[]]
         case "/api/discovery":
