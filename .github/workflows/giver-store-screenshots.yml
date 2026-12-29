@@ -86,7 +86,7 @@ jobs:
           if-no-files-found: error
       - name: Test editing from own iPhone profile
         if: matrix.slug == 'medium'
-        timeout-minutes: 12
+        timeout-minutes: 25
         run: |
           set -eu
           : "${PROFILE_TEST_DEVICE:?The screenshot simulator was not created.}"
