@@ -19,6 +19,8 @@ import UIKit
     @State private var alternateFacebook=false
     @State private var connection:SocialPlayerConnection = .connecting
     @State private var restrictedFrame=false
+    // Once a player slot is presented, retain its geometry until the row is removed.
+    @State private var reservedPlayerSpace = false
 
     private var selected: Bool { model.activeSocialVideoCard == token }
     private var automaticAvailable: Bool {
@@ -38,57 +40,18 @@ import UIKit
             Label(video.label, systemImage: "play.rectangle.fill")
                 .font(.subheadline.bold()).foregroundStyle(GiverColors.ink)
             Link("Open original", destination: video.url).font(.caption)
-            if selected {
-                // Navigation completing is not evidence of playback. Keep
-                // controls above the fixed-height player so a blank frame
-                // never hides the available fallback actions.
-                Text(connection.message(provider:video.provider))
-                    .font(.caption).foregroundStyle(GiverColors.muted)
-                    .accessibilityIdentifier("social-player-status")
-                if video.provider == .tiktok {
-                    Text("If TikTok asks you to watch in its app, use Open original. Giv’er does not open provider app redirects automatically.")
-                        .font(.caption).foregroundStyle(GiverColors.muted)
-                        .accessibilityIdentifier("social-player-tiktok-original")
+            // Both control states occupy the same envelope while a player slot
+            // is reserved. Provider callbacks cannot change the feed's row height.
+            if wantsAutomatic || reservedPlayerSpace {
+                ZStack(alignment: .topLeading) {
+                    inactiveControls.hidden().accessibilityHidden(true).allowsHitTesting(false)
+                    activeControls.hidden().accessibilityHidden(true).allowsHitTesting(false)
+                    if selected { activeControls } else { inactiveControls }
                 }
-                if restrictedFrame {
-                    Text("A provider frame was blocked by Giv’er’s privacy guard. Playback may be limited.")
-                        .font(.caption).foregroundStyle(GiverColors.muted)
-                        .accessibilityIdentifier("social-player-restricted-frame")
-                }
-                HStack(spacing:8) {
-                    Button("Reload player"){retryPlayer(alternate:alternateFacebook)}
-                        .font(.caption).buttonStyle(.bordered)
-                    Button("Close player"){attempted=true;close()}
-                        .font(.caption).buttonStyle(.bordered)
-                }
-                if video.alternateFacebookFrame != nil {
-                    Button(alternateFacebook ? "Try original Facebook player":"Try alternate Facebook player") {
-                        retryPlayer(alternate:!alternateFacebook)
-                    }.font(.caption.bold()).buttonStyle(.bordered)
-                        .accessibilityIdentifier("social-video-alternate")
-                    if alternateFacebook {
-                        Text("Alternate official Facebook player. Same privacy settings; Facebook controls availability.")
-                            .font(.caption2).foregroundStyle(GiverColors.muted)
-                    }
-                }
-                if connection != .failed {
-                    let id=reloadID
-                    OfficialSocialPlayer(video:video,alternateFacebook:alternateFacebook,event:{event in
-                        guard selected,reloadID==id else{return}
-                        receive(event)
-                    }).id(id)
-                        .frame(height:video.vertical ? 420:220)
-                        .accessibilityIdentifier("social-video-player")
-                }
+                playerSlot
+                    .modifier(SocialVideoVisibility(changed: visibilityChanged))
             } else {
-                Text(privacyText).font(.caption).foregroundStyle(GiverColors.muted)
-                Button("Load " + video.label) { requestPlayer() }
-                    .font(.subheadline.bold()).buttonStyle(.bordered)
-                    .accessibilityIdentifier("social-video-load")
-                if automaticAvailable && !consented {
-                    Button(preferenceLabel) { confirmPreference = true }
-                        .font(.caption).buttonStyle(.bordered)
-                }
+                inactiveControls
             }
         }
         .padding(9)
@@ -104,15 +67,10 @@ import UIKit
         } message: {
             Text("When supported cards scroll into view, " + (video.provider == .tiktok ? "TikTok" : "Meta") + " may receive your IP address and playback activity. Videos still require a tap to play. You can turn this off in Privacy & Security.")
         }
-        .modifier(SocialVideoVisibility(changed: { value in
-            let wasVisible = visible
-            visible = value
-            if value { considerAutomatic() }
-            else if wasVisible { attempted = false; close() }
-        }))
+        .onAppear { if wantsAutomatic { reservedPlayerSpace = true } }
         .onDisappear { visible = false; attempted = false; close() }
         .onChange(of: wantsAutomatic) { _, enabled in
-            if enabled { attempted = false; considerAutomatic() }
+            if enabled { reservedPlayerSpace = true; attempted = false; considerAutomatic() }
             else { if automatic { close() } }
         }
         .onChange(of: allowAutomatic) { _, enabled in
@@ -138,6 +96,89 @@ import UIKit
         }
     }
 
+    private var inactiveControls: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(privacyText).font(.caption).foregroundStyle(GiverColors.muted)
+            Button("Load " + video.label) { requestPlayer() }
+                .font(.subheadline.bold()).buttonStyle(.bordered)
+                .accessibilityIdentifier("social-video-load")
+            if automaticAvailable && !consented {
+                Button(preferenceLabel) { confirmPreference = true }
+                    .font(.caption).buttonStyle(.bordered)
+            }
+        }
+    }
+    private var activeControls: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            // Reserve the longest localized status at the current Dynamic Type
+            // size rather than guessing a point height or clipping warnings.
+            ZStack(alignment: .topLeading) {
+                ForEach(SocialPlayerConnection.allCases, id: \.self) { status in
+                    Text(status.message(provider:video.provider)).hidden().accessibilityHidden(true)
+                }
+                Text(connection.message(provider:video.provider))
+                    .accessibilityIdentifier("social-player-status")
+            }.font(.caption).foregroundStyle(GiverColors.muted)
+            if video.provider == .tiktok {
+                Text("If TikTok asks you to watch in its app, use Open original. Giv’er does not open provider app redirects automatically.")
+                    .font(.caption).foregroundStyle(GiverColors.muted)
+                    .accessibilityIdentifier("social-player-tiktok-original")
+            }
+            Text("A provider frame was blocked by Giv’er’s privacy guard. Playback may be limited.")
+                .font(.caption).foregroundStyle(GiverColors.muted)
+                .opacity(restrictedFrame ? 1 : 0)
+                .accessibilityHidden(!restrictedFrame)
+                .accessibilityIdentifier("social-player-restricted-frame")
+            HStack(spacing:8) {
+                Button("Reload player"){retryPlayer(alternate:alternateFacebook)}
+                    .font(.caption).buttonStyle(.bordered)
+                Button("Close player"){attempted=true;close()}
+                    .font(.caption).buttonStyle(.bordered)
+            }
+            if video.alternateFacebookFrame != nil {
+                Button { retryPlayer(alternate:!alternateFacebook) } label: {
+                    ZStack(alignment: .leading) {
+                        Text("Try alternate Facebook player").hidden().accessibilityHidden(true)
+                        Text("Try original Facebook player").hidden().accessibilityHidden(true)
+                        Text(alternateFacebook ? "Try original Facebook player":"Try alternate Facebook player")
+                    }
+                }.font(.caption.bold()).buttonStyle(.bordered)
+                    .accessibilityIdentifier("social-video-alternate")
+                Text("Alternate official Facebook player. Same privacy settings; Facebook controls availability.")
+                    .font(.caption2).foregroundStyle(GiverColors.muted)
+                    .opacity(alternateFacebook ? 1 : 0).accessibilityHidden(!alternateFacebook)
+            }
+        }
+    }
+    private var playerSlot: some View {
+        ZStack {
+            if selected && connection != .failed {
+                let id = reloadID
+                OfficialSocialPlayer(video:video,alternateFacebook:alternateFacebook,event:{event in
+                    guard selected,reloadID==id else{return}
+                    receive(event)
+                }).id(id).accessibilityIdentifier("social-video-player")
+            } else {
+                VStack {
+                    Image(systemName: "play.rectangle").font(.title)
+                    Text(selected ? "Player unavailable" : "Player unloaded").font(.caption)
+                }.foregroundStyle(GiverColors.muted)
+                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                 .background(GiverColors.soft)
+            }
+        }.frame(height:video.vertical ? 420:220)
+    }
+    private func visibilityChanged(_ value: Bool) {
+        let wasVisible = visible
+        visible = value
+        if value { considerAutomatic() }
+        else if wasVisible {
+            // The slot no longer collapses on close, so its own visibility
+            // cannot immediately reverse due to a player becoming unloaded.
+            attempted = false; close()
+        }
+    }
+
     private var privacyText: String {
         "Loading connects your device to " + video.provider.rawValue + ", which may receive your IP address, playback activity and its own cookies. Giv’er does not send your account details."
     }
@@ -152,6 +193,7 @@ import UIKit
         guard !video.short, model.member != nil, model.member?.agePolicy?.restricted != true,
               scenePhase == .active, allowAutomatic else { return }
         if automatic && (!wantsAutomatic || !visible || model.activeSocialVideoCard != nil || model.activeYouTubeCard != nil || model.activeAppleMusicCard != nil) { return }
+        reservedPlayerSpace = true
         self.automatic=automatic;attempted=true
         retryPlayer(alternate:false)
         model.activeYouTubeCard = nil
@@ -177,7 +219,7 @@ import UIKit
     }
 }
 private enum SocialPlayerEvent {case connected,failed,providerError,restrictedFrame}
-private enum SocialPlayerConnection:Equatable {
+private enum SocialPlayerConnection:CaseIterable, Hashable {
     case connecting,connected,failed,providerError,timedOut
     func message(provider:SocialVideo.Provider)->String {
         switch self {
@@ -221,7 +263,19 @@ private struct SocialVideoVisibility: ViewModifier {
         if ProcessInfo.processInfo.arguments.contains("--giver-preview-social-video") {
             // Synthetic shell verifies the actual WebKit origin without external resources.
             let title=alternateFacebook ? "Synthetic alternate Facebook embed (no remote video)":"Synthetic provider embed (no remote video)"
-            html="<html><body>"+title+"<p id='origin'></p><script>document.getElementById('origin').textContent=location.origin</script></body></html>"
+            if ProcessInfo.processInfo.arguments.contains("--giver-preview-feed-stability") {
+                // Generated one-second colour clip; no audio, network or provider.
+                html = """
+                <html><head><meta name="viewport" content="width=device-width,initial-scale=1">
+                <meta http-equiv="Content-Security-Policy" content="default-src 'none'; media-src data:; script-src 'unsafe-inline'; style-src 'unsafe-inline'">
+                </head><body><p>\(title)</p><button id="play">Play synthetic video</button>
+                <p id="status" role="status">Synthetic video idle</p>
+                <video id="clip" playsinline muted loop width="96" height="64" src="data:video/mp4;base64,AAAAIGZ0eXBpc29tAAACAGlzb21pc28yYXZjMW1wNDEAAAN1bW9vdgAAAGxtdmhkAAAAAAAAAAAAAAAAAAAD6AAAA+gAAQAAAQAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAgAAAqB0cmFrAAAAXHRraGQAAAADAAAAAAAAAAAAAAABAAAAAAAAA+gAAAAAAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAABAAAAAAGAAAABAAAAAAAAkZWR0cwAAABxlbHN0AAAAAAAAAAEAAAPoAAAQAAABAAAAAAIYbWRpYQAAACBtZGhkAAAAAAAAAAAAAAAAAAAoAAAAKABVxAAAAAAALWhkbHIAAAAAAAAAAHZpZGUAAAAAAAAAAAAAAABWaWRlb0hhbmRsZXIAAAABw21pbmYAAAAUdm1oZAAAAAEAAAAAAAAAAAAAACRkaW5mAAAAHGRyZWYAAAAAAAAAAQAAAAx1cmwgAAAAAQAAAYNzdGJsAAAAv3N0c2QAAAAAAAAAAQAAAK9hdmMxAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAAAAGAAQABIAAAASAAAAAAAAAABFUxhdmM2MS4xOS4xMDEgbGlieDI2NAAAAAAAAAAAAAAAGP//AAAANWF2Y0MBZAAK/+EAGGdkAAqs2UYmwEQAAAMABAAAAwAoPEiWWAEABmjr48siwP34+AAAAAAQcGFzcAAAAAEAAAABAAAAFGJ0cnQAAAAAAAAYsAAAAAAAAAAYc3R0cwAAAAAAAAABAAAABQAACAAAAAAUc3RzcwAAAAAAAAABAAAAAQAAADhjdHRzAAAAAAAAAAUAAAABAAAQAAAAAAEAACgAAAAAAQAAEAAAAAABAAAAAAAAAAEAAAgAAAAAHHN0c2MAAAAAAAAAAQAAAAEAAAAFAAAAAQAAAChzdHN6AAAAAAAAAAAAAAAFAAAC4gAAAA8AAAANAAAADAAAAAwAAAAUc3RjbwAAAAAAAAABAAADpQAAAGF1ZHRhAAAAWW1ldGEAAAAAAAAAIWhkbHIAAAAAAAAAAG1kaXJhcHBsAAAAAAAAAAAAAAAALGlsc3QAAAAkqXRvbwAAABxkYXRhAAAAAQAAAABMYXZmNjEuNy4xMDMAAAAIZnJlZQAAAx5tZGF0AAACrQYF//+p3EXpvebZSLeWLNgg2SPu73gyNjQgLSBjb3JlIDE2NCByMzEwOCAzMWUxOWY5IC0gSC4yNjQvTVBFRy00IEFWQyBjb2RlYyAtIENvcHlsZWZ0IDIwMDMtMjAyMyAtIGh0dHA6Ly93d3cudmlkZW9sYW4ub3JnL3gyNjQuaHRtbCAtIG9wdGlvbnM6IGNhYmFjPTEgcmVmPTMgZGVibG9jaz0xOjA6MCBhbmFseXNlPTB4MzoweDExMyBtZT1oZXggc3VibWU9NyBwc3k9MSBwc3lfcmQ9MS4wMDowLjAwIG1peGVkX3JlZj0xIG1lX3JhbmdlPTE2IGNocm9tYV9tZT0xIHRyZWxsaXM9MSA4eDhkY3Q9MSBjcW09MCBkZWFkem9uZT0yMSwxMSBmYXN0X3Bza2lwPTEgY2hyb21hX3FwX29mZnNldD0tMiB0aHJlYWRzPTIgbG9va2FoZWFkX3RocmVhZHM9MSBzbGljZWRfdGhyZWFkcz0wIG5yPTAgZGVjaW1hdGU9MSBpbnRlcmxhY2VkPTAgYmx1cmF5X2NvbXBhdD0wIGNvbnN0cmFpbmVkX2ludHJhPTAgYmZyYW1lcz0zIGJfcHlyYW1pZD0yIGJfYWRhcHQ9MSBiX2JpYXM9MCBkaXJlY3Q9MSB3ZWlnaHRiPTEgb3Blbl9nb3A9MCB3ZWlnaHRwPTIga2V5aW50PTI1MCBrZXlpbnRfbWluPTUgc2NlbmVjdXQ9NDAgaW50cmFfcmVmcmVzaD0wIHJjX2xvb2thaGVhZD00MCByYz1jcmYgbWJ0cmVlPTEgY3JmPTIzLjAgcWNvbXA9MC42MCBxcG1pbj0wIHFwbWF4PTY5IHFwc3RlcD00IGlwX3JhdGlvPTEuNDAgYXE9MToxLjAwAIAAAAAtZYiEABL//ujJ/MsteeZ1GomWWg+VpxzCPR0w6vTwWHN/14OzeA2GZj5e3TJBAAAAC0GaJGxD//6pllpAAAAACUGeQniCHwDkgQAAAAgBnmF0Q/8BrQAAAAgBnmNqQ/8BrQ=="></video>
+                <script>const v=document.getElementById('clip'),s=document.getElementById('status');document.getElementById('play').onclick=()=>v.play().catch(()=>s.textContent='Synthetic playback failed');v.addEventListener('playing',()=>s.textContent='Synthetic video playing');</script></body></html>
+                """
+            } else {
+                html="<html><body>"+title+"<p id='origin'></p><script>document.getElementById('origin').textContent=location.origin</script></body></html>"
+            }
         } else {html=video.playerHTML(alternateFacebook:alternateFacebook)}
         #else
         html=video.playerHTML(alternateFacebook:alternateFacebook)
@@ -302,6 +356,11 @@ private struct SocialVideoVisibility: ViewModifier {
             if ProcessInfo.processInfo.arguments.contains("--giver-preview-social-video"),
                (!ProcessInfo.processInfo.arguments.contains("--giver-preview-social-timeout") || alternateFacebook) {
                 emit(.connected)
+                if ProcessInfo.processInfo.arguments.contains("--giver-preview-feed-stability") {
+                    // Synthetic callback churn while users scroll past local video.
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in self?.emit(.restrictedFrame) }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in self?.emit(.providerError) }
+                }
             }
             #endif
             // Production main-shell completion never asserts player playback.
