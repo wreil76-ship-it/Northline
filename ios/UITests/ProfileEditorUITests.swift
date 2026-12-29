@@ -31,6 +31,69 @@ final class ProfileEditorUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Renamed Member"].waitForExistence(timeout:20))
         XCTAssertTrue(edit.exists)
     }
+    @MainActor func testSyntheticPlayingVideoCanScrollAwayWithoutJumpingBack() {
+        let app = XCUIApplication()
+        app.launchArguments = ["--giver-preview","--giver-preview-social-video","--giver-preview-feed-stability"]
+        app.launch()
+        let load = app.buttons["social-video-load"].firstMatch
+        XCTAssertTrue(load.waitForExistence(timeout:20))
+        for _ in 0..<8 where !load.isHittable { app.swipeUp() }
+        XCTAssertTrue(load.isHittable); load.tap()
+        let play = app.webViews.buttons["Play synthetic video"].firstMatch
+        XCTAssertTrue(play.waitForExistence(timeout:15))
+        // Drag on the outer feed margin, not a provider control.
+        func advance() {
+            app.coordinate(withNormalizedOffset: CGVector(dx:0.07,dy:0.76))
+                .press(forDuration:0.08,thenDragTo:app.coordinate(withNormalizedOffset:CGVector(dx:0.07,dy:0.28)))
+        }
+        for _ in 0..<8 where !play.isHittable { advance() }
+        XCTAssertTrue(play.isHittable); play.tap()
+        let playing = app.webViews.staticTexts["Synthetic video playing"].firstMatch
+        XCTAssertTrue(playing.waitForExistence(timeout:10),"Local, silent clip must actually enter playing state")
+        let anchor = app.buttons["open-post-00000000-0000-4000-8000-000000000004"].firstMatch
+        for _ in 0..<12 {
+            if anchor.exists && anchor.isHittable { break }
+            advance()
+        }
+        XCTAssertTrue(anchor.exists && anchor.isHittable,"Must be able to scroll past a playing card into several following cards")
+        RunLoop.current.run(until:Date().addingTimeInterval(0.65))
+        let y = anchor.frame.minY
+        for _ in 0..<5 {
+            RunLoop.current.run(until:Date().addingTimeInterval(0.6))
+            XCTAssertTrue(anchor.exists && anchor.isHittable,"Feed must not return to the video during deferred provider callbacks")
+            XCTAssertEqual(anchor.frame.minY,y,accuracy:12)
+        }
+        XCTAssertFalse(app.webViews.staticTexts["Synthetic video playing"].exists,"A fully off-screen player is unloaded by the existing lifecycle")
+    }
+
+    @MainActor func testCopyPostLinkInFeedThreadAndReplyUsesLocalClipboard() {
+        let app=XCUIApplication()
+        app.launchArguments=["--giver-preview","--giver-preview-social-video","--giver-preview-feed-stability"]
+        app.launch()
+        let postID="00000000-0000-4000-8000-000000000001"
+        let replyID="00000000-0000-4000-8000-000000000010"
+        func reveal(_ target:XCUIElement, upward:Bool=true) {
+            for _ in 0..<12 {
+                if target.exists && target.isHittable { return }
+                if upward { app.swipeUp() } else { app.swipeDown() }
+            }
+        }
+        func checkCopy(_ id:String) {
+            let button=app.buttons["copy-post-link-" + id].firstMatch
+            reveal(button)
+            XCTAssertTrue(button.exists && button.isHittable); button.tap()
+            XCTAssertEqual(button.label,"Link copied")
+            XCTAssertEqual(button.value as? String,"Synthetic clipboard verified")
+        }
+        checkCopy(postID)
+        let open=app.buttons["open-post-" + postID].firstMatch
+        reveal(open,upward:false)
+        XCTAssertTrue(open.isHittable); open.tap()
+        XCTAssertTrue(app.navigationBars["Conversation"].waitForExistence(timeout:15))
+        checkCopy(postID)
+        checkCopy(replyID)
+    }
+
     @MainActor func testCanonicalFacebookCardLoadsClosesAndKeepsFallback() {
         let app = XCUIApplication()
         app.launchArguments = ["--giver-preview", "--giver-preview-social-video"]
