@@ -7,7 +7,7 @@ import { createHash } from "node:crypto";
 export const COMMUNITY_GIF_LIMITS=Object.freeze({
   inputBytes:2*1024*1024,outputBytes:128*1024,inputDimension:640,outputDimension:320,
   frames:48,durationMs:6000,minFrameMs:40,maxFrameMs:1000,
-  perMember:10,globalCount:200,globalBytes:25*1024*1024,
+  perMember:25,globalCount:200,globalBytes:25*1024*1024,
 });
 const L=COMMUNITY_GIF_LIMITS;
 const rejected={error:"Choose an animated GIF up to 2 MB, 640 × 640, 48 frames and six seconds. The processed GIF must fit 128 KiB."} as const;
