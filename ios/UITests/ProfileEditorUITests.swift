@@ -475,9 +475,35 @@ final class ProfileEditorUITests: XCTestCase {
         let close=app.buttons.matching(NSPredicate(format:"identifier == %@ OR label == %@","apple-music-close","Close Apple Music player")).firstMatch
         XCTAssertTrue(close.waitForExistence(timeout:10) && close.isHittable)
         let originalY=player.frame.minY
+        let instance=app.webViews.staticTexts.containing(NSPredicate(format:"label BEGINSWITH %@","Synthetic player instance ")).firstMatch
+        guard instance.waitForExistence(timeout:10) else { XCTFail("Synthetic player document identity unavailable."); return }
+        let originalInstance=instance.label
+        let profileChrome=app.buttons["Your profile"].firstMatch
+        let bottomChrome=app.scrollViews["giver-phone-bottom-chrome"].firstMatch
+        XCTAssertTrue(profileChrome.exists && bottomChrome.exists,"Normal phone chrome visible before typing")
         XCTAssertTrue(app.staticTexts["jukebox-discussion-title"].waitForExistence(timeout:15))
         let room=app.scrollViews["jukebox-discussion-scroll"].firstMatch
         guard room.waitForExistence(timeout:10) else { XCTFail("The actual lower Jukebox scroll view is not accessible."); return }
+        let keyboard=app.keyboards.firstMatch
+        let web=app.webViews.firstMatch
+        func rect(_ element:XCUIElement)->String {
+            element.exists ? NSStringFromCGRect(element.frame) : "absent"
+        }
+        func layoutEvidence(_ stage:String) {
+            let warning=app.staticTexts["jukebox-player-too-small"].firstMatch
+            print("SYNTHETIC JUKEBOX LAYOUT \(stage): app=\(rect(app)) room=\(rect(room)) keyboard=\(rect(keyboard)) web=\(rect(web)) player=\(rect(player)) close=\(rect(close)) profileChrome=\(profileChrome.exists) bottomChrome=\(bottomChrome.exists) fallback=\(warning.exists)")
+            let attachment=XCTAttachment(screenshot:app.screenshot())
+            attachment.name="Synthetic Jukebox layout - " + stage
+            attachment.lifetime = .keepAlways
+            add(attachment)
+        }
+        func sameVisiblePlayer(_ stage:String)->Bool {
+            layoutEvidence(stage)
+            guard deletionControlVisible(player,in:app),deletionControlVisible(close,in:app),
+                  web.exists,web.frame.height>=149,instance.exists,instance.label==originalInstance else{return false}
+            return true
+        }
+        layoutEvidence("normal")
         // Use the actual lower ScrollView viewport, not a normalized point
         // on the whole app that might be inside the pinned WebKit view.
         func moveRoom(towardTop:Bool) {
@@ -515,16 +541,17 @@ final class ProfileEditorUITests: XCTestCase {
         guard reply.waitForExistence(timeout:10),reveal(reply,towardTop:true) else { XCTFail("The explicit action did not reveal the actual reply editor."); return }
         XCTAssertEqual(app.textViews.matching(identifier:"Reply text").count,1)
         reply.tap()
-        let keyboard = app.keyboards.firstMatch
-        guard keyboard.waitForExistence(timeout:12) else { XCTFail("The actual reply editor did not open its keyboard."); return }
-        guard deletionControlVisible(player,in:app),deletionControlVisible(close,in:app) else { XCTFail("Pinned Apple player did not remain visibly reachable during keyboard presentation."); return }
+        guard keyboard.waitForExistence(timeout:12) else { layoutEvidence("keyboard missing");XCTFail("The actual reply editor did not open its keyboard."); return }
+        guard profileChrome.waitForNonExistence(timeout:5),bottomChrome.waitForNonExistence(timeout:5) else { layoutEvidence("chrome not compact");XCTFail("Reply keyboard did not reclaim the redundant phone chrome."); return }
+        guard sameVisiblePlayer("keyboard shown") else { XCTFail("Pinned player was removed, reloaded or smaller than its original 150pt surface during keyboard presentation."); return }
         app.typeText("A synthetic Jukebox reply")
-        guard deletionControlVisible(player,in:app),deletionControlVisible(close,in:app) else { XCTFail("Pinned player disappeared while typing."); return }
+        guard sameVisiblePlayer("reply typed") else { XCTFail("Pinned player was removed or reloaded while typing the real reply."); return }
         let done=app.buttons.matching(NSPredicate(format:"identifier == %@ OR label == %@","inline-reply-keyboard-done","Done typing")).firstMatch
         guard done.waitForExistence(timeout:10),deletionControlVisible(done,in:app) else { XCTFail("The real reply keyboard dismissal is not reachable."); return }
         done.tap()
         guard keyboard.waitForNonExistence(timeout:10) else { XCTFail("Reply keyboard did not dismiss."); return }
-        guard player.exists && player.isHittable && close.exists && close.isHittable else { XCTFail("Pinned player did not remain visible after typing."); return }
+        guard profileChrome.waitForExistence(timeout:8),bottomChrome.waitForExistence(timeout:8) else { layoutEvidence("chrome not restored");XCTFail("Done typing must restore the normal phone navigation."); return }
+        guard sameVisiblePlayer("keyboard dismissed") else { XCTFail("Pinned player was removed or reloaded after Done typing."); return }
         XCTAssertEqual(player.frame.minY,originalY,accuracy:6)
         guard reply.waitForExistence(timeout:10),reveal(reply,towardTop:true) else { XCTFail("Actual reply editor disappeared after typing."); return }
         XCTAssertEqual(reply.value as? String,"A synthetic Jukebox reply")
@@ -536,10 +563,10 @@ final class ProfileEditorUITests: XCTestCase {
         let posted=app.staticTexts.containing(NSPredicate(format:"label CONTAINS %@","A synthetic Jukebox reply")).firstMatch
         XCTAssertTrue(posted.waitForExistence(timeout:20))
         XCTAssertTrue(posted.isHittable,"The new direct reply is revealed in the discussion after posting")
-        XCTAssertTrue(player.exists && player.isHittable)
-        XCTAssertTrue(close.exists && close.isHittable)
+        guard sameVisiblePlayer("reply actually published") else { XCTFail("Pinned player must remain the same visible document after posting."); return }
         close.tap()
         XCTAssertTrue(player.waitForNonExistence(timeout:10))
+        XCTAssertFalse(instance.exists,"Explicit Close tears down the original document")
     }
     @MainActor func testFourPhotoGalleryStartsAtTappedIndexAndKeepsFeedPosition() {
         let app = XCUIApplication()
