@@ -431,7 +431,10 @@ private struct SocialVideoVisibility: ViewModifier {
         let html:String
         #if DEBUG
         if ProcessInfo.processInfo.arguments.contains("--giver-preview-jukebox-apple") {
-            html="<html><body>Synthetic Apple Music player (no remote audio)</body></html>"
+            // Private synthetic CI marker proves the same WKWebView document
+            // survived keyboard layout; it is not a real Apple audio stream.
+            let instance=UUID().uuidString
+            html="<html><body>Synthetic Apple Music player (no remote audio)<p>Synthetic player instance \(instance)</p></body></html>"
         } else {html=embed.playerHTML}
         #else
         html=embed.playerHTML
