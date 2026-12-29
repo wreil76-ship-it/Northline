@@ -310,12 +310,20 @@ final class ProfileEditorUITests: XCTestCase {
     // Read its accessible state after an explicit tap, never assume it toggled.
     @MainActor private func setDeletionConfirmation(_ control: XCUIElement, to enabled: Bool,
                                                      in app: XCUIApplication, towardTop: Bool = false) -> Bool {
-        guard revealDeletionControl(control, in: app, towardTop: towardTop) else { return false }
         let expected = enabled ? "Confirmed" : "Not confirmed"
-        if control.value as? String == expected { return true }
-        control.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
-        let updated = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", expected), object: control)
-        return XCTWaiter.wait(for: [updated], timeout: 5) == .completed
+        let opposite = enabled ? "Not confirmed" : "Confirmed"
+        for _ in 0..<2 {
+            guard revealDeletionControl(control, in: app, towardTop: towardTop) else { return false }
+            if control.value as? String == expected { return true }
+            // Retry only on the known opposite state after a visible semantic
+            // tap. Never assume a change, double-toggle an uncertain state,
+            // or skip the independent disabled-submit assertions.
+            guard control.value as? String == opposite else { return false }
+            control.tap()
+            let updated = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", expected), object: control)
+            if XCTWaiter.wait(for: [updated], timeout: 12) == .completed { return true }
+        }
+        return control.exists && control.value as? String == expected
     }
 
     @MainActor private func dismissDeletionKeyboard(_ password: XCUIElement, in app: XCUIApplication) {
@@ -479,19 +487,34 @@ final class ProfileEditorUITests: XCTestCase {
         XCTAssertTrue(direct.waitForExistence(timeout:8))
         XCTAssertFalse(app.staticTexts.containing(NSPredicate(format:"label CONTAINS %@","Unrelated reply fixture")).firstMatch.exists)
         let reply=app.textViews["Reply text"].firstMatch
-        XCTAssertTrue(reply.waitForExistence(timeout:10))
-        // XCTest can scroll this exact editor into the discussion viewport.
-        reply.tap();reply.typeText("A synthetic Jukebox reply")
-        XCTAssertEqual(reply.value as? String, "A synthetic Jukebox reply")
-        // Use the visible native keyboard accessory. It only dismisses
-        // the draft keyboard and does not publish or alter the typed reply.
-        let keyboard = app.keyboards.firstMatch
-        if keyboard.exists {
-            let done = app.buttons.matching(NSPredicate(format: "identifier == %@ OR label == %@", "inline-reply-keyboard-done", "Done typing")).firstMatch
-            guard done.waitForExistence(timeout: 10), deletionControlVisible(done, in: app) else { XCTFail("The actual inline reply keyboard dismissal is not reachable."); return }
-            done.tap()
-            XCTAssertTrue(keyboard.waitForNonExistence(timeout: 10))
+        // The direct reply is below the editor. Reveal the editor in the
+        // lower room ourselves instead of XCTest auto-scrolling to it.
+        func revealEditor() -> Bool {
+            for _ in 0..<7 {
+                guard player.exists && close.exists else { return false }
+                if deletionControlVisible(reply, in: app), reply.frame.midY > player.frame.maxY + 4 { return true }
+                roomTop.press(forDuration:0.08,thenDragTo:roomBottom)
+            }
+            return deletionControlVisible(reply, in: app) && player.exists && reply.frame.midY > player.frame.maxY + 4
         }
+        guard revealEditor() else { XCTFail("The actual reply editor is not visible below the pinned player."); return }
+        reply.tap()
+        let keyboard = app.keyboards.firstMatch
+        guard keyboard.waitForExistence(timeout: 12) else { XCTFail("The actual reply editor did not open its keyboard."); return }
+        guard deletionControlVisible(player, in: app), deletionControlVisible(close, in: app) else { XCTFail("Pinned player stopped being visibly reachable when the reply keyboard opened."); return }
+        // The UIKit text view can temporarily leave XCTest's accessibility
+        // snapshot during keyboard layout. Type into the focused application,
+        // then independently verify the actual editor's full text below.
+        app.typeText("A synthetic Jukebox reply")
+        guard deletionControlVisible(player, in: app), deletionControlVisible(close, in: app) else { XCTFail("Pinned player stopped being visibly reachable while typing the reply."); return }
+        let done = app.buttons.matching(NSPredicate(format: "identifier == %@ OR label == %@", "inline-reply-keyboard-done", "Done typing")).firstMatch
+        guard done.waitForExistence(timeout: 10), deletionControlVisible(done, in: app) else { XCTFail("The actual inline reply keyboard dismissal is not reachable."); return }
+        done.tap()
+        guard keyboard.waitForNonExistence(timeout: 10) else { XCTFail("Reply keyboard did not dismiss."); return }
+        guard player.exists && player.isHittable && close.exists && close.isHittable else { XCTFail("Pinned player did not remain visible after typing."); return }
+        XCTAssertEqual(player.frame.minY,originalY,accuracy:6)
+        guard revealEditor() else { XCTFail("Actual reply editor disappeared after typing."); return }
+        XCTAssertEqual(reply.value as? String, "A synthetic Jukebox reply")
         let publish=app.buttons["publish-public-draft"].firstMatch
         // The player is pinned in the upper viewport. Scroll only within the
         // actual lower discussion, not the app center or the pinned web view.
