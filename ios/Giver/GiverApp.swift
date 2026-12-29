@@ -1453,13 +1453,15 @@ struct PostTile: View {
     @State private var post: Post
     var didBlock: (Member) -> Void
     var didReply: () -> Void
+    var onReplyRequested: (() -> Void)?
     init(model: AppModel, member: Member, post: Post, autoplayOnHome: Bool = false, replyInitiallyOpen:Bool = false,
+         onReplyRequested: (() -> Void)? = nil,
          didBlock: @escaping (Member) -> Void = { _ in }, didReply: @escaping () -> Void = {}) {
         self.model = model; self.member = member; sourcePost = post
         self.autoplayOnHome = autoplayOnHome
         _post = State(initialValue: post)
         _replying = State(initialValue:replyInitiallyOpen)
-        self.didBlock = didBlock; self.didReply = didReply
+        self.didBlock = didBlock; self.didReply = didReply; self.onReplyRequested = onReplyRequested
     }
     @State private var replying = false
     @State private var replyIncrement = 0
@@ -1648,7 +1650,10 @@ struct PostTile: View {
                             Label(String(post.boostCount ?? 0), systemImage: "arrow.2.squarepath")
                                 .foregroundStyle(post.boosted == true ? GiverColors.accent : GiverColors.muted)
                         }
-                        Button { replying = true; replySent = false } label: {
+                        Button {
+                            if let onReplyRequested { onReplyRequested() }
+                            else { replying = true; replySent = false }
+                        } label: {
                             Label("Reply \(post.replyCount + replyIncrement)", systemImage: "bubble")
                         }.disabled(post.hidden == true || post.removed == true).accessibilityLabel("Reply")
                         Button { update("bookmark") } label: { Image(systemName: post.bookmarked == true ? "bookmark.fill" : "bookmark") }
@@ -2313,7 +2318,8 @@ struct JukeboxScreen: View {
     @State private var status: String?
     @State private var activeAppleKey:String?
     @State private var discussionID:String?
-    @State private var restoreTrackID:String?
+    @State private var revealDiscussionRequest = 0
+    @State private var revealEditorID:String?
     @State private var revealReplyID:String?
     @State private var playerToken=UUID()
     @State private var viewportSize:CGSize = .zero
@@ -2326,22 +2332,36 @@ struct JukeboxScreen: View {
     }
     private var serverTime: Date { parsePostDate(data?.serverTime) ?? Date() }
     private var activeTrack:JukeboxTrack? { tracks.first{$0.appleKey == activeAppleKey && $0.appleEmbed != nil} }
+    private var activeDiscussionTrack:JukeboxTrack? { tracks.first { $0.id == discussionID && $0.validDiscussionTrack } }
     private var canPinPlayer:Bool { viewportSize.width >= 245 && viewportSize.height >= 285 }
+    // Starting a player still needs the original full-size gate. A loaded
+    // player may briefly use a compact visible surface as the keyboard opens,
+    // retaining the same WebKit identity, native controls and original 150pt
+    // minimum provider surface. No clipped mini-player or offscreen continuation.
+    // Truly undersized windows still close the player, not the reply discussion.
+    private var canKeepPinnedPlayer:Bool { viewportSize.width >= 245 && viewportSize.height >= 265 }
     var body: some View {
         GeometryReader { viewport in
             VStack(spacing:0) {
-                if let track=activeTrack,let embed=track.appleEmbed,canPinPlayer,model.activeAppleMusicCard == playerToken {
-                    AppleMusicPinnedView(embed:embed,title:track.title,height:max(150,min(200,viewport.size.height-135)),close:closeApple)
+                if let track=activeTrack,let embed=track.appleEmbed,canKeepPinnedPlayer,model.activeAppleMusicCard == playerToken {
+                    AppleMusicPinnedView(embed:embed,title:track.title,height:max(150,min(200,viewport.size.height-195)),close:closeApple)
                         .id(track.appleKey)
                     Divider()
                 }
                 ScrollViewReader { proxy in
                     roomScroll
-                        .onChange(of:activeAppleKey) { old,new in
+                        .onChange(of:revealDiscussionRequest) { _,_ in
                             Task { @MainActor in
                                 await Task.yield()
-                                if new != nil { proxy.scrollTo("jukebox-active-discussion",anchor:.top) }
-                                else if old != nil, let restoreTrackID { proxy.scrollTo("jukebox-track-" + restoreTrackID,anchor:.top); self.restoreTrackID=nil }
+                                if discussionID != nil { proxy.scrollTo("jukebox-active-discussion",anchor:.top) }
+                            }
+                        }
+                        .onChange(of:revealEditorID) { _,id in
+                            guard let id else{return}
+                            Task { @MainActor in
+                                await Task.yield()
+                                if discussionID == id { proxy.scrollTo("jukebox-editor-" + id,anchor:.top) }
+                                if revealEditorID == id {revealEditorID=nil}
                             }
                         }
                         .onChange(of:revealReplyID) { _,id in
@@ -2357,7 +2377,10 @@ struct JukeboxScreen: View {
             .onAppear { viewportSize=viewport.size }
             .onChange(of:viewport.size) { _,size in
                 viewportSize=size
-                if activeAppleKey != nil && !canPinPlayer { closeApple();status="The screen is too small to keep the player visible. Close the keyboard or rotate and load it again." }
+                if activeAppleKey != nil && !canKeepPinnedPlayer {
+                    closeApple()
+                    status="The screen is too small to keep the player visible. Your discussion remains available; close the keyboard or rotate to load again."
+                }
             }
         }.background(GiverColors.bg).navigationTitle("🎵 The Jukebox").navigationBarTitleDisplayMode(.inline)
             .toolbar(.visible,for:.navigationBar)
@@ -2371,23 +2394,27 @@ struct JukeboxScreen: View {
                     sendPresence(.heartbeat);await load()
                 }
             }
-            .onChange(of:phase) { _,value in if value != .active { closeApple();sendPresence(.leave) } }
+            .onChange(of:phase) { _,value in if value != .active { closeApple();discussionID=nil;sendPresence(.leave) } }
             .onChange(of:model.activeAppleMusicCard) { _,value in if value != playerToken && activeAppleKey != nil { closeApple() } }
-            .onChange(of:model.member?.id) { _,_ in closeApple();activeCount=nil;presenceTab=UUID().uuidString.lowercased();presenceSequence=0 }
-            .onChange(of:model.member?.agePolicy?.access) { _,_ in closeApple();activeCount=nil;presenceTab=UUID().uuidString.lowercased();presenceSequence=0 }
+            .onChange(of:model.member?.id) { _,_ in closeApple();discussionID=nil;activeCount=nil;presenceTab=UUID().uuidString.lowercased();presenceSequence=0 }
+            .onChange(of:model.member?.agePolicy?.access) { _,_ in closeApple();discussionID=nil;activeCount=nil;presenceTab=UUID().uuidString.lowercased();presenceSequence=0 }
             .onChange(of:model.deletedPostIDs) { _,_ in revalidateSelection() }
             .onChange(of:model.muteRevision) { _,_ in data=nil;closeApple();discussionID=nil;Task{await load()} }
-            .onDisappear { roomVisible=false;closeApple();sendPresence(.leave) }
+            .onDisappear { roomVisible=false;closeApple();discussionID=nil;sendPresence(.leave) }
     }
     private var roomScroll:some View {
         ScrollView {
-            LazyVStack(alignment:.leading,spacing:12) {
-                if let track=activeTrack,model.activeAppleMusicCard == playerToken {
+            // The selected discussion is one stable, non-lazy child. It does
+            // not move between cards when the player closes or the keyboard
+            // changes the available height. Only the separate queue is lazy.
+            VStack(alignment:.leading,spacing:12) {
+                if let track=activeDiscussionTrack {
                     presenceBadge
                     discussion(track).id("jukebox-active-discussion")
                 }
+                LazyVStack(alignment:.leading,spacing:12) {
                 Text("Share a song, discover an artist, take turns and talk music. Choose to load an individual Apple Music player, or open songs on their own music service. Nothing plays automatically or in sync with the queue. Giv’er doesn’t stream or store audio.").font(.footnote).foregroundStyle(GiverColors.muted)
-                if activeAppleKey == nil {presenceBadge}
+                if activeDiscussionTrack == nil {presenceBadge}
                 Text("Five-minute feature slots · One turn per member · No repeats for three hours").font(.caption).foregroundStyle(GiverColors.muted)
                 if let issue { Text(issue).foregroundStyle(GiverColors.warning) }
                 if let status { Text(status).foregroundStyle(GiverColors.accent) }
@@ -2407,8 +2434,10 @@ struct JukeboxScreen: View {
                     ForEach(past) { card($0) }
                 } else if issue == nil { ProgressView("Loading the Jukebox…") }
                 Button("Refresh") { Task { await load() } }.disabled(busy)
+                }
             }.padding(16)
-        }.scrollDismissesKeyboard(.interactively).refreshable {await load()}
+        }.accessibilityIdentifier("jukebox-discussion-scroll")
+            .scrollDismissesKeyboard(.interactively).refreshable {await load()}
     }
     private var presenceBadge:some View {
         VStack(alignment:.leading,spacing:2) {
@@ -2439,10 +2468,16 @@ struct JukeboxScreen: View {
         guard roomVisible,phase == .active,model.member?.id == member.id,model.member?.agePolicy?.restricted != true,
               track.appleEmbed != nil,tracks.contains(where:{$0.appleKey == track.appleKey && $0.appleEmbed != nil}) else{return}
         guard canPinPlayer else{status="The screen is too small to keep the player visible. Close the keyboard or rotate and load it again.";return}
-        if activeAppleKey == nil {restoreTrackID=track.id}
         model.activeAppleMusicCard=playerToken
         model.activeSocialVideoCard=nil;model.activeYouTubeCard=nil
         activeAppleKey=track.appleKey
+        if track.validDiscussionTrack { openDiscussion(track) }
+    }
+    private func openDiscussion(_ track:JukeboxTrack) {
+        guard roomVisible,phase == .active,model.member?.id == member.id,model.member?.agePolicy?.restricted != true,
+              tracks.contains(where:{$0.id == track.id && $0.validDiscussionTrack}) else{return}
+        discussionID=track.id
+        revealDiscussionRequest += 1
     }
     private func closeApple() {
         activeAppleKey=nil
@@ -2453,7 +2488,10 @@ struct JukeboxScreen: View {
         if let discussionID,!tracks.contains(where:{$0.id == discussionID && $0.validDiscussionTrack}) {self.discussionID=nil}
     }
     private func discussion(_ track:JukeboxTrack)->some View {
-        JukeboxTrackDiscussion(model:model,member:member,track:track,onOwnReply:{id in
+        JukeboxTrackDiscussion(model:model,member:member,track:track,onRevealEditor:{
+            guard roomVisible,phase == .active,discussionID == track.id else{return}
+            revealEditorID=track.id
+        },onOwnReply:{id in
             guard roomVisible,phase == .active else{return}
             revealReplyID=id
         },onBlocked:{author in
@@ -2496,10 +2534,10 @@ struct JukeboxScreen: View {
                     .accessibilityIdentifier("load-apple-music-player")
             }
             if activeAppleKey == track.appleKey {Text("Selected in the pinned player above.").font(.caption).foregroundStyle(GiverColors.muted)}
-            else if activeAppleKey == nil,discussionID == track.id {discussion(track)}
+            else if discussionID == track.id { Text("Discussion open above.").font(.caption).foregroundStyle(GiverColors.muted) }
             else {
                 if activeAppleKey == nil,track.validDiscussionTrack {
-                    Button("Discuss song here") {discussionID=track.id}.buttonStyle(.bordered)
+                    Button("Discuss song here") {openDiscussion(track)}.buttonStyle(.bordered)
                         .accessibilityIdentifier("discuss-jukebox-song")
                 }
                 PostTile(model:model,member:member,post:track.post,didBlock:{author in
@@ -2548,6 +2586,7 @@ private struct JukeboxTrackDiscussion:View {
     @ObservedObject var model:AppModel
     let member:Member
     let track:JukeboxTrack
+    let onRevealEditor:()->Void
     let onOwnReply:(String)->Void
     let onBlocked:(Member)->Void
     let onUnavailable:()->Void
@@ -2556,12 +2595,29 @@ private struct JukeboxTrackDiscussion:View {
     @State private var issue:String?
     @State private var requestID=UUID()
     @State private var replyIDsBeforeOwnPost:Set<String>?
+    @State private var showingReply=false
     var body:some View {
         VStack(alignment:.leading,spacing:8) {
             Text("Discuss this song").font(.headline).accessibilityIdentifier("jukebox-discussion-title")
             Text(track.title + " · Replies stay with this track in the Music Cabin.").font(.caption).foregroundStyle(GiverColors.muted)
             if let thread {
-                PostTile(model:model,member:member,post:thread.post,replyInitiallyOpen:true,didBlock:{author in onBlocked(author);onUnavailable()},didReply:{
+                if canWriteReply(thread.post) {
+                    Button {
+                        openReply(thread.post)
+                    } label: {
+                        Label("Write a reply",systemImage:"bubble.left").frame(minHeight:44)
+                    }.buttonStyle(.borderedProminent)
+                        .accessibilityIdentifier("jukebox-write-reply-" + track.id)
+                        .accessibilityHint("Reveals the editor for this song")
+                    if showingReply {
+                        ComposeScreen(model:model,replyToId:thread.post.id,inlineCancel:{showingReply=false}) {
+                            replyIDsBeforeOwnPost=Set(thread.replies.map(\.id))
+                            showingReply=false
+                            Task{await refresh()}
+                        }.id("jukebox-editor-" + track.id)
+                    }
+                }
+                PostTile(model:model,member:member,post:thread.post,onReplyRequested:{openReply(thread.post)},didBlock:{author in onBlocked(author);onUnavailable()},didReply:{
                     replyIDsBeforeOwnPost=Set(thread.replies.map(\.id))
                     Task{await refresh()}
                 })
@@ -2584,7 +2640,18 @@ private struct JukeboxTrackDiscussion:View {
                 }
             }
             .onChange(of:model.deletedPostIDs) { _,ids in if ids.contains(track.id){onUnavailable()} }
-            .onDisappear{requestID=UUID();thread=nil;replyIDsBeforeOwnPost=nil}
+            .onDisappear{requestID=UUID();thread=nil;replyIDsBeforeOwnPost=nil;showingReply=false}
+    }
+    private func canWriteReply(_ post:Post)->Bool {
+        model.member?.id == member.id && model.member?.agePolicy?.restricted != true && phase == .active &&
+        track.validDiscussionTrack && JukeboxDiscussionPolicy.matchesTrack(post,id:track.id) &&
+        post.hidden != true && post.removed != true && !model.deletedPostIDs.contains(post.id) &&
+        !model.blockedProfileIDs.contains(post.author.id)
+    }
+    private func openReply(_ post:Post) {
+        guard canWriteReply(post) else{return}
+        showingReply=true
+        onRevealEditor()
     }
     private func refresh() async {
         let request=UUID();requestID=request
