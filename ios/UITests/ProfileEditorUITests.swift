@@ -476,52 +476,60 @@ final class ProfileEditorUITests: XCTestCase {
         XCTAssertTrue(close.waitForExistence(timeout:10) && close.isHittable)
         let originalY=player.frame.minY
         XCTAssertTrue(app.staticTexts["jukebox-discussion-title"].waitForExistence(timeout:15))
-        // Scroll only the lower discussion, never the pinned player.
-        let roomBottom=app.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.83))
-        let roomTop=app.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.45))
-        roomBottom.press(forDuration:0.08,thenDragTo:roomTop)
+        let room=app.scrollViews["jukebox-discussion-scroll"].firstMatch
+        guard room.waitForExistence(timeout:10) else { XCTFail("The actual lower Jukebox scroll view is not accessible."); return }
+        // Use the actual lower ScrollView viewport, not a normalized point
+        // on the whole app that might be inside the pinned WebKit view.
+        func moveRoom(towardTop:Bool) {
+            let lower=room.coordinate(withNormalizedOffset:CGVector(dx:0.07,dy:0.82))
+            let upper=room.coordinate(withNormalizedOffset:CGVector(dx:0.07,dy:0.22))
+            if towardTop {upper.press(forDuration:0.08,thenDragTo:lower)}
+            else {lower.press(forDuration:0.08,thenDragTo:upper)}
+        }
+        func visibleInRoom(_ target:XCUIElement) -> Bool {
+            guard room.exists,target.exists,deletionControlVisible(target,in:app) else{return false}
+            return room.frame.insetBy(dx:2,dy:2).contains(CGPoint(x:target.frame.midX,y:target.frame.midY))
+        }
+        func reveal(_ target:XCUIElement,towardTop:Bool) -> Bool {
+            for _ in 0..<8 {
+                if visibleInRoom(target){return true}
+                guard room.exists,player.exists,close.exists else{return false}
+                if target.exists,target.frame.midY.isFinite,!target.frame.isEmpty {
+                    moveRoom(towardTop:target.frame.midY < room.frame.midY)
+                }else{moveRoom(towardTop:towardTop)}
+            }
+            return visibleInRoom(target)
+        }
+        moveRoom(towardTop:false)
         XCTAssertTrue(player.exists && player.isHittable)
         XCTAssertEqual(player.frame.minY,originalY,accuracy:6)
         let direct=app.staticTexts.containing(NSPredicate(format:"label CONTAINS %@","Direct reply fixture")).firstMatch
-        if !direct.exists {roomBottom.press(forDuration:0.08,thenDragTo:roomTop)}
-        XCTAssertTrue(direct.waitForExistence(timeout:8))
+        guard reveal(direct,towardTop:false) else { XCTFail("The actual direct reply cannot be reached in the discussion."); return }
         XCTAssertFalse(app.staticTexts.containing(NSPredicate(format:"label CONTAINS %@","Unrelated reply fixture")).firstMatch.exists)
         let reply=app.textViews["Reply text"].firstMatch
-        // The direct reply is below the editor. Reveal the editor in the
-        // lower room ourselves instead of XCTest auto-scrolling to it.
-        func revealEditor() -> Bool {
-            for _ in 0..<7 {
-                guard player.exists && close.exists else { return false }
-                if deletionControlVisible(reply, in: app), reply.frame.midY > player.frame.maxY + 4 { return true }
-                roomTop.press(forDuration:0.08,thenDragTo:roomBottom)
-            }
-            return deletionControlVisible(reply, in: app) && player.exists && reply.frame.midY > player.frame.maxY + 4
-        }
-        guard revealEditor() else { XCTFail("The actual reply editor is not visible below the pinned player."); return }
+        XCTAssertFalse(reply.exists,"The song composer opens only after an explicit reply action")
+        let write=app.buttons["jukebox-write-reply-00000000-0000-4000-8000-000000000201"].firstMatch
+        guard reveal(write,towardTop:true) else { XCTFail("The explicit Write a reply action is not reachable in the lower discussion."); return }
+        XCTAssertGreaterThanOrEqual(write.frame.height,44)
+        write.tap()
+        guard reply.waitForExistence(timeout:10),reveal(reply,towardTop:true) else { XCTFail("The explicit action did not reveal the actual reply editor."); return }
+        XCTAssertEqual(app.textViews.matching(identifier:"Reply text").count,1)
         reply.tap()
         let keyboard = app.keyboards.firstMatch
-        guard keyboard.waitForExistence(timeout: 12) else { XCTFail("The actual reply editor did not open its keyboard."); return }
-        guard deletionControlVisible(player, in: app), deletionControlVisible(close, in: app) else { XCTFail("Pinned player stopped being visibly reachable when the reply keyboard opened."); return }
-        // The UIKit text view can temporarily leave XCTest's accessibility
-        // snapshot during keyboard layout. Type into the focused application,
-        // then independently verify the actual editor's full text below.
+        guard keyboard.waitForExistence(timeout:12) else { XCTFail("The actual reply editor did not open its keyboard."); return }
+        guard deletionControlVisible(player,in:app),deletionControlVisible(close,in:app) else { XCTFail("Pinned Apple player did not remain visibly reachable during keyboard presentation."); return }
         app.typeText("A synthetic Jukebox reply")
-        guard deletionControlVisible(player, in: app), deletionControlVisible(close, in: app) else { XCTFail("Pinned player stopped being visibly reachable while typing the reply."); return }
-        let done = app.buttons.matching(NSPredicate(format: "identifier == %@ OR label == %@", "inline-reply-keyboard-done", "Done typing")).firstMatch
-        guard done.waitForExistence(timeout: 10), deletionControlVisible(done, in: app) else { XCTFail("The actual inline reply keyboard dismissal is not reachable."); return }
+        guard deletionControlVisible(player,in:app),deletionControlVisible(close,in:app) else { XCTFail("Pinned player disappeared while typing."); return }
+        let done=app.buttons.matching(NSPredicate(format:"identifier == %@ OR label == %@","inline-reply-keyboard-done","Done typing")).firstMatch
+        guard done.waitForExistence(timeout:10),deletionControlVisible(done,in:app) else { XCTFail("The real reply keyboard dismissal is not reachable."); return }
         done.tap()
-        guard keyboard.waitForNonExistence(timeout: 10) else { XCTFail("Reply keyboard did not dismiss."); return }
+        guard keyboard.waitForNonExistence(timeout:10) else { XCTFail("Reply keyboard did not dismiss."); return }
         guard player.exists && player.isHittable && close.exists && close.isHittable else { XCTFail("Pinned player did not remain visible after typing."); return }
         XCTAssertEqual(player.frame.minY,originalY,accuracy:6)
-        guard revealEditor() else { XCTFail("Actual reply editor disappeared after typing."); return }
-        XCTAssertEqual(reply.value as? String, "A synthetic Jukebox reply")
+        guard reply.waitForExistence(timeout:10),reveal(reply,towardTop:true) else { XCTFail("Actual reply editor disappeared after typing."); return }
+        XCTAssertEqual(reply.value as? String,"A synthetic Jukebox reply")
         let publish=app.buttons["publish-public-draft"].firstMatch
-        // The player is pinned in the upper viewport. Scroll only within the
-        // actual lower discussion, not the app center or the pinned web view.
-        for _ in 0..<6 {
-            if deletionControlVisible(publish, in: app) { break }
-            roomBottom.press(forDuration: 0.08, thenDragTo: roomTop)
-        }
+        guard reveal(publish,towardTop:false) else { XCTFail("The actual Publish action is not reachable in the discussion."); return }
         guard deletionControlVisible(publish, in: app), publish.isEnabled else { XCTFail("Jukebox Full Send is not visibly enabled."); return }
         XCTAssertTrue(player.exists && player.isHittable)
         publish.tap()
