@@ -44,7 +44,7 @@ export async function ownCommunityGifs(viewer:string,paused=false){
  return sql(`select m.id,g.listed,case when $2 then false else g.credit end as credit,case when $2 then '' else g.title end as title,case when $2 then '{}'::text[] else g.tags end as tags,m.review_status as status,g.created_at as "createdAt",
  case when $2 then false else (m.review_status='pending' and not u.suspended and ${publicAgeSql("u")} and ${pendingReviewable}) end as "reviewQueued"
  from community_gifs g join media m on m.id=g.media_id join users u on u.id=m.owner_id where m.owner_id=$1 and m.community_gif and not m.safety_quarantined and not g.safety_reported
- order by g.created_at desc,m.id desc limit 10`,[viewer,paused]);
+ order by g.created_at desc,m.id desc limit $3`,[viewer,paused,L.perMember]);
 }
 const uploadState=globalThis as unknown as {giverCommunityGifDecoding?:boolean};
 export async function uploadCommunityGif(viewer:string,input:Buffer,opts:{listed:boolean;credit:boolean;title:string;tags:string[]}){
