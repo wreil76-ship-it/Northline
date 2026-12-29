@@ -30,7 +30,8 @@ public class NativeFlowTest {
         volatile boolean lifecycleFixture,rememberedSession,sessionOutage,sessionRevoked,logoutOutage;volatile int lifecycleLogins,sessionReads,logoutAttempts;
         volatile String postBody="Synthetic Canadian post",resolveUrl;
         volatile int resolveRequests,legacyRequests,repairPreviews,repairConfirms,feedRequests;
-        volatile boolean multiFeed,dropEarlier,failNextReaction,repairConflictOnce,reactionFixture;
+        volatile boolean multiFeed,dropEarlier,failNextReaction,repairConflictOnce,reactionFixture,dropThreadEarlier;
+        volatile String lastFeedTab;
         volatile String repairUrl,repairTicket="AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
         final java.util.concurrent.ConcurrentHashMap<String,Integer> likes=new java.util.concurrent.ConcurrentHashMap<>(),replies=new java.util.concurrent.ConcurrentHashMap<>();
         final java.util.Set<String> boosts=java.util.concurrent.ConcurrentHashMap.newKeySet(),bookmarks=java.util.concurrent.ConcurrentHashMap.newKeySet();
@@ -73,7 +74,7 @@ public class NativeFlowTest {
             }
             if(!multiFeed)return blocked?rows:rows.put(post());
             for(int i=1;i<=10;i++){
-                if(dropEarlier&&i==4)continue; // server-authorized feed omission (blocked account)
+                if((dropEarlier&&i==4)||(dropThreadEarlier&&i==5))continue; // fresh server-authorized omission
                 String id=multiId(i);
                 JSONObject author=GiverApi.json("id",String.format(java.util.Locale.ROOT,"00000000-0000-4000-8000-%012d",200+i),"handle","synthetic"+i,"displayName","Synthetic actor "+i);
                 JSONObject row=GiverApi.json("id",id,"body","Synthetic feed card "+i,"hidden",dropEarlier&&i==2,"removed",dropEarlier&&i==3,
@@ -201,7 +202,19 @@ public class NativeFlowTest {
             if(path.equals("/api/me/avatar")&&method.equals("DELETE")){
                 assertEquals("fixture-token",token);avatarId=null;return GiverApi.json("ok",true,"avatarId",JSONObject.NULL);
             }
-            if(path.equals("/api/feed?tab=latest")){feedRequests++;return GiverApi.json("posts",feedPosts());}
+            if(path.equals("/api/feed?tab=latest")||path.equals("/api/feed?tab=following")){
+                feedRequests++;lastFeedTab=path.substring(path.indexOf("tab=")+4);return GiverApi.json("posts",feedPosts());
+            }
+            if(multiFeed&&path.equals("/api/posts/"+multiId(6))&&method.equals("GET")){
+                JSONArray rows=feedPosts();
+                for(int i=0;i<rows.length();i++){
+                    JSONObject item=rows.getJSONObject(i);
+                    if(multiId(6).equals(item.optString("id"))){
+                        dropThreadEarlier=true;return GiverApi.json("post",item,"parent",JSONObject.NULL,"replies",new JSONArray());
+                    }
+                }
+                throw new AssertionError("Deep synthetic thread unavailable");
+            }
             if(path.equals("/api/facebook/resolve-share")||path.equals("/api/tiktok/resolve-share")){
                 legacyRequests++;throw new AssertionError("Viewer-side resolution is forbidden");
             }
@@ -626,6 +639,26 @@ public class NativeFlowTest {
             clickPostControl(scenario,anchor,"👍 1");awaitText(scenario,"Synthetic retry");awaitStableAnchor(scenario,anchor,expected.get());assertEquals("Failure must not rebuild feed",reads,fixture.feedRequests);
             click(scenario,"Home");awaitText(scenario,"Synthetic feed card 10");
             scenario.onActivity(a->{assertEquals("Intentional Home navigation starts top",0,scrollOf(a).getScrollY());assertNull(postView(a,multiId(2)));assertNull(postView(a,multiId(3)));assertNull(postView(a,multiId(4)));});
+            click(scenario,"Following");awaitText(scenario,"Synthetic feed card 10");
+            assertEquals("following",fixture.lastFeedTab);
+            scenario.onActivity(a->{
+                android.widget.ScrollView scroll=scrollOf(a);View row=postView(a,anchor);assertNotNull(row);
+                scroll.scrollTo(0,scroll.getScrollY()+postOffset(a,anchor)+Math.round(24*a.getResources().getDisplayMetrics().density));
+                assertEquals(anchor,firstVisiblePost(a));expected.set(postOffset(a,anchor));assertTrue(expected.get()<0);
+            });
+            awaitStableAnchor(scenario,anchor,expected.get());
+            int beforeThread=fixture.feedRequests;
+            clickPostControl(scenario,anchor,"Open");awaitText(scenario,"Replies");
+            scenario.onActivity(a->a.getOnBackPressedDispatcher().onBackPressed());
+            awaitStableAnchor(scenario,anchor,expected.get());
+            assertTrue("Thread Back must refetch",fixture.feedRequests>beforeThread);
+            assertEquals("following",fixture.lastFeedTab);
+            scenario.onActivity(a->assertNull("Freshly omitted row must not be resurrected",postView(a,multiId(5))));
+            clickPostControl(scenario,anchor,"Open");awaitText(scenario,"Replies");
+            click(scenario,"Home");awaitStableAnchor(scenario,anchor,expected.get());
+            assertEquals("following",fixture.lastFeedTab);
+            click(scenario,"Home");awaitText(scenario,"Synthetic feed card 10");
+            scenario.onActivity(a->assertEquals("Return anchor is consumed; deliberate Home still starts at top",0,scrollOf(a).getScrollY()));
         }
     }
     private android.view.accessibility.AccessibilityNodeInfo reactionOption(String text)throws Exception{

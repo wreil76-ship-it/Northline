@@ -90,6 +90,39 @@ public final class MainActivity extends ComponentActivity {
             this.owner=owner;this.route=route;this.fallbackY=fallbackY;this.visible=visible;
         }
     }
+    // Only one ephemeral Home → thread return; no posts, drafts or credentials stored.
+    private ScrollAnchor threadReturnAnchor;
+    private long threadReturnAt;
+    private boolean openingPostThread;
+    private void clearThreadReturn(){threadReturnAnchor=null;threadReturnAt=0;}
+    private void openPostThread(String id){
+        if(busy||!Contract.validId(id))return;
+        if(routeKey.startsWith("home:")){
+            threadReturnAnchor=capturePostScroll();
+            threadReturnAt=android.os.SystemClock.elapsedRealtime();
+        }else if(!routeKey.startsWith("thread:"))clearThreadReturn();
+        openingPostThread=true;
+        try{thread(id);}finally{openingPostThread=false;}
+    }
+    private void returnFromThreadOrHome(){
+        if(busy&&routeKey.startsWith("thread:"))return;
+        ScrollAnchor anchor=threadReturnAnchor;
+        long age=android.os.SystemClock.elapsedRealtime()-threadReturnAt;
+        clearThreadReturn();
+        if(!routeKey.startsWith("thread:")||anchor==null||age<0||age>30*60*1000L||
+            viewer==null||!Contract.normalAccess(viewer)||!anchor.owner.equals(viewer.optString("id"))||
+            !anchor.route.equals("home:"+tab+":"+canada)){
+            home();return;
+        }
+        // Same guarded fresh-render path as the existing mutation restoration.
+        // Never reinsert cached post views; only match IDs in the new feed.
+        cancelAnchor();pendingAnchor=anchor;preservingScreen=true;
+        try{home();}finally{
+            preservingScreen=false;
+            if(pendingAnchor==anchor&&anchorScope(anchor)){pendingAnchorRoot=root;restoreAfterRender();}
+            else{cancelAnchor();scheduleVideoScan();}
+        }
+    }
     private ScrollAnchor pendingAnchor;
     private LinearLayout pendingAnchorRoot;
     private boolean preservingScreen;
@@ -899,7 +932,9 @@ public final class MainActivity extends ComponentActivity {
                 if(currentTitle.equals("Delete account")){leaveAccountDeletion();return;}
                 if(!Contract.normalAccess(viewer)){restrictedScreen();return;}
                 if(currentTitle.equals("Edit Profile")&&profileEditor!=null){leaveEditor(profileEditor);return;}
-                if(currentTitle.isEmpty())moveTaskToBack(true);else home();
+                if(currentTitle.isEmpty())moveTaskToBack(true);
+                else if(routeKey.startsWith("thread:"))returnFromThreadOrHome();
+                else home();
             }
         });
         if(api.mayRestoreSession())restoreSessionScreen();else loginScreen();
@@ -907,7 +942,7 @@ public final class MainActivity extends ComponentActivity {
     @Override protected void onResume(){super.onResume();foreground=true;scheduleVideoScan();if(musicSession!=null)musicSession.startPresence();}
     @Override protected void onPause(){setLoginPasswordVisible(false);clearAccountDeletionFields();foreground=false;if(musicSession!=null)musicSession.suspend();closeNativeClip();pausePhotoUi();videoHandler.removeCallbacks(videoScan);for(VideoCard card:new java.util.ArrayList<>(videoCards))card.stop(false);super.onPause();}
     @Override protected void onDestroy() {
-        stopSectionTimer();leaveMusicRoom();musicExecutor.shutdown();cancelAnchor();clearVideoCards();clearPhotoUi();preservedPhotoDrafts.clear();destroyed=true;clipExecutor.shutdown();photoExecutor.shutdownNow();profileEditor=null;photoPickerTarget=null; executor.shutdownNow(); avatarExecutor.shutdownNow(); super.onDestroy();
+        stopSectionTimer();leaveMusicRoom();musicExecutor.shutdown();cancelAnchor();clearThreadReturn();clearVideoCards();clearPhotoUi();preservedPhotoDrafts.clear();destroyed=true;clipExecutor.shutdown();photoExecutor.shutdownNow();profileEditor=null;photoPickerTarget=null; executor.shutdownNow(); avatarExecutor.shutdownNow(); super.onDestroy();
     }
     private int dp(float n) { return Math.round(n*getResources().getDisplayMetrics().density); }
     private LinearLayout column() { LinearLayout l=new LinearLayout(this); l.setOrientation(LinearLayout.VERTICAL); return l; }
@@ -992,6 +1027,7 @@ public final class MainActivity extends ComponentActivity {
     private void screen(String title,boolean nav,boolean secure,String key) {
         setLoginPasswordVisible(false);if(loginPasswordField!=null)loginPasswordField.setText("");loginPasswordField=null;loginPasswordEye=null;
         clearAccountDeletionFields();accountDeletionPassword=null;accountDeletionConfirmation=null;
+        if(!openingPostThread&&!(preservingScreen&&routeKey.startsWith("thread:")&&key.startsWith("thread:")))clearThreadReturn();
         stopSectionTimer();leaveMusicRoom();preservePhotosForScreen(key);clearPhotoUi();jukeboxFields=null;jukeboxOwner=null;cabinDraft=null;cabinDraftOwner=null;if(!preservingScreen)cancelAnchor();postMarkers.clear();routeKey=key;
         clearVideoCards();profileEditor=null;photoPickerTarget=null;currentTitle=title;avatarExecutor.getQueue().clear();
         if(secure)getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
@@ -1032,7 +1068,7 @@ public final class MainActivity extends ComponentActivity {
         root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
         if(nav){
             divider(root);LinearLayout bottom=horizontal();bottom.setBackgroundColor(CARD);
-            navigationItem(bottom,"Home",title.isEmpty(),this::home);navigationItem(bottom,"Search",title.equals("Search")||title.startsWith("Trending"),this::searchScreen);
+            navigationItem(bottom,"Home",title.isEmpty(),this::returnFromThreadOrHome);navigationItem(bottom,"Search",title.equals("Search")||title.startsWith("Trending"),this::searchScreen);
             navigationItem(bottom,"Alerts",title.equals("Notifications"),this::alerts);navigationItem(bottom,"Messages",title.equals("Messages")||title.startsWith("Conversation •"),this::messages);
             navigationItem(bottom,"Saved",title.equals("Saved"),this::saved);navigationItem(bottom,"Privacy",title.equals("Privacy and Safety"),this::privacy);add(root,bottom);
         }
@@ -1260,7 +1296,7 @@ public final class MainActivity extends ComponentActivity {
         TextView username=label(Contract.validHandle(handle)?"@"+handle+(province.isEmpty()?"":" · "+province):"",13,MUTED);
         username.setSingleLine(true);username.setEllipsize(TextUtils.TruncateAt.END);add(identity,username);
         if(Contract.validHandle(handle)){View.OnClickListener openProfile=v->{if(!busy)profile(handle,null);};identity.setOnClickListener(openProfile);portrait.setOnClickListener(openProfile);identity.setContentDescription("View profile of "+name+" @"+handle);portrait.setContentDescription("View profile of "+name);}
-        header.addView(flatButton("Open",MUTED,()->thread(id)),new LinearLayout.LayoutParams(-2,-2));add(box,header);space(box,6);
+        header.addView(flatButton("Open",MUTED,()->openPostThread(id)),new LinearLayout.LayoutParams(-2,-2));add(box,header);space(box,6);
         String posted="";
         try{long created=java.time.Instant.parse(p.optString("createdAt")).toEpochMilli();posted=android.text.format.DateUtils.getRelativeTimeSpanString(created,System.currentTimeMillis(),android.text.format.DateUtils.MINUTE_IN_MILLIS).toString();}catch(Exception ignored){}
         if(!p.isNull("editedAt"))posted+=(posted.isEmpty()?"":" · ")+"Edited";
@@ -1281,7 +1317,7 @@ public final class MainActivity extends ComponentActivity {
         if(q!=null){LinearLayout quoted=card(box);quoted.setBackground(bordered(BG,10,LINE));if(Contract.visibleQuote(q)){
             add(quoted,label("Quoted post • "+q.optString("authorName"),14,MUTED));add(quoted,label(ComposeShareLinks.inspect(q.optString("body")).text,15,TEXT));renderPostPhotos(quoted,q,true);renderNativeClip(quoted,q,true);
             if(!q.isNull("editedAt"))add(quoted,label("Edited",13,MUTED));
-            LinearLayout quoteActions=horizontal();quoteActions.setGravity(Gravity.END);quoteActions.addView(flatButton("Open original",MUTED,()->thread(q.optString("id"))),new LinearLayout.LayoutParams(-2,-2));add(quoted,quoteActions);
+            LinearLayout quoteActions=horizontal();quoteActions.setGravity(Gravity.END);quoteActions.addView(flatButton("Open original",MUTED,()->openPostThread(q.optString("id"))),new LinearLayout.LayoutParams(-2,-2));add(quoted,quoteActions);
         }else add(quoted,label("Original post unavailable.",14,MUTED));}
         JSONObject note=p.optJSONObject("contextNote");if(note!=null)add(box,label("Context note: "+ComposeShareLinks.inspect(note.optString("body")).text,14,MUTED));
         space(box,4);LinearLayout actions=horizontal();
