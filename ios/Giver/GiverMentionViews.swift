@@ -9,6 +9,7 @@ struct MentionTextEditor: UIViewRepresentable {
     let label: String
     var enabled: Bool
     var showsDoneAccessory: Bool = false
+    var onFocusChange: ((Bool)->Void)? = nil
 
     func makeUIView(context: Context) -> UITextView {
         let view = UITextView()
@@ -50,12 +51,42 @@ struct MentionTextEditor: UIViewRepresentable {
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
+    static func dismantleUIView(_ view:UITextView,coordinator:Coordinator) {
+        // Only an editor which actually requested a scoped layout may clear it.
+        let end=coordinator.parent.onFocusChange
+        if coordinator.reportedFocus {
+            coordinator.reportedFocus=false
+            DispatchQueue.main.async {end?(false)}
+        }
+    }
+
     final class Coordinator: NSObject, UITextViewDelegate {
         var parent: MentionTextEditor
         weak var editor: UITextView?
         var setting = false
+        var reportedFocus=false
         init(_ parent: MentionTextEditor) { self.parent = parent }
         @MainActor @objc func dismissKeyboard() { editor?.resignFirstResponder() }
+        func textViewShouldBeginEditing(_ textView:UITextView)->Bool {
+            guard parent.enabled else{return false}
+            // Give the actual keyboard-safe layout a head start, before the
+            // responder/keyboard animation shrinks the available viewport.
+            if parent.onFocusChange != nil {
+                reportFocus(true)
+                DispatchQueue.main.async { [weak self, weak textView] in
+                    // A responder which never actually began cannot leave chrome hidden.
+                    if textView?.isFirstResponder != true {self?.reportFocus(false)}
+                }
+            }
+            return true
+        }
+        func textViewDidBeginEditing(_ textView:UITextView) {reportFocus(true)}
+        func textViewDidEndEditing(_ textView:UITextView) {reportFocus(false)}
+        private func reportFocus(_ focused:Bool) {
+            guard reportedFocus != focused,let callback=parent.onFocusChange else{return}
+            reportedFocus=focused
+            callback(focused)
+        }
         func textViewDidChange(_ textView: UITextView) {
             guard !setting else { return }
             parent.text = textView.text ?? ""
