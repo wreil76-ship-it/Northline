@@ -1282,6 +1282,49 @@ struct SelectedVideo: Transferable {
         }
     }
 }
+// Viewport-only data for one mounted feed and one return, never persisted.
+private struct FeedReturnPosition {
+    struct Candidate { let id: String; let offset: CGFloat }
+    let scope: String
+    let date: Date
+    let candidates: [Candidate]
+}
+private struct FeedRowFrames: PreferenceKey {
+    static var defaultValue: [String: CGRect] { [:] }
+    static func reduce(value: inout [String: CGRect], nextValue: () -> [String: CGRect]) {
+        value.merge(nextValue()) { _, new in new }
+    }
+}
+@MainActor private final class FeedViewport {
+    // Plain reference storage: scroll measurement does not invalidate the feed.
+    var frames: [String: CGRect] = [:]
+    weak var probe: UIView?
+    func adjust(by delta: CGFloat) -> Bool {
+        guard let probe, probe.window != nil, delta.isFinite else { return false }
+        var ancestor = probe.superview
+        while let view = ancestor {
+            if let scroll = view as? UIScrollView {
+                let lower = -scroll.adjustedContentInset.top
+                let upper = max(lower, scroll.contentSize.height - scroll.bounds.height + scroll.adjustedContentInset.bottom)
+                scroll.setContentOffset(CGPoint(x: scroll.contentOffset.x, y: min(upper, max(lower, scroll.contentOffset.y + delta))), animated: false)
+                return true
+            }
+            ancestor = view.superview
+        }
+        return false
+    }
+}
+private struct FeedViewportProbe: UIViewRepresentable {
+    let viewport: FeedViewport
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView()
+        view.isUserInteractionEnabled = false
+        view.accessibilityElementsHidden = true
+        viewport.probe = view
+        return view
+    }
+    func updateUIView(_ uiView: UIView, context: Context) { viewport.probe = uiView }
+}
 struct FeedScreen: View {
     @ObservedObject var model: AppModel
     let member: Member
@@ -1296,17 +1339,29 @@ struct FeedScreen: View {
     @State private var seen: [String: Double] = [:]
     private var seenKey: String { "giver-native-seen-" + member.id }
 
+    @State private var feedViewport = FeedViewport()
+    @State private var threadID: String?
+    @State private var returnPosition: FeedReturnPosition?
+    @State private var returnRevision = 0
+    private let feedSpace = "giver-home-feed-scroll"
+    private var scope: String { member.id + "|" + tab.rawValue + "|" + String(canadaOnly) }
+    private var returning: Bool { returnPosition != nil && threadID == nil }
+
     var body: some View {
+        GeometryReader { geometry in
+        ScrollViewReader { proxy in
         ScrollView {
             LazyVStack(spacing: 0) {
                 HStack {
                     Text("Home").font(.system(size: 22, weight: .semibold, design: .serif))
                     Spacer()
-                }.padding(.horizontal, 16).padding(.top, 14)
+                }.padding(.horizontal, 16).padding(.top, 14).id("giver-home-feed-top")
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
                         ForEach(FeedTab.allCases) { item in
                             Button { tab = item } label: { GiverPill(title: item.label, selected: tab == item) }.buttonStyle(.plain)
+                                .accessibilityIdentifier("feed-tab-" + item.rawValue)
+                                .accessibilityAddTraits(tab == item ? .isSelected : [])
                         }
                     }.padding(.horizontal, 16).padding(.vertical, 10)
                 }
@@ -1348,11 +1403,16 @@ struct FeedScreen: View {
                 }
                 ForEach(posts.filter { !model.deletedPostIDs.contains($0.id) }) { post in
                     VStack(spacing: 0) {
-                        PostTile(model: model, member: member, post: post, autoplayOnHome: autoplayAllowed && !compose, didBlock: { author in
+                        PostTile(model: model, member: member, post: post, autoplayOnHome: autoplayAllowed && !compose && threadID == nil && !returning,
+                                 onThreadRequested: { target in openThread(target, from: post.id, height: geometry.size.height) },
+                                 didBlock: { author in
                             hiddenAuthors.insert(author.id); posts.removeAll { $0.author.id == author.id }
-                        })
+                        }).id(returnRevision)
                         Divider().overlay(GiverColors.line)
                     }.id(post.id)
+                    .background(GeometryReader { row in
+                        Color.clear.preference(key: FeedRowFrames.self, value: [post.id: row.frame(in: .named(feedSpace))])
+                    })
                     .task(id: tab) {
                         guard tab == .campfire else { return }
                         do { try await Task.sleep(for: .milliseconds(800)) } catch { return }
@@ -1361,31 +1421,109 @@ struct FeedScreen: View {
                         UserDefaults.standard.set(seen, forKey: seenKey)
                     }
                 }
-            }
-        }.background(GiverColors.bg)
+            }.background(FeedViewportProbe(viewport: feedViewport).allowsHitTesting(false))
+        }.coordinateSpace(name: feedSpace)
+        .onPreferenceChange(FeedRowFrames.self) { feedViewport.frames = $0 }
+        .accessibilityIdentifier("giver-home-feed-scroll")
+        .opacity(returning ? 0 : 1)
+        .allowsHitTesting(!returning)
+        .accessibilityHidden(returning)
+        .overlay { if returning { ProgressView("Returning to feed…").padding() } }
+        .background(GiverColors.bg)
         .toolbar(.hidden, for: .navigationBar)
-        .refreshable { await load() }
-        .task(id: tab.rawValue + String(canadaOnly)) { await load(clear: true) }
+        .navigationDestination(item: $threadID) { id in
+            ThreadScreen(model: model, member: member, id: id)
+        }
+        .refreshable { _ = await load() }
+        .task(id: scope + "|" + (threadID ?? "-")) {
+            guard threadID == nil else { return }
+            if let position = returnPosition, position.scope == scope {
+                await restore(position, proxy: proxy, height: geometry.size.height)
+            } else {
+                returnPosition = nil
+                _ = await load(clear: true)
+            }
+        }
         .onChange(of: model.deletedPostIDs) { _, ids in
             posts.removeAll { ids.contains($0.id) }
-            Task { await load() }
+            if returnPosition == nil { Task { await load() } }
         }
-        .onChange(of: model.muteRevision) { _, _ in Task { await load() } }
+        .onChange(of: model.muteRevision) { _, _ in if returnPosition == nil { Task { await load() } } }
         .sheet(isPresented: $compose) { ComposeScreen(model: model) { Task { await load() } } }
+        }
+        }
     }
-    private func load(clear: Bool = false) async {
-        generation += 1; let request = generation; let selection = tab
+    private func allowedAnchorIDs() -> Set<String> {
+        Set(posts.filter { $0.hidden != true && $0.removed != true &&
+            !model.deletedPostIDs.contains($0.id) && !model.blockedProfileIDs.contains($0.author.id) }.map(\.id))
+    }
+    private func openThread(_ id: String, from rowID: String, height: CGFloat) {
+        guard threadID == nil, returnPosition == nil, model.member?.id == member.id, UUID(uuidString: id) != nil else { return }
+        let allowed = allowedAnchorIDs()
+        let visible = feedViewport.frames.filter { id, rect in
+            allowed.contains(id) && rect.minY.isFinite && rect.height > 0 && rect.maxY > 0 && rect.minY < height
+        }.sorted { lhs, rhs in
+            if lhs.key == rowID { return rhs.key != rowID }
+            if rhs.key == rowID { return false }
+            return lhs.value.minY < rhs.value.minY
+        }
+        returnPosition = FeedReturnPosition(scope: scope, date: Date(),
+            candidates: visible.prefix(8).map { .init(id: $0.key, offset: $0.value.minY) })
+        threadID = id
+    }
+    private func restore(_ position: FeedReturnPosition, proxy: ScrollViewProxy, height: CGFloat) async {
+        let expectedScope = scope
+        guard position.scope == expectedScope, model.member?.id == member.id else { posts = []; returnPosition = nil; return }
+        // Keep the scroll hierarchy mounted, but don't expose old rows on Back.
+        // Never reveal stale feed data when fresh authorization/content fails.
+        guard await load() else {
+            if !Task.isCancelled, expectedScope == scope { posts = []; returnPosition = nil }
+            return
+        }
+        guard !Task.isCancelled, threadID == nil, expectedScope == scope, model.member?.id == member.id else { return }
+        returnRevision += 1 // reinitialize card content, not outer stable post IDs
+        defer { if !Task.isCancelled, expectedScope == scope, threadID == nil { returnPosition = nil } }
+        let age = Date().timeIntervalSince(position.date)
+        guard age >= 0, age <= 1800, height.isFinite, height > 0 else {
+            proxy.scrollTo("giver-home-feed-top", anchor: .top); return
+        }
+        let allowed = allowedAnchorIDs()
+        guard let anchor = position.candidates.first(where: { allowed.contains($0.id) }) else {
+            proxy.scrollTo("giver-home-feed-top", anchor: .top); return
+        }
+        do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
+        guard expectedScope == scope, threadID == nil, model.member?.id == member.id else { return }
+        if let frame = feedViewport.frames[anchor.id], abs(frame.minY - anchor.offset) <= 2 { return }
+        proxy.scrollTo(anchor.id, anchor: .top)
+        for _ in 0..<4 {
+            do { try await Task.sleep(for: .milliseconds(90)) } catch { return }
+            guard expectedScope == scope, threadID == nil, model.member?.id == member.id else { return }
+            guard let frame = feedViewport.frames[anchor.id] else { continue }
+            let delta = frame.minY - anchor.offset
+            if abs(delta) <= 2 { return }
+            if !feedViewport.adjust(by: delta) {
+                // Public SwiftUI alignment fallback if the native probe is
+                // unavailable. Never retain a global scroll view reference.
+                let available = height - frame.height
+                if abs(available) > 1 { proxy.scrollTo(anchor.id, anchor: UnitPoint(x: 0.5, y: min(2, max(-2, anchor.offset / available)))) }
+                return
+            }
+        }
+    }
+    @discardableResult private func load(clear: Bool = false) async -> Bool {
+        generation += 1; let request = generation; let selection = tab; let requestedScope = scope
         if clear { posts = [] }
         loading = true; defer { if request == generation { loading = false } }
         do {
             let result = try await model.api.feed(selection, canadaOnly: canadaOnly)
-            guard !Task.isCancelled, request == generation else { return }
+            guard !Task.isCancelled, request == generation, requestedScope == scope, model.member?.id == member.id else { return false }
             var ids = Set<String>()
-            let visible = result.filter { $0.replyToId == nil && !hiddenAuthors.contains($0.author.id) && !model.deletedPostIDs.contains($0.id) && ids.insert($0.id).inserted }
+            let visible = result.filter { $0.replyToId == nil && !hiddenAuthors.contains($0.author.id) && !model.blockedProfileIDs.contains($0.author.id) && !model.deletedPostIDs.contains($0.id) && ids.insert($0.id).inserted }
             let now = Date().timeIntervalSince1970
             seen = (UserDefaults.standard.dictionary(forKey: seenKey) as? [String: Double] ?? seen).filter { $0.value > now - 604800 && $0.value <= now }
             posts = selection == .campfire ? orderCampfire(visible, seen: Set(seen.keys)) : visible
-        } catch { if request == generation { model.present(error) } }
+            return true
+        } catch { if request == generation, !Task.isCancelled { model.present(error) }; return false }
     }
 }
 struct MediaReviewNotice: View {
@@ -1474,14 +1612,16 @@ struct PostTile: View {
     var didBlock: (Member) -> Void
     var didReply: () -> Void
     var onReplyRequested: (() -> Void)?
+    var onThreadRequested: ((String) -> Void)?
     init(model: AppModel, member: Member, post: Post, autoplayOnHome: Bool = false, replyInitiallyOpen:Bool = false,
-         onReplyRequested: (() -> Void)? = nil,
+         onReplyRequested: (() -> Void)? = nil, onThreadRequested: ((String) -> Void)? = nil,
          didBlock: @escaping (Member) -> Void = { _ in }, didReply: @escaping () -> Void = {}) {
         self.model = model; self.member = member; sourcePost = post
         self.autoplayOnHome = autoplayOnHome
         _post = State(initialValue: post)
         _replying = State(initialValue:replyInitiallyOpen)
         self.didBlock = didBlock; self.didReply = didReply; self.onReplyRequested = onReplyRequested
+        self.onThreadRequested = onThreadRequested
     }
     @State private var replying = false
     @State private var replyIncrement = 0
@@ -1504,6 +1644,14 @@ struct PostTile: View {
                 post = sourcePost // refresh server-confirmed selection and totals without replacing the feed
             }
         }
+    }
+    private var openOriginalLabel: some View {
+        Label("Open original", systemImage: "arrow.up.right")
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(GiverColors.accent)
+            .padding(.vertical, 8)
+            .frame(minHeight: 44, alignment: .leading)
+            .contentShape(Rectangle())
     }
     private var tile: some View {
         HStack(alignment: .top, spacing: 11) {
@@ -1536,8 +1684,14 @@ struct PostTile: View {
                         }.buttonStyle(.plain).disabled(busy || follow != nil)
                     }
                     Spacer(minLength: 0)
-                    NavigationLink { AnyView(ThreadScreen(model: model, member: member, id: post.id, initialPost: post)) } label: {
-                        Text("Open").font(.caption).foregroundStyle(GiverColors.muted)
+                    Group {
+                        if let onThreadRequested {
+                            Button { onThreadRequested(post.id) } label: { Text("Open").font(.caption).foregroundStyle(GiverColors.muted) }
+                        } else {
+                            NavigationLink { AnyView(ThreadScreen(model: model, member: member, id: post.id, initialPost: post)) } label: {
+                                Text("Open").font(.caption).foregroundStyle(GiverColors.muted)
+                            }
+                        }
                     }.buttonStyle(.plain)
                         .accessibilityIdentifier("open-post-" + post.id)
                 }
@@ -1623,15 +1777,12 @@ struct PostTile: View {
                                     }
                                     if let originalID = post.originalQuoteNavigationID,
                                        !model.deletedPostIDs.contains(originalID) {
-                                        NavigationLink {
-                                            AnyView(ThreadScreen(model: model, member: member, id: originalID))
-                                        } label: {
-                                            Label("Open original", systemImage: "arrow.up.right")
-                                                .font(.caption.weight(.semibold))
-                                                .foregroundStyle(GiverColors.accent)
-                                                .padding(.vertical, 8)
-                                                .frame(minHeight: 44, alignment: .leading)
-                                                .contentShape(Rectangle())
+                                        Group {
+                                            if let onThreadRequested {
+                                                Button { onThreadRequested(originalID) } label: { openOriginalLabel }
+                                            } else {
+                                                NavigationLink { AnyView(ThreadScreen(model: model, member: member, id: originalID)) } label: { openOriginalLabel }
+                                            }
                                         }.buttonStyle(.plain)
                                             .accessibilityHint("Opens the original post and conversation")
                                     }
@@ -4813,6 +4964,7 @@ final class GiverPreviewProtocol: URLProtocol, @unchecked Sendable {
     private static var pendingHandles:Set<String> = ["mayar","marcqc"]
     private static var previewKeywords:[[String:String]] = []
     private static var previewMusicReply=false
+    private static var previewDeepThreadVisited=false
     private static var previewDeleted=false
     private static var previewLoginSignedIn=false
     private static var previewReaction: String? = ProcessInfo.processInfo.arguments.contains("--giver-preview-reaction-unknown") ? "future-kind" : nil
@@ -4867,6 +5019,7 @@ final class GiverPreviewProtocol: URLProtocol, @unchecked Sendable {
         let youtubePreview = ProcessInfo.processInfo.arguments.contains("--giver-preview-youtube")
         let socialVideoPreview = ProcessInfo.processInfo.arguments.contains("--giver-preview-social-video")
         let feedStabilityPreview = ProcessInfo.processInfo.arguments.contains("--giver-preview-feed-stability")
+        let threadReturnPreview = ProcessInfo.processInfo.arguments.contains("--giver-preview-thread-return")
         let tikTokPreview = ProcessInfo.processInfo.arguments.contains("--giver-preview-tiktok")
         let opaqueViewerPreview = ProcessInfo.processInfo.arguments.contains("--giver-preview-opaque-viewer")
         let authorRepairPreview = ProcessInfo.processInfo.arguments.contains("--giver-preview-author-repair")
@@ -5112,11 +5265,18 @@ final class GiverPreviewProtocol: URLProtocol, @unchecked Sendable {
             } else { status = 400; data = ["error":"Invalid fixture reaction."] }
         case "/api/feed":
             let args = ProcessInfo.processInfo.arguments
-            if feedStabilityPreview { data = ["posts":[first] + scrollFixturePosts] }
+            if feedStabilityPreview {
+                Self.profileLock.lock(); let visited = Self.previewDeepThreadVisited; Self.profileLock.unlock()
+                let fresh = threadReturnPreview && visited ? scrollFixturePosts.filter { $0["id"] as? String != "00000000-0000-4000-8000-000000000002" } : scrollFixturePosts
+                data = ["posts":[first] + fresh]
+            }
             else if args.contains("--giver-preview-media-review") { data = ["posts":[pendingMediaPreview,rejectedMediaPreview]] }
             else { data = ["posts": args.contains("--giver-preview-quote") ? [quotedPreview,redactedPreview] : [first,second]] }
         case "/api/posts/00000000-0000-4000-8000-000000000001" where feedStabilityPreview:
             data = ["post":first,"replies":[scrollFixtureReply]]
+        case "/api/posts/00000000-0000-4000-8000-000000000004" where threadReturnPreview:
+            Self.profileLock.lock(); Self.previewDeepThreadVisited = true; Self.profileLock.unlock()
+            data = ["post":scrollFixturePosts.first { $0["id"] as? String == "00000000-0000-4000-8000-000000000004" } ?? first,"replies":[]]
         case "/api/posts/00000000-0000-4000-8000-000000000010" where feedStabilityPreview:
             data = ["post":scrollFixtureReply,"parent":first,"replies":[]]
         case "/api/posts/00000000-0000-4000-8000-000000000002":
