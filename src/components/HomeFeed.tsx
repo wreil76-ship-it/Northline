@@ -8,6 +8,7 @@ import { useMe, type Me } from "@/components/AppFrame";
 import { api } from "@/lib/client";
 import { orderCampfire, readCampfireSeen, writeCampfireSeen } from "@/lib/campfire";
 import { matchesCanadianLocation } from "@/lib/canadian-feed";
+import {readCurrentPostReturn,clearPostReturn,sameReturnPost,allowedReturnPost,MAX_RETURN_PAGES} from "@/lib/post-return";
 
 type FollowStatus = "accepted" | "pending";
 type FeedTab = "campfire" | "latest" | "following";
@@ -26,6 +27,8 @@ function HomeInner({ me }: { me: Me }) {
   const params = useSearchParams();
   const router = useRouter();
   const [tab, setTab] = useState<FeedTab>(() => {
+    const returning = readCurrentPostReturn(me.id)?.feedTab;
+    if (returning) return returning;
     const saved = readLocal(prefsKey(me.id));
     return saved === "campfire" || saved === "following" ? saved : "latest";
   });
@@ -33,6 +36,7 @@ function HomeInner({ me }: { me: Me }) {
   const seenInMemory = useRef(new Map<string, number>());
   function selectTab(next: FeedTab) {
     if (next === tab) return;
+    clearPostReturn(window.history);
     setLoading(true);
     setTab(next);
     writeLocal(prefsKey(me.id), next);
@@ -120,6 +124,16 @@ function HomeInner({ me }: { me: Me }) {
     const memory=readCampfireSeen(JSON.stringify([...seenInMemory.current]));
     return orderCampfire(page,new Set([...memory.keys(),...stored.keys()]));
   }
+  function appendUnique(current:Post[],page:Post[]) {
+    const eventKey=(post:Post)=>post.id+":"+(post.boostedBy??"");
+    const existing=new Set(current.map(eventKey));
+    const existingBoosts=new Set(current.filter(post=>post.boostedBy).map(post=>post.id));
+    return [...current,...page.filter(post=>{
+      const key=eventKey(post);
+      if(existing.has(key)||(!post.boostedBy&&existingBoosts.has(post.id)))return false;
+      existing.add(key);if(post.boostedBy)existingBoosts.add(post.id);return true;
+    })];
+  }
   useEffect(() => {
     const controller = new AbortController();
     const generation=++feedGeneration.current;
@@ -127,13 +141,34 @@ function HomeInner({ me }: { me: Me }) {
     setNextCursor(null);setLoadingMore(false);setMoreError("");
     setLoading(true);
     setError("");
+    const marker=readCurrentPostReturn(me.id);
     api<{posts:Post[];nextCursor?:string|null}>(pageQuery(),{signal:controller.signal,cache:"no-store"})
-      .then(result=>{
+      .then(async result=>{
         if(controller.signal.aborted||generation!==feedGeneration.current)return;
-        setPosts(arrange(result.posts));setNextCursor(result.nextCursor??null);
+        let fresh=arrange(result.posts),cursor=result.nextCursor??null;
+        if(marker&&marker.feedTab===tab){
+          // A deep return may be on a later page. Re-fetch only current server
+          // permitted pages, bounded to three total; never store or replay rows.
+          for(let page=1;page<MAX_RETURN_PAGES&&cursor&&!fresh.some(post=>sameReturnPost(marker,post));page++){
+            try{
+              const next=await api<{posts:Post[];nextCursor?:string|null}>(pageQuery(cursor),{signal:controller.signal,cache:"no-store"});
+              if(controller.signal.aborted||generation!==feedGeneration.current)return;
+              fresh=appendUnique(fresh,arrange(next.posts));cursor=next.nextCursor??null;
+            }catch{
+              if(controller.signal.aborted||generation!==feedGeneration.current)return;
+              break;
+            }
+          }
+          if(!fresh.some(post=>allowedReturnPost(marker,post)))clearPostReturn(window.history,marker);
+        }else if(marker){clearPostReturn(window.history,marker);}
+        if(controller.signal.aborted||generation!==feedGeneration.current)return;
+        setPosts(fresh);setNextCursor(cursor);
       })
       .catch((err: Error) => {
-        if (!controller.signal.aborted&&generation===feedGeneration.current) { setPosts([]); setError(err.message); }
+        if (!controller.signal.aborted&&generation===feedGeneration.current) {
+          if(marker)clearPostReturn(window.history,marker);
+          setPosts([]); setError(err.message);
+        }
       })
       .finally(() => { if (!controller.signal.aborted&&generation===feedGeneration.current) setLoading(false); });
     return () => {controller.abort();moreRequest.current?.abort();moreRequest.current=null;};
@@ -147,16 +182,7 @@ function HomeInner({ me }: { me: Me }) {
       const result=await api<{posts:Post[];nextCursor?:string|null}>(pageQuery(nextCursor),{signal:controller.signal,cache:"no-store"});
       if(controller.signal.aborted||generation!==feedGeneration.current)return;
       const page=arrange(result.posts);
-      setPosts(current=>{
-        const eventKey=(post:Post)=>post.id+":"+(post.boostedBy??"");
-        const existing=new Set(current.map(eventKey));
-        const existingBoosts=new Set(current.filter(post=>post.boostedBy).map(post=>post.id));
-        return [...current,...page.filter(post=>{
-          const key=eventKey(post);
-          if(existing.has(key)||(!post.boostedBy&&existingBoosts.has(post.id)))return false;
-          existing.add(key);if(post.boostedBy)existingBoosts.add(post.id);return true;
-        })];
-      });
+      setPosts(current=>appendUnique(current,page));
       setNextCursor(result.nextCursor??null);
     }catch(err){
       if(!controller.signal.aborted&&generation===feedGeneration.current)setMoreError((err as Error).message);
@@ -248,6 +274,7 @@ function HomeInner({ me }: { me: Me }) {
       <div ref={feed}>
         {!loading && posts.map((post) => (
           <PostCard
+            returnFeedTab={tab}
             key={`${post.id}-${post.boostedBy ?? "orig"}`}
             post={post}
             onQuotePosted={(created) => {

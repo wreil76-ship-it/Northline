@@ -20,6 +20,7 @@ import { SocialVideoCard } from "./SocialVideoCard";
 import { ContextNoteCard, SuggestContextNote } from "./ContextNote";
 import { Composer } from "./Composer";
 import type { PublicContextNote } from "@/lib/context-note-policy";
+import { POST_RETURN_KEY,readCurrentPostReturn,recordPostReturn,clearPostReturn,sameReturnPost,allowedReturnPost,returnScrollTop,type PostReturn,type ReturnFeedTab } from "@/lib/post-return";
 
 export type Post = {
   id: string;
@@ -117,6 +118,7 @@ export function PostCard({
   trackCampfire,
   onReplyPosted,
   replyInitiallyOpen = false,
+  returnFeedTab,
 }: {
   post: Post;
   onChange?: (post: Post) => void;
@@ -125,10 +127,12 @@ export function PostCard({
   trackCampfire?: boolean;
   onReplyPosted?: (reply: Post) => void;
   replyInitiallyOpen?: boolean;
+  returnFeedTab?: ReturnFeedTab;
 }) {
   const { me } = useMe();
   const cardRef = useRef<HTMLElement>(null);
   const originalAnchor = useRef<HTMLAnchorElement>(null);
+  const postAnchor = useRef<HTMLAnchorElement>(null);
   const accountId = me?.id;
   const { header, count } = usePostView(post.id, post.viewCount ?? 0, me?.id ?? null,
     Boolean(me && me.handle !== post.author.handle && !post.hidden && !post.removed));
@@ -227,43 +231,38 @@ export function PostCard({
 
   const canComposeInline = Boolean(me && !post.hidden && !post.removed && !deleting && !editing);
 
-  // Client-rendered feeds can be short while restoring browser history, so
-  // Next's default saved scroll offset may clamp to zero before posts arrive.
-  // Remember this specific history entry (not a global preference), and restore
-  // the quote button's visible position once its card is mounted on Back.
+  // Next's saved scroll may clamp before fresh client data arrives. Both
+  // Open and Open original remember the exact current history entry.
   useEffect(() => {
     if (!accountId || !cardRef.current) return;
-    const marker = window.history.state?.giverQuoteReturn;
-    if (!marker || marker.accountId !== accountId || marker.postId !== post.id ||
-        marker.boostedBy !== post.boostedBy || marker.location !== window.location.pathname + window.location.search ||
-        !Number.isFinite(marker.linkTop) || !Number.isFinite(marker.cardTop)) return;
-    const frame = window.requestAnimationFrame(() => {
-      const anchor = originalAnchor.current;
-      const target = anchor ?? cardRef.current;
+    const marker=readCurrentPostReturn(accountId);
+    if (!marker) {
+      if (window.history.state?.[POST_RETURN_KEY]) clearPostReturn(window.history);
+      return;
+    }
+    if (!sameReturnPost(marker,post)) return;
+    if (!allowedReturnPost(marker,post)) {clearPostReturn(window.history,marker);return;}
+    const frame=window.requestAnimationFrame(() => {
+      const current=readCurrentPostReturn(accountId);
+      if (!current || current.createdAt!==marker.createdAt || !sameReturnPost(current,post)) return;
+      const anchor=marker.kind==="quote"?originalAnchor.current:postAnchor.current;
+      const target=anchor??cardRef.current;
       if (!target) return;
-      const top = anchor ? marker.linkTop : marker.cardTop;
-      window.scrollTo({ top: Math.max(0, window.scrollY + target.getBoundingClientRect().top - top), behavior: "auto" });
-      const state = { ...window.history.state };
-      delete state.giverQuoteReturn;
-      window.history.replaceState(state, "");
+      window.scrollTo({top:returnScrollTop(marker,target.getBoundingClientRect().top,window.scrollY,Boolean(anchor)),behavior:"auto"});
+      clearPostReturn(window.history,marker);
     });
-    return () => window.cancelAnimationFrame(frame);
-  }, [accountId, post.id, post.boostedBy]);
+    return ()=>window.cancelAnimationFrame(frame);
+  }, [accountId,post.id,post.boostedBy,post.hidden,post.removed]);
 
-  function rememberQuoteReturn(event: MouseEvent<HTMLAnchorElement>) {
-    if (!accountId || event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey ||
-        event.shiftKey || event.altKey || !cardRef.current) return;
-    window.history.replaceState({
-      ...window.history.state,
-      giverQuoteReturn: {
-        accountId, postId: post.id, boostedBy: post.boostedBy,
-        location: window.location.pathname + window.location.search,
-        linkTop: event.currentTarget.getBoundingClientRect().top,
-        cardTop: cardRef.current.getBoundingClientRect().top,
-      },
-    }, "");
+  function rememberThreadReturn(event:MouseEvent<HTMLAnchorElement>,kind:PostReturn["kind"]) {
+    if (!accountId || event.defaultPrevented || event.button!==0 || event.metaKey || event.ctrlKey ||
+        event.shiftKey || event.altKey || !cardRef.current || post.hidden || post.removed) return;
+    recordPostReturn(window.history,{
+      accountId,postId:post.id,boostedBy:post.boostedBy??null,
+      location:window.location.pathname+window.location.search,kind,createdAt:Date.now(),feedTab:returnFeedTab,
+      linkTop:event.currentTarget.getBoundingClientRect().top,cardTop:cardRef.current.getBoundingClientRect().top,
+    });
   }
-
 
   function rememberDraft(state: { dirty: boolean; busy: boolean }) {
     draft.current = state;
@@ -367,7 +366,7 @@ export function PostCard({
               {post.editedAt ? <span> · Edited</span> : null}
             </div>
           </div>
-          <Link href={`/p/${post.id}`} className="small muted">
+          <Link href={`/p/${post.id}`} className="small muted" ref={postAnchor} onClick={event=>rememberThreadReturn(event,"post")}>
             Open
           </Link>
         </div>
@@ -432,7 +431,7 @@ export function PostCard({
                   </div>
                 </Link>
                 <Link href={`/p/${encodeURIComponent(post.quote.id)}`} className="ghost quote-open" prefetch={false}
-                  ref={originalAnchor} onClick={rememberQuoteReturn}
+                  ref={originalAnchor} onClick={event=>rememberThreadReturn(event,"quote")}
                   aria-label={`Open original post by @${post.quote.authorHandle}`}>
                   Open original <span aria-hidden="true">›</span>
                 </Link>

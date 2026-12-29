@@ -48,6 +48,9 @@ try{
   await post("wrapper","quoter","Quoted source navigation fixture",{quote:posts.source,age:100});
   await post("nested","nested","Outer nested quote fixture",{quote:posts.wrapper,age:90});
   for(let i=0;i<9;i++)await post("filler"+i,"filler","Filler "+i+" allows a real scrolling feed to test original link navigation.",{age:10+i});
+  // Existing quote fixtures stay on page one; normal Open begins on page two.
+  for(let i=0;i<55;i++)await post("older"+i,"filler","Older synthetic feed row "+i,{age:220+i});
+  await post("deep","filler","Deep normal conversation fixture",{age:500});
   await post("private","private","PRIVATE secret");
   await post("blocked","blocked","BLOCKED secret");
   await post("hidden","hidden","HIDDEN secret",{hidden:true});
@@ -120,6 +123,24 @@ try{
     const afterScroll=await page.evaluate(()=>window.scrollY);
     console.log("Home back scroll positions:",beforeScroll,afterScroll);
     assert.equal(await openOriginal("wrapper","author").count(),1,"Back returns to original quote wrapper at its previous visible position");
+
+    // Regular Open: real browser Back from a deep, freshly paginated feed.
+    await page.goto(base);await card("wrapper").waitFor();
+    await page.getByRole("button",{name:"Load more posts",exact:true}).click();
+    const deep=card("deep").getByRole("link",{name:"Open",exact:true});
+    await deep.waitFor({timeout:30000});await deep.scrollIntoViewIfNeeded();
+    const deepTop=await deep.evaluate(el=>el.getBoundingClientRect().top);
+    assert.ok(await page.evaluate(()=>window.scrollY)>0,"deep normal Open must start away from feed top");
+    await deep.click();await page.waitForURL(base+"/p/"+posts.deep);
+    await page.getByText("Deep normal conversation fixture",{exact:true}).first().waitFor();
+    await page.goBack();await page.waitForURL(base+"/");
+    await deep.waitFor({timeout:30000});
+    await page.waitForFunction(({id,top})=>{
+      const link=[...document.querySelectorAll("article.post a")].find(el=>el.getAttribute("href")==="/p/"+id&&el.textContent.trim()==="Open");
+      return link&&Math.abs(link.getBoundingClientRect().top-top)<=12;
+    },{id:posts.deep,top:deepTop},{timeout:15000});
+    await page.waitForFunction(()=>!window.history.state?.giverQuoteReturn,{},{timeout:10000});
+    assert.equal(await page.evaluate(()=>Boolean(window.history.state?.giverQuoteReturn)),false,"return marker consumed");
 
     for(const path of ["/u/quoter","/p/"+posts.wrapper]){
       await page.goto(base+path);await card("wrapper").waitFor();
