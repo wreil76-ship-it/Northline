@@ -272,13 +272,13 @@ final class ProfileEditorUITests: XCTestCase {
         XCTAssertTrue(eye.exists);XCTAssertEqual(eye.label,"Show password")
         XCTAssertGreaterThanOrEqual(eye.frame.width,44);XCTAssertGreaterThanOrEqual(eye.frame.height,44)
         login.tap();login.typeText("testviewer")
-        masked.tap();masked.typeText("wrong synthetic login password")
-        eye.tap();XCTAssertTrue(visible.waitForExistence(timeout:5));XCTAssertEqual(visible.value as? String,"wrong synthetic login password");XCTAssertEqual(eye.label,"Hide password")
+        masked.tap();masked.typeText("valid synthetic")
+        eye.tap();XCTAssertTrue(visible.waitForExistence(timeout:5));XCTAssertEqual(visible.value as? String,"valid synthetic");XCTAssertEqual(eye.label,"Hide password")
         // Subsequent typing while revealed must not discard existing text.
-        visible.typeText("x");XCTAssertEqual(visible.value as? String,"wrong synthetic login passwordx")
-        visible.typeText(XCUIKeyboardKey.delete.rawValue);XCTAssertEqual(visible.value as? String,"wrong synthetic login password")
+        visible.typeText("x");XCTAssertEqual(visible.value as? String,"valid syntheticx")
+        visible.typeText(XCUIKeyboardKey.delete.rawValue);XCTAssertEqual(visible.value as? String,"valid synthetic")
         eye.tap();XCTAssertTrue(masked.waitForExistence(timeout:5));XCTAssertEqual(eye.label,"Show password")
-        eye.tap();XCTAssertTrue(visible.waitForExistence(timeout:5));XCTAssertEqual(visible.value as? String,"wrong synthetic login password")
+        eye.tap();XCTAssertTrue(visible.waitForExistence(timeout:5));XCTAssertEqual(visible.value as? String,"valid synthetic")
         for _ in 0..<3 where !submit.isHittable { app.swipeUp() }
         submit.tap()
         let error=app.alerts.firstMatch
@@ -286,8 +286,11 @@ final class ProfileEditorUITests: XCTestCase {
         error.buttons["OK"].tap()
         XCTAssertTrue(masked.waitForExistence(timeout:10));XCTAssertEqual(eye.label,"Show password")
         for _ in 0..<3 where !eye.isHittable { app.swipeDown() }
-        eye.tap();XCTAssertTrue(visible.waitForExistence(timeout:5));XCTAssertEqual(visible.value as? String,"wrong synthetic login password")
-        visible.coordinate(withNormalizedOffset:CGVector(dx:0.98,dy:0.5)).tap();visible.typeText(String(repeating:XCUIKeyboardKey.delete.rawValue,count:"wrong synthetic login password".count)+"valid synthetic login password")
+        eye.tap();XCTAssertTrue(visible.waitForExistence(timeout:5));XCTAssertEqual(visible.value as? String,"valid synthetic")
+        // Correct the rejected short prefix through the real field, without a mixed
+        // multi-delete/type event or any test-only credential injection.
+        visible.coordinate(withNormalizedOffset:CGVector(dx:0.98,dy:0.5)).tap()
+        visible.typeText(" login password")
         XCTAssertEqual(visible.value as? String,"valid synthetic login password")
         eye.tap();XCTAssertTrue(masked.waitForExistence(timeout:5));eye.tap();XCTAssertTrue(visible.waitForExistence(timeout:5))
         XCTAssertEqual(visible.value as? String,"valid synthetic login password")

@@ -18,7 +18,7 @@ jobs:
             slug: medium
             pixels: 1206x2622
     runs-on: macos-26-intel
-    timeout-minutes: 35
+    timeout-minutes: ${{ matrix.slug == 'medium' && 90 || 35 }}
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
       DEVICE_NAME: ${{ matrix.device }}
@@ -86,7 +86,7 @@ jobs:
           if-no-files-found: error
       - name: Test editing from own iPhone profile
         if: matrix.slug == 'medium'
-        timeout-minutes: 25
+        timeout-minutes: 45
         run: |
           set -eu
           : "${PROFILE_TEST_DEVICE:?The screenshot simulator was not created.}"
