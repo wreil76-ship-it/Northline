@@ -36,6 +36,7 @@ import CoreTransferable
                 activeYouTubeCard = nil
                 activeSocialVideoCard = nil
                 activeAppleMusicCard = nil
+                jukeboxReplyChromeOwner = nil
                 socialVideoConsent = member.flatMap { current in
                     current.agePolicy?.restricted == true ? nil : UserDefaults.standard.object(forKey: "giver-external-video-v1:" + current.id) as? Bool
                 } ?? false
@@ -67,6 +68,15 @@ import CoreTransferable
     @Published private(set) var youtubeAutoplayConsent = false
     @Published var activeSocialVideoCard: UUID?
     @Published var activeAppleMusicCard: UUID?
+    // Transient, room-owned presentation state. Never stored or transmitted.
+    @Published private(set) var jukeboxReplyChromeOwner: UUID?
+    func beginJukeboxReplyChrome(owner:UUID,memberID:String) {
+        guard member?.id == memberID,member?.agePolicy?.restricted != true else{return}
+        if jukeboxReplyChromeOwner != owner {jukeboxReplyChromeOwner=owner}
+    }
+    func endJukeboxReplyChrome(owner:UUID) {
+        if jukeboxReplyChromeOwner == owner {jukeboxReplyChromeOwner=nil}
+    }
     @Published private(set) var socialVideoConsent = false
     @Published private(set) var tikTokVideoConsent = false
 
@@ -637,8 +647,14 @@ struct GiverHome: View {
             }
         }
     }
+    private var compactJukeboxPhoneChrome: Bool {
+        phase == .active && model.jukeboxReplyChromeOwner != nil
+    }
     private var phoneHome: some View {
         VStack(spacing: 0) {
+            // The focused Jukebox editor needs the keyboard-safe viewport.
+            // Only hide sibling chrome; never move or re-create this NavigationStack.
+            if !compactJukeboxPhoneChrome {
             HStack(spacing: 8) {
                 if section != .home {
                     Button { section = .home } label: {
@@ -665,6 +681,7 @@ struct GiverHome: View {
             }.padding(.horizontal, 12).padding(.vertical, 5)
                 .background(GiverColors.panel)
             Divider().overlay(GiverColors.line)
+            }
             NavigationStack {
                 Group {
                     switch section {
@@ -688,6 +705,7 @@ struct GiverHome: View {
                     }
                 }.background(GiverColors.bg)
             }.id(section)
+            if !compactJukeboxPhoneChrome {
             Divider().overlay(GiverColors.line)
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 0) {
@@ -716,6 +734,8 @@ struct GiverHome: View {
                     }
                 }.padding(.horizontal, 4)
             }.background(GiverColors.panel)
+                .accessibilityIdentifier("giver-phone-bottom-chrome")
+            }
         }
     }
 
@@ -1796,6 +1816,7 @@ struct ComposeScreen: View {
     var cabinId: String? = nil
     var cabinName: String? = nil
     var inlineCancel: (() -> Void)? = nil
+    var onEditorFocusChange: ((Bool) -> Void)? = nil
     let didPublish: () -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var bodyText = ""
@@ -1894,7 +1915,8 @@ struct ComposeScreen: View {
                     }
                     MentionTextEditor(text: $bodyText, selection: $mentionSelection,
                                       label: replyToId == nil ? "Post text" : "Reply text", enabled: !waiting,
-                                      showsDoneAccessory: inlineCancel != nil)
+                                      showsDoneAccessory: inlineCancel != nil,
+                                      onFocusChange:onEditorFocusChange)
                         .frame(height: inlineCancel == nil ? 125 : 94)
                         .padding(8).overlay(RoundedRectangle(cornerRadius: 12).stroke(GiverColors.line))
                     if !mentionQuery.isEmpty, mentionResultQuery == mentionQuery, !mentionPeople.isEmpty {
@@ -2322,6 +2344,10 @@ struct JukeboxScreen: View {
     @State private var revealEditorID:String?
     @State private var revealReplyID:String?
     @State private var playerToken=UUID()
+    @State private var focusedReplyEditor:UUID?
+    @State private var keyboardLayoutSettling=false
+    @State private var keyboardLayoutTask:Task<Void,Never>?
+    @State private var playerLayoutWarning=false
     @State private var viewportSize:CGSize = .zero
     @State private var presenceTab=UUID().uuidString.lowercased()
     @State private var presenceSequence=0
@@ -2340,13 +2366,24 @@ struct JukeboxScreen: View {
     // minimum provider surface. No clipped mini-player or offscreen continuation.
     // Truly undersized windows still close the player, not the reply discussion.
     private var canKeepPinnedPlayer:Bool { viewportSize.width >= 245 && viewportSize.height >= 265 }
+    // Even during keyboard animation, never intentionally retain a player
+    // if there is no room for its 150pt surface and native control row.
+    private var canTransitionVisiblePlayer:Bool { viewportSize.width >= 245 && viewportSize.height >= 230 }
+    private var compactReplyChrome:Bool {
+        UIDevice.current.userInterfaceIdiom == .phone && model.jukeboxReplyChromeOwner == playerToken
+    }
     var body: some View {
         GeometryReader { viewport in
             VStack(spacing:0) {
-                if let track=activeTrack,let embed=track.appleEmbed,canKeepPinnedPlayer,model.activeAppleMusicCard == playerToken {
+                if let track=activeTrack,let embed=track.appleEmbed,(canKeepPinnedPlayer || (keyboardLayoutSettling && canTransitionVisiblePlayer)),model.activeAppleMusicCard == playerToken {
                     AppleMusicPinnedView(embed:embed,title:track.title,height:max(150,min(200,viewport.size.height-195)),close:closeApple)
                         .id(track.appleKey)
                     Divider()
+                }
+                if playerLayoutWarning {
+                    Text("Not enough room to keep the player visible. Your reply is still here. Finish typing, then choose Load Apple Music player again.")
+                        .font(.caption).foregroundStyle(GiverColors.muted).padding(.horizontal,12)
+                        .accessibilityIdentifier("jukebox-player-too-small")
                 }
                 ScrollViewReader { proxy in
                     roomScroll
@@ -2377,13 +2414,15 @@ struct JukeboxScreen: View {
             .onAppear { viewportSize=viewport.size }
             .onChange(of:viewport.size) { _,size in
                 viewportSize=size
-                if activeAppleKey != nil && !canKeepPinnedPlayer {
-                    closeApple()
-                    status="The screen is too small to keep the player visible. Your discussion remains available; close the keyboard or rotate to load again."
+                #if DEBUG
+                if ProcessInfo.processInfo.arguments.contains("--giver-preview-jukebox-apple") {
+                    print("SYNTHETIC JUKEBOX VIEWPORT: \(Int(size.width))x\(Int(size.height)) compact=\(compactReplyChrome) selected=\(activeAppleKey != nil) settling=\(keyboardLayoutSettling)")
                 }
+                #endif
+                if activeAppleKey != nil && !canKeepPinnedPlayer && (!keyboardLayoutSettling || !canTransitionVisiblePlayer) {stopPlayerForSmallViewport()}
             }
         }.background(GiverColors.bg).navigationTitle("🎵 The Jukebox").navigationBarTitleDisplayMode(.inline)
-            .toolbar(.visible,for:.navigationBar)
+            .toolbar(compactReplyChrome ? .hidden : .visible,for:.navigationBar)
             .onAppear { roomVisible=true }
             .task(id:phase) {
                 guard phase == .active,model.member?.id == member.id else{return}
@@ -2394,13 +2433,13 @@ struct JukeboxScreen: View {
                     sendPresence(.heartbeat);await load()
                 }
             }
-            .onChange(of:phase) { _,value in if value != .active { closeApple();discussionID=nil;sendPresence(.leave) } }
+            .onChange(of:phase) { _,value in if value != .active { closeApple();endReplyLayout();discussionID=nil;sendPresence(.leave) } }
             .onChange(of:model.activeAppleMusicCard) { _,value in if value != playerToken && activeAppleKey != nil { closeApple() } }
-            .onChange(of:model.member?.id) { _,_ in closeApple();discussionID=nil;activeCount=nil;presenceTab=UUID().uuidString.lowercased();presenceSequence=0 }
-            .onChange(of:model.member?.agePolicy?.access) { _,_ in closeApple();discussionID=nil;activeCount=nil;presenceTab=UUID().uuidString.lowercased();presenceSequence=0 }
+            .onChange(of:model.member?.id) { _,_ in closeApple();endReplyLayout();discussionID=nil;activeCount=nil;presenceTab=UUID().uuidString.lowercased();presenceSequence=0 }
+            .onChange(of:model.member?.agePolicy?.access) { _,_ in closeApple();endReplyLayout();discussionID=nil;activeCount=nil;presenceTab=UUID().uuidString.lowercased();presenceSequence=0 }
             .onChange(of:model.deletedPostIDs) { _,_ in revalidateSelection() }
-            .onChange(of:model.muteRevision) { _,_ in data=nil;closeApple();discussionID=nil;Task{await load()} }
-            .onDisappear { roomVisible=false;closeApple();discussionID=nil;sendPresence(.leave) }
+            .onChange(of:model.muteRevision) { _,_ in data=nil;closeApple();endReplyLayout();discussionID=nil;Task{await load()} }
+            .onDisappear { roomVisible=false;closeApple();endReplyLayout();discussionID=nil;sendPresence(.leave) }
     }
     private var roomScroll:some View {
         ScrollView {
@@ -2468,6 +2507,7 @@ struct JukeboxScreen: View {
         guard roomVisible,phase == .active,model.member?.id == member.id,model.member?.agePolicy?.restricted != true,
               track.appleEmbed != nil,tracks.contains(where:{$0.appleKey == track.appleKey && $0.appleEmbed != nil}) else{return}
         guard canPinPlayer else{status="The screen is too small to keep the player visible. Close the keyboard or rotate and load it again.";return}
+        playerLayoutWarning=false
         model.activeAppleMusicCard=playerToken
         model.activeSocialVideoCard=nil;model.activeYouTubeCard=nil
         activeAppleKey=track.appleKey
@@ -2483,12 +2523,61 @@ struct JukeboxScreen: View {
         activeAppleKey=nil
         if model.activeAppleMusicCard == playerToken {model.activeAppleMusicCard=nil}
     }
+    private func stopPlayerForSmallViewport() {
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("--giver-preview-jukebox-apple") {
+            print("SYNTHETIC JUKEBOX VIEWPORT FALLBACK: \(Int(viewportSize.width))x\(Int(viewportSize.height))")
+        }
+        #endif
+        closeApple()
+        playerLayoutWarning=true
+    }
+    private func beginKeyboardLayoutTransition() {
+        // UIKit keyboard + SwiftUI toolbar changes animate through intermediate
+        // geometry. Retain the already-visible player in its same view slot,
+        // never start or reload it. If the settled viewport cannot fit the
+        // original surface, stop within this bounded one-shot interval.
+        keyboardLayoutTask?.cancel()
+        keyboardLayoutSettling=true
+        keyboardLayoutTask=Task { @MainActor in
+            do {try await Task.sleep(for:.milliseconds(700))}catch{return}
+            keyboardLayoutSettling=false
+            keyboardLayoutTask=nil
+            guard roomVisible,phase == .active,model.member?.id == member.id else{return}
+            if activeAppleKey != nil && !canKeepPinnedPlayer {stopPlayerForSmallViewport()}
+        }
+    }
+    private func replyFocusChanged(editor:UUID,focused:Bool) {
+        guard UIDevice.current.userInterfaceIdiom == .phone else{return}
+        if focused {
+            guard roomVisible,phase == .active,model.member?.id == member.id,
+                  model.member?.agePolicy?.restricted != true,
+                  activeAppleKey != nil || playerLayoutWarning,
+                  focusedReplyEditor != editor else{return}
+            focusedReplyEditor=editor
+            beginKeyboardLayoutTransition()
+            model.beginJukeboxReplyChrome(owner:playerToken,memberID:member.id)
+        } else {
+            guard focusedReplyEditor == editor else{return}
+            focusedReplyEditor=nil
+            beginKeyboardLayoutTransition()
+            model.endJukeboxReplyChrome(owner:playerToken)
+        }
+    }
+    private func endReplyLayout() {
+        focusedReplyEditor=nil
+        keyboardLayoutTask?.cancel();keyboardLayoutTask=nil
+        keyboardLayoutSettling=false;playerLayoutWarning=false
+        model.endJukeboxReplyChrome(owner:playerToken)
+    }
     private func revalidateSelection() {
         if activeAppleKey != nil && activeTrack == nil {closeApple()}
-        if let discussionID,!tracks.contains(where:{$0.id == discussionID && $0.validDiscussionTrack}) {self.discussionID=nil}
+        if let discussionID,!tracks.contains(where:{$0.id == discussionID && $0.validDiscussionTrack}) {self.discussionID=nil;endReplyLayout()}
     }
     private func discussion(_ track:JukeboxTrack)->some View {
-        JukeboxTrackDiscussion(model:model,member:member,track:track,onRevealEditor:{
+        JukeboxTrackDiscussion(model:model,member:member,track:track,onReplyFocusChanged:{id,focused in
+            replyFocusChanged(editor:id,focused:focused)
+        },onRevealEditor:{
             guard roomVisible,phase == .active,discussionID == track.id else{return}
             revealEditorID=track.id
         },onOwnReply:{id in
@@ -2497,7 +2586,7 @@ struct JukeboxScreen: View {
         },onBlocked:{author in
             hiddenAuthors.insert(author.id);revalidateSelection();Task{await load()}
         },onUnavailable:{
-            if discussionID == track.id {discussionID=nil}
+            if discussionID == track.id {discussionID=nil;endReplyLayout()}
             if activeAppleKey == track.appleKey {closeApple()}
             status="This track discussion is no longer available."
         }).id(track.id)
@@ -2586,6 +2675,7 @@ private struct JukeboxTrackDiscussion:View {
     @ObservedObject var model:AppModel
     let member:Member
     let track:JukeboxTrack
+    let onReplyFocusChanged:(UUID,Bool)->Void
     let onRevealEditor:()->Void
     let onOwnReply:(String)->Void
     let onBlocked:(Member)->Void
@@ -2596,6 +2686,7 @@ private struct JukeboxTrackDiscussion:View {
     @State private var requestID=UUID()
     @State private var replyIDsBeforeOwnPost:Set<String>?
     @State private var showingReply=false
+    @State private var replyFocusID=UUID()
     var body:some View {
         VStack(alignment:.leading,spacing:8) {
             Text("Discuss this song").font(.headline).accessibilityIdentifier("jukebox-discussion-title")
@@ -2610,7 +2701,11 @@ private struct JukeboxTrackDiscussion:View {
                         .accessibilityIdentifier("jukebox-write-reply-" + track.id)
                         .accessibilityHint("Reveals the editor for this song")
                     if showingReply {
-                        ComposeScreen(model:model,replyToId:thread.post.id,inlineCancel:{showingReply=false}) {
+                        let editorID=replyFocusID
+                        ComposeScreen(model:model,replyToId:thread.post.id,inlineCancel:{
+                            onReplyFocusChanged(editorID,false);showingReply=false
+                        },onEditorFocusChange:{focused in onReplyFocusChanged(editorID,focused)}) {
+                            onReplyFocusChanged(editorID,false)
                             replyIDsBeforeOwnPost=Set(thread.replies.map(\.id))
                             showingReply=false
                             Task{await refresh()}
@@ -2640,7 +2735,10 @@ private struct JukeboxTrackDiscussion:View {
                 }
             }
             .onChange(of:model.deletedPostIDs) { _,ids in if ids.contains(track.id){onUnavailable()} }
-            .onDisappear{requestID=UUID();thread=nil;replyIDsBeforeOwnPost=nil;showingReply=false}
+            .onDisappear{
+                onReplyFocusChanged(replyFocusID,false)
+                requestID=UUID();thread=nil;replyIDsBeforeOwnPost=nil;showingReply=false
+            }
     }
     private func canWriteReply(_ post:Post)->Bool {
         model.member?.id == member.id && model.member?.agePolicy?.restricted != true && phase == .active &&
@@ -2650,6 +2748,7 @@ private struct JukeboxTrackDiscussion:View {
     }
     private func openReply(_ post:Post) {
         guard canWriteReply(post) else{return}
+        if !showingReply {replyFocusID=UUID()}
         showingReply=true
         onRevealEditor()
     }
