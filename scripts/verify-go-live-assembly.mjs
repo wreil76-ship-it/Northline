@@ -9,9 +9,10 @@ const {sendLiveMessageInTransaction,listLiveMessagesInTransaction}=await import(
 const {createLiveStopSentinel}=await import('../media-worker/live-stop-sentinel.mjs');
 const {confirmedLivePresence}=await import('../src/lib/go-live-presence.ts');
 const database=new PGlite(),tx=fn=>database.transaction(t=>fn(async(s,p=[])=> (await t.query(s,p)).rows));
-const config={signalUrl:'wss://fixture-only.livekit.cloud/',apiKey:'local-fixture-key',apiSecret:'local-fixture-only-secret-'.repeat(3)},clock=()=>new Date(),workerId=randomUUID();
+const config={signalUrl:'wss://fixture-only.livekit.cloud/',apiKey:'local-fixture-key',apiSecret:'local-fixture-only-secret-'.repeat(3)},workerId=randomUUID();
+let now=null;const clock=()=>new Date(now??Date.now()),advance=ms=>{now=(now??Date.now())+ms;};
 const rooms=new Map(),calls=[],revoked=new Map(),issued=new Set();
-const provider={isolation:'verified-fixture',async probe(){calls.push('probe')},async createRoom(id){assert.ok(!rooms.has(id));const [r]=await tx(q=>q('select deadline_at from go_live_rooms where id=$1',[id]));const armed=await sentinel.status(await independentRoom(id,new Date(r.deadline_at).toISOString()));assert.equal(armed?.state,'armed','independent registration must precede actual provider create');assert.equal(armed.createdAck,false);rooms.set(id,{maxParticipants:27,recording:false,participants:[]});calls.push('create')},async inspectRoom(id){return rooms.get(id)??null},async revokeParticipant(id,p,cutoff){const r=rooms.get(id);if(r)r.participants=r.participants.filter(x=>x.identity!==p);assert.ok(cutoff instanceof Date&&cutoff.getTime()>=clock().getTime());revoked.set(p,cutoff.getTime());calls.push('revoke')},async deleteRoom(id){assert.ok([...issued].every(p=>revoked.has(p)),'must explicitly revoke all previously issued IDs, even departed, before DeleteRoom');if(!rooms.delete(id))throw Error('Provider does not acknowledge a second delete of absent room');calls.push('delete')}};
+const provider={isolation:'verified-fixture',dedicatedProject:'verified-fixture',async inspectProjectEmpty(){calls.push('inspectProject');return rooms.size===0;},async probe(){calls.push('probe')},async createRoom(id){assert.ok(!rooms.has(id));const [r]=await tx(q=>q('select deadline_at from go_live_rooms where id=$1',[id]));const armed=await sentinel.status(await independentRoom(id,new Date(r.deadline_at).toISOString()));assert.equal(armed?.state,'armed','independent registration must precede actual provider create');assert.equal(armed.createdAck,false);rooms.set(id,{maxParticipants:27,recording:false,participants:[]});calls.push('create')},async inspectRoom(id){return rooms.get(id)??null},async revokeParticipant(id,p,cutoff){const r=rooms.get(id);if(r)r.participants=r.participants.filter(x=>x.identity!==p);assert.ok(cutoff instanceof Date&&cutoff.getTime()>=clock().getTime());revoked.set(p,cutoff.getTime());calls.push('revoke')},async deleteRoom(id){assert.ok([...issued].every(p=>revoked.has(p)),'must explicitly revoke all previously issued IDs, even departed, before DeleteRoom');if(!rooms.delete(id))throw Error('Provider does not acknowledge a second delete of absent room');calls.push('delete')}};
 const sentinelDirectory=await mkdtemp(join(tmpdir(),'giver-assembly-stop-'));
 const sentinel=await createLiveStopSentinel({directory:sentinelDirectory,provider,clock:()=>clock().getTime()});
 const independentControl={...sentinel,isolation:'verified-fixture'};config.sentinel=independentControl;
@@ -79,9 +80,15 @@ try{
  // Keep old grants fail-closed even through the known provider routing
  // propagation window; a later closed result requires independently verified
  // test-provider proof, never just the SDK DeleteRoom acknowledgement.
- await new Promise(r=>setTimeout(r,2300));
- assert.equal(await sentinel.tick(),'closed');
- assert.equal(await cycle(),'closed');assert.equal(rooms.size,0);assert.ok(calls.includes('delete'));
+ let sentinelClosed=false,canonicalClosed=false,firstIndependentAt=null;
+ for(let i=0;i<36;i++){
+  advance(2100);const state=await sentinel.tick();
+  if(state==='closed'){if(!sentinelClosed){firstIndependentAt=now;sentinelClosed=true;}}
+  const canonical=await cycle();
+  if(canonical==='closed'){assert.ok(sentinelClosed);assert.ok(now-firstIndependentAt>=15000,'canonical must independently sample after imported proof');canonicalClosed=true;break;}
+  assert.equal((await database.query('select status from go_live_rooms where id=$1',[roomId])).rows[0].status,'stopping');
+ }
+ assert.ok(sentinelClosed&&canonicalClosed,'both independent and canonical stable absence required');assert.equal(rooms.size,0);assert.ok(calls.includes('delete'));
  assert.equal(calls.filter(c=>c==='delete').length,1,'one authoritative deletion, no second ambiguous delete');
  for(const grant of [hostGrant,guestGrant,watcher]){const raw=JSON.parse(Buffer.from(grant.token.split('.')[1],'base64url').toString());assert.ok(revoked.get(grant.participantId)>raw.nbf*1000,'explicit cutoff must cover original token nbf');}
  assert.equal((await database.query('select id from go_live_chat_messages where id=$1',[message.id])).rows.length,0,'worker cleanup after confirmed stop');

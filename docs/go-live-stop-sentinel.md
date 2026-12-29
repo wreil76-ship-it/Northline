@@ -1,5 +1,7 @@
 # Independent issued-roster stop sentinel (draft, synthetic verification only)
 
+**Superseded closure timing:** see [dedicated project stable closure gate](go-live-project-closure.md) for the newer dual-scope 15-second observation proof. This document records the earlier stage.
+
 The previous prototype could return `closed` after DeleteRoom and a ListRooms absence observation. That is insufficient: the separately authorized real provider experiment observed a stale host join token could reconnect in a transient routing window after successful deletion/absence. An explicit participant removal cutoff rejected both a prior token and a provider-refreshed viewer token; it also applied to a voluntarily departed guest. This new **local synthetic control-plane component** therefore never infers revocation from absence or JWT TTL. It remains hard-disabled in production. No real Cloud project access, credentials, new service, deployment or activation are part of this stage.
 
 ## Exact local protocol

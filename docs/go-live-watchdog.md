@@ -1,5 +1,7 @@
 # Go Live durable watchdog (draft; no live provider access or activation)
 
+**Superseded closure timing:** see [dedicated project stable closure gate](go-live-project-closure.md) for the newer dual-scope 15-second observation proof. This document records the earlier stage.
+
 This stage adds migration 126 to the disabled Go Live foundation. It does not start an independent process, create a cloud project, read provider keys, change the production flag or supply an activation pathway. The admission path remains independently disabled.
 
 ## Contract

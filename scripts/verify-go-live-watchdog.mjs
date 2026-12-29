@@ -21,50 +21,55 @@ const workerId=randomUUID(),worker2=randomUUID();
 const pauseFlag=async v=>exec('update go_live_pilot_guard set paused=$1',[v]);
 function mockProvider(){
  const rooms=new Map(),calls=[],opts={},revoked=new Map(),routing=new Map();
- const provider={rooms,calls,opts,revoked,isolation:'verified-fixture',
+ const provider={rooms,calls,opts,revoked,isolation:'verified-fixture',dedicatedProject:'verified-fixture',
   async probe(){calls.push(['probe']);if(opts.probeError)throw Error('fixture probe unavailable');},
   async createRoom(id){calls.push(['create',id]);if(opts.beforeCreate)await opts.beforeCreate();if(opts.createError)throw Error('unknown create');rooms.set(id,{maxParticipants:27,recording:false,participants:[]});},
   async inspectRoom(id){calls.push(['inspect',id]);if(opts.inspectError)throw Error('unknown inspect');return rooms.get(id)??null;},
+  async inspectProjectEmpty(){calls.push(['inspectProject']);if(opts.projectError)throw Error('unknown project listing');return !opts.projectNonzero&&rooms.size===0;},
   async revokeParticipant(id,identity,cutoff){calls.push(['revoke',id,identity,cutoff.toISOString()]);if(opts.revokeError||opts.revokeOnlyError===identity)throw Error('unknown revoke');revoked.set(id+':'+identity,cutoff.getTime());const r=rooms.get(id);if(r)r.participants=r.participants.filter(p=>p.identity!==identity);},
-  async deleteRoom(id){calls.push(['delete',id]);if(opts.deleteError||(!rooms.has(id)&&!opts.allowAbsentDelete))throw Error('unknown or already absent');rooms.delete(id);routing.set(id,now+350);},
+  async deleteRoom(id){calls.push(['delete',id]);if(opts.deleteError||(!rooms.has(id)&&!opts.allowAbsentDelete))throw Error('unknown or already absent');rooms.delete(id);routing.set(id,now+350);if(opts.deleteAckLost)throw Error('delete succeeded but response lost');},
   // Model stale routing accepting previously unrevoked old JWT briefly even
   // after ListRooms reports absence; explicit cutoff rejects older sessions.
   tryOldJoin(id,identity,nbfMs){return (rooms.has(id)||(routing.get(id)??0)>now)&&nbfMs>=(revoked.get(id+':'+identity)??0);}
  };
  let rec=null,receipt=null;
  const same=x=>rec&&x.roomId===rec.roomId&&x.leaseId===rec.leaseId&&x.generationId===rec.generationId&&x.deadlineMs===rec.deadlineMs;
- const value=()=>rec?{roomId:rec.roomId,leaseId:rec.leaseId,generationId:rec.generationId,deadlineMs:rec.deadlineMs,state:rec.state,createdAck:rec.createdAck,heartbeatUntilMs:rec.heartbeatUntilMs,revocations:[...rec.revocations.values()],registeredIdentities:rec.roster.size,deleteAckMs:rec.deleteAckMs,absenceFirstMs:rec.absenceFirstMs,absenceConfirmedAtMs:rec.absenceConfirmedAtMs}:receipt;
+ const value=()=>rec?{roomId:rec.roomId,leaseId:rec.leaseId,generationId:rec.generationId,deadlineMs:rec.deadlineMs,state:rec.state,createdAck:rec.createdAck,heartbeatUntilMs:rec.heartbeatUntilMs,revocations:[...rec.revocations.values()],registeredIdentities:rec.roster.size,deleteAckMs:rec.deleteAckMs,absenceFirstMs:rec.absenceFirstMs,absenceLastMs:rec.absenceLastMs,absenceConfirmedAtMs:rec.absenceConfirmedAtMs,projectAbsenceVerified:rec.state==='closed'}:receipt;
  provider.sentinel={isolation:'verified-fixture',opts:{},
   note(identity){assert.ok(rec);rec.roster.add(identity);},
-  async register(x){calls.push(['arm',x.roomId]);if(this.opts.armError)return null;if(rec)return same(x)?value():null;rec={...x,state:'armed',createdAck:false,heartbeatUntilMs:Math.min(x.deadlineMs,now+8000),roster:new Set(),revocations:new Map(),deleteAckMs:null,absenceFirstMs:null,absenceConfirmedAtMs:null};return value();},
+  async register(x){calls.push(['arm',x.roomId]);if(this.opts.armError)return null;if(rec)return same(x)?value():null;rec={...x,state:'armed',createdAck:false,heartbeatUntilMs:Math.min(x.deadlineMs,now+8000),roster:new Set(),revocations:new Map(),deleteAckMs:null,absenceFirstMs:null,absenceLastMs:null,absenceConfirmedAtMs:null};return value();},
   async confirmCreated(x){calls.push(['confirm',x.roomId]);if(!same(x)||this.opts.confirmError)return null;rec.createdAck=true;return value();},
   async heartbeat(x){if(!same(x)||rec.state!=='armed'||rec.heartbeatUntilMs<=now||rec.deadlineMs<=now)return null;rec.heartbeatUntilMs=Math.min(rec.deadlineMs,now+8000);return value();},
   async requestStop(x){if(!same(x))return null;if(rec.state!=='closed')rec.state='stopping';return value();},
   async status(x){return same(x)?value():receipt&&receipt.roomId===x.roomId?receipt:null;},
   async acknowledgeClosed(x){if(same(x)&&rec.state==='closed'){
+   if(now-rec.absenceLastMs>5000||await provider.inspectRoom(rec.roomId)!==null||!(await provider.inspectProjectEmpty()))return false;
    const closed=value(),digest=v=>createHash('sha256').update(v.sort().join('\n')).digest('hex');
    receipt={...closed,retired:true,retiredAtMs:now,issuedRosterDigest:digest([...rec.roster]),revocationDigest:digest(closed.revocations.map(v=>v.participantId+':'+v.cutoffMs+':'+v.confirmedAtMs)),allRevocationsAcknowledged:true,revocations:[]};rec=null;
+   if(this.opts.afterAck)await this.opts.afterAck();
    if(this.opts.ackThrowOnce){this.opts.ackThrowOnce=false;throw Error('retirement receipt response lost');}return true;
-  }return !!receipt&&receipt.roomId===x.roomId;},
+  }return !!receipt&&receipt.roomId===x.roomId&&await provider.inspectRoom(x.roomId)===null&&await provider.inspectProjectEmpty()===true;},
   async step(){
    if(!rec)return 'idle';if(rec.state==='armed'&&(rec.heartbeatUntilMs<=now||rec.deadlineMs<=now))rec.state='stopping';
-   if(rec.state==='armed'||rec.state==='closed')return rec.state;
+   if(rec.state==='armed')return rec.state;
    if(!rec.deleteAckMs){
     for(const id of rec.roster){if(rec.revocations.has(id))continue;const cutoffMs=(Math.floor(now/1000)+10)*1000;try{await provider.revokeParticipant(rec.roomId,id,new Date(cutoffMs));rec.revocations.set(id,{participantId:id,cutoffMs,confirmedAtMs:now});}catch{}}
     if(rec.revocations.size!==rec.roster.size)return 'stopping';
     try{await provider.deleteRoom(rec.roomId);rec.deleteAckMs=now;}catch{return 'stopping';}
    }
-   let absent=false;try{absent=await provider.inspectRoom(rec.roomId)===null;}catch{return 'stopping';}
-   if(!absent){rec.deleteAckMs=null;rec.absenceFirstMs=null;rec.revocations.clear();return 'stopping';}
-   if(rec.absenceFirstMs===null){rec.absenceFirstMs=now;return 'stopping';}
-   if(now-rec.absenceFirstMs>=2000&&rec.createdAck&&provider.isolation==='verified-fixture'){rec.absenceConfirmedAtMs=now;rec.state='closed';return 'closed';}
+   let absent=false,empty=false;try{absent=await provider.inspectRoom(rec.roomId)===null;empty=await provider.inspectProjectEmpty();}catch{rec.state='stopping';rec.absenceFirstMs=rec.absenceLastMs=rec.absenceConfirmedAtMs=null;return 'stopping';}
+   if(!absent){rec.state='stopping';rec.deleteAckMs=null;rec.absenceFirstMs=rec.absenceLastMs=rec.absenceConfirmedAtMs=null;rec.revocations.clear();return 'stopping';}
+   if(!empty||now<Math.max(rec.deleteAckMs,...[...rec.revocations.values()].map(v=>v.cutoffMs))){rec.state='stopping';rec.absenceFirstMs=rec.absenceLastMs=rec.absenceConfirmedAtMs=null;return 'stopping';}
+   if(rec.absenceFirstMs===null||now-rec.absenceLastMs>5000){rec.state='stopping';rec.absenceFirstMs=now;rec.absenceConfirmedAtMs=null;}
+   rec.absenceLastMs=now;
+   if(now-rec.absenceFirstMs>=15000&&rec.createdAck&&provider.isolation==='verified-fixture'&&provider.dedicatedProject==='verified-fixture'){rec.absenceConfirmedAtMs=now;rec.state='closed';return 'closed';}
    return 'stopping';
   }
  };
  return provider;
 }
 const tick=(provider,id=workerId)=>runLiveWatchdogCycle({transaction:tx,provider,sentinel:provider.sentinel,workerId:id,clock});
-async function settle(provider,roomId,max=8){
+async function settle(provider,roomId,max=36){
  for(let t=0;t<max;t++){await provider.sentinel.step();const state=await tick(provider);if(state==='closed')return state;assert.equal(await roomStatus(roomId),'stopping');advance(2100);}
  return 'stopping';
 }
@@ -137,13 +142,57 @@ try{
  assert.deepEqual(await one('select reserved_minutes,reserved_bytes,rooms_started from go_live_month_budget where month=$1',[clock().toISOString().slice(0,7)]),quota,'no capacity refund');
  assert.equal((await reserve(f.host)).reason,'watchdog_unavailable');
  assert.equal(await tick(f.p),'healthy');
+ // A 230ms unfiltered project nonzero observation between exact-empty
+ // samples must break continuity. Unknown list/oversize gap also reset; an
+ // unrelated provider room is never eligible for deletion/revocation.
+ const stable=await fresh(),stableRoom=await live(stable),stableId=stableRoom.id;
+ assert.equal(await stop(stableId),true);assert.equal(await tick(stable.p),'stopping');
+ let proofAt=null;
+ for(let i=0;i<20;i++){await stable.p.sentinel.step();assert.equal(await tick(stable.p),'stopping');const status=await one('select stop_delete_ack_at from go_live_room_control where room_id=$1',[stableId]);if(status.stop_delete_ack_at){proofAt=now;break;}advance(2100);}
+ assert.ok(proofAt,'independent proof imported before canonical stable window');
+ const unrelated=randomUUID();stable.p.rooms.set(unrelated,{maxParticipants:27,recording:false,participants:[]});
+ advance(2100);assert.notEqual(await tick(stable.p),'closed');await stable.p.sentinel.step();advance(230);stable.p.rooms.delete(unrelated);
+ assert.equal(await roomStatus(stableId),'stopping');assert.ok(!stable.p.calls.some(c=>(c[0]==='delete'||c[0]==='revoke')&&c[1]===unrelated));
+ // Exact own room revival forces a new explicit revoke sequence + delete.
+ stable.p.rooms.set(stableId,{maxParticipants:27,recording:false,participants:[]});advance(2100);
+ await stable.p.sentinel.step();assert.equal(await tick(stable.p),'stopping');assert.equal(await roomStatus(stableId),'stopping');
+ stable.p.opts.projectError=true;advance(2100);await stable.p.sentinel.step();assert.equal(await tick(stable.p),'stopping');stable.p.opts.projectError=false;
+ advance(6000);assert.equal(await settle(stable.p,stableId),'closed');await assertClosed(stableId);
+ assert.ok(stable.p.calls.filter(c=>c[0]==='delete'&&c[1]===stableId).length>=2,'own revival needs fresh delete evidence');
+ // Canonical emergency delete response loss is not permission to repeat
+ // DeleteRoom on an already absent room. No sentinel proof while unavailable.
+ const ambiguous=await fresh(),ambRoom=await live(ambiguous);
+ assert.equal(await stop(ambRoom.id),true);
+ const savedStatus=ambiguous.p.sentinel.status;
+ ambiguous.p.sentinel.status=async()=>null;
+ ambiguous.p.opts.deleteAckLost=true;
+ assert.equal(await tick(ambiguous.p),'stopping');
+ const attempt=await one('select stop_delete_ack_at,stop_delete_attempt_at from go_live_room_control where room_id=$1',[ambRoom.id]);
+ assert.ok(attempt.stop_delete_attempt_at);assert.equal(attempt.stop_delete_ack_at,null);assert.equal(ambiguous.p.rooms.size,0);
+ advance(2100);assert.equal(await tick(ambiguous.p),'stopping');
+ assert.equal(ambiguous.p.calls.filter(c=>c[0]==='delete').length,1,'no blind retry after ambiguous delete');
+ assert.equal(await roomStatus(ambRoom.id),'stopping');assert.equal(await admit(ambiguous.other,ambRoom.id),null);
+ // Fixture later positively observes the exact own room revived; independent
+ // authority is restored and proves fresh full cutoff/delete before release.
+ ambiguous.p.rooms.set(ambRoom.id,{maxParticipants:27,recording:false,participants:[]});
+ ambiguous.p.opts.deleteAckLost=false;ambiguous.p.sentinel.status=savedStatus;
+ advance(2100);assert.equal(await settle(ambiguous.p,ambRoom.id),'closed');await assertClosed(ambRoom.id);
+ // The exact final independent ACK does not substitute for canonical final
+ // dual observation. An unrelated room appearing immediately after retirement
+ // keeps the canonical slot reserved, without touching unrelated resources.
+ const final=await fresh(),finalRoom=await live(final);assert.equal(await stop(finalRoom.id),true);assert.equal(await tick(final.p),'stopping');
+ const unrelatedFinal=randomUUID();let finalAck=false;final.p.sentinel.opts.afterAck=async()=>{finalAck=true;final.p.rooms.set(unrelatedFinal,{maxParticipants:27,recording:false,participants:[]});};
+ for(let i=0;i<36&&!finalAck;i++){await final.p.sentinel.step();assert.equal(await tick(final.p),'stopping');advance(2100);}
+ assert.ok(finalAck);assert.equal(await roomStatus(finalRoom.id),'stopping');assert.ok(final.p.rooms.has(unrelatedFinal));assert.ok(!final.p.calls.some(c=>(c[0]==='delete'||c[0]==='revoke')&&c[1]===unrelatedFinal));
+ final.p.rooms.delete(unrelatedFinal);advance(2100);assert.equal(await settle(final.p,finalRoom.id),'closed');await assertClosed(finalRoom.id);
  // Retirement ACK succeeds independently but the canonical response is
  // lost. Retry exact retired descriptor + persisted cutoff digest, no second
  // DeleteRoom and no raw retired identity records required.
  const crash=await fresh(),crashRoom=await live(crash);
  assert.equal(await stop(crashRoom.id),true);assert.equal(await tick(crash.p),'stopping');
- await crash.p.sentinel.step();advance(2100);assert.equal(await crash.p.sentinel.step(),'closed');
- crash.p.sentinel.opts.ackThrowOnce=true;assert.equal(await tick(crash.p),'stopping');
+ crash.p.sentinel.opts.ackThrowOnce=true;
+ for(let i=0;i<36&&crash.p.sentinel.opts.ackThrowOnce;i++){await crash.p.sentinel.step();assert.equal(await tick(crash.p),'stopping');advance(2100);}
+ assert.equal(crash.p.sentinel.opts.ackThrowOnce,false,'retirement response loss exercised');
  assert.equal(await roomStatus(crashRoom.id),'stopping');
  const persisted=await one('select stop_delete_ack_at,stop_roster_digest,sentinel_close_ack_at from go_live_room_control where room_id=$1',[crashRoom.id]);
  assert.ok(persisted.stop_delete_ack_at&&persisted.stop_roster_digest);assert.equal(persisted.sentinel_close_ack_at,null);
@@ -252,7 +301,7 @@ try{
  const adapter=liveKitRoomControlAdapter(sdk);assert.equal(adapter.isolation,'unverified');
  const id=randomUUID(),person=randomUUID();
  await adapter.createRoom(id);assert.equal(await adapter.inspectRoom(id),null);await adapter.revokeParticipant(id,person,clock());await adapter.deleteRoom(id);
- assert.equal(log[0][1].name,'giver-live-'+id);assert.equal(log[0][1].maxParticipants,27);assert.deepEqual(log[1],['rooms',['giver-live-'+id]]);assert.equal(log[2][2],person);assert.equal(typeof log[2][3].revokeTokenTs,'bigint');assert.equal(log[3][1],'giver-live-'+id);
+ assert.equal(log[0][1].name,'giver-live-'+id);assert.equal(log[0][1].maxParticipants,27);assert.deepEqual(log[1],['rooms',['giver-live-'+id]]);assert.equal(log[2][2],person);assert.equal(typeof log[2][3].revokeTokenTs,'bigint');assert.equal(log[3][1],'giver-live-'+id);assert.equal(adapter.dedicatedProject,'unverified');assert.equal(await adapter.inspectProjectEmpty(),true);assert.deepEqual(log[4],['rooms',undefined]);
  await assert.rejects(adapter.deleteRoom('arbitrary'));await assert.rejects(adapter.revokeParticipant(id,'not-opaque',clock()));
  assert.throws(()=>createLiveKitWatchdogProvider({host:'https://arbitrary.invalid',apiKey:'fixture',apiSecret:'fixture'}));
  console.log('PASS: actual PGlite durable watchdog; fresh heartbeat + confirmed room gates, exact stop/revoke/delete, partial/unknown provider no release, canonical creator/session/account/block/mute/host/expiry, stale-worker fencing and ambiguous late create, immutable cleanup/no refund, official adapter exact scoped calls (synthetic only).');

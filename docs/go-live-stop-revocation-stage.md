@@ -1,5 +1,7 @@
 # Go Live stop and stale-token remediation (production OFF)
 
+**Superseded closure timing:** see [dedicated project stable closure gate](go-live-project-closure.md) for the newer dual-scope 15-second observation proof. This document records the earlier stage.
+
 ## Why this changes
 
 An authorized private synthetic test of the hosted transport demonstrated three distinct outcomes: host and guest each published a synthetic canvas and silent audio and the viewer subscribed to all four tracks; explicit participant cutoff removed the viewer and blocked both its original and provider-refreshed token, and also blocked a voluntarily departed guest's still-valid token; but immediately after DeleteRoom returned and ListRooms reported absence, a host rejoined the same previously issued room session with its old grant during routing propagation. It was rejected/closed later. No member content was involved. This is evidence that removal before deletion matters and that a single absence observation is **not sufficient proof of stop**.

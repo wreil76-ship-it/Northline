@@ -1,5 +1,7 @@
 # Live exact issuance / revoke-before-delete correction (draft only)
 
+**Superseded closure timing:** see [dedicated project stable closure gate](go-live-project-closure.md) for the newer dual-scope 15-second observation proof. This document records the earlier stage.
+
 Prior separately authorized test on the existing provider demonstrated that successful DeleteRoom plus ListRooms absence could briefly accept an old host JWT during control-plane routing propagation. Exact RemoveParticipant with explicit cutoff rejected a provider-refreshed viewer token and a voluntarily departed guest token. This draft does not claim a new Cloud retest, new verified provider adapter, mTLS runtime or live activation. Provider isolation remains unverified; only an explicitly synthetic fixture can exercise this source.
 
 Migration 130 keeps a roster of every potentially-issued per-room opaque participant UUID. Membership is immutable, monotonic token not-before fences are recorded, and no member/session/account identifier or token is retained in this ledger. The roster is independent of admission/account erasure; no seat is recycled and any ledger/admission disagreement stops the room. Its database guard disallows deletion until exact terminal room/control proof exists; descriptor lease and generation are immutable. All roster, admission, presence and revocation identity rows are scrubbed only on verified closure. Monthly reservation remains spent.

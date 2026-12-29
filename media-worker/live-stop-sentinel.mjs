@@ -7,7 +7,7 @@ import {randomUUID,createHash} from 'node:crypto';
 import {DatabaseSync} from 'node:sqlite';
 const HEARTBEAT_MS=8000,ROOM_MS=30*60_000,PROVIDER_TIMEOUT_MS=2500;
 const ACK_MS=5000,MAX_ROSTER=27,MAX_ATTEMPTS=64,CUTOFF_MARGIN_MS=10000;
-const CLEANUP_LEASE_MS=15000,REVOCATION_FRESH_MS=30_000,ABSENCE_GAP_MS=2000;
+const CLEANUP_LEASE_MS=15000,REVOCATION_FRESH_MS=30_000,ABSENCE_GAP_MS=15000,ABSENCE_SAMPLE_MAX_MS=5000;
 const id=v=>typeof v==='string'&&/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(v);
 const finite=v=>Number.isSafeInteger(v)&&v>0;
 const exactRoom=i=>!!i&&id(i.roomId)&&id(i.leaseId)&&id(i.generationId)&&new Set([i.roomId,i.leaseId,i.generationId]).size===3&&finite(i.deadlineMs);
@@ -19,9 +19,11 @@ function valid(r){
  if(r===null)return true;
  if(!exactRoom(r)||!finite(r.lastClockMs)||!finite(r.heartbeatUntilMs)||r.heartbeatUntilMs>r.deadlineMs||typeof r.createdAck!=='boolean'||!['armed','stopping','closed'].includes(r.state)||!Array.isArray(r.roster)||r.roster.length>MAX_ROSTER)return false;
  if(r.state==='armed'?(r.stoppingAtMs!==null||r.closedMs!==null):(!finite(r.stoppingAtMs)||(r.state==='closed'?!finite(r.closedMs):r.closedMs!==null)))return false;
- for(const key of ['deleteAckMs','absenceFirstMs','absenceConfirmedAtMs'])if(r[key]!==null&&!finite(r[key]))return false;
- if(r.absenceFirstMs!==null&&(r.deleteAckMs===null||r.absenceFirstMs<r.deleteAckMs))return false;
- if(r.absenceConfirmedAtMs!==null&&(r.absenceFirstMs===null||r.absenceConfirmedAtMs-r.absenceFirstMs<ABSENCE_GAP_MS))return false;
+ for(const key of ['deleteAttemptedMs','deleteAckMs','absenceFirstMs','absenceLastMs','absenceConfirmedAtMs'])if(r[key]!==null&&!finite(r[key]))return false;
+ if(r.deleteAckMs!==null&&(r.deleteAttemptedMs===null||r.deleteAckMs<r.deleteAttemptedMs))return false;
+ if((r.absenceFirstMs===null)!==(r.absenceLastMs===null))return false;
+ if(r.absenceFirstMs!==null&&(r.deleteAckMs===null||r.absenceFirstMs<r.deleteAckMs||r.absenceLastMs<r.absenceFirstMs||r.roster.some(p=>!p.revokeAck||r.absenceFirstMs<p.revokeAck.cutoffMs)))return false;
+ if(r.absenceConfirmedAtMs!==null&&(r.absenceFirstMs===null||r.absenceConfirmedAtMs>r.absenceLastMs||r.absenceConfirmedAtMs-r.absenceFirstMs<ABSENCE_GAP_MS))return false;
  if(r.state==='closed'&&(r.absenceConfirmedAtMs===null||r.closedMs<r.absenceConfirmedAtMs||!r.createdAck||r.cleanupLeaseId!==null))return false;
  if(r.cleanupLeaseId===null?r.cleanupLeaseUntilMs!==null:!id(r.cleanupLeaseId)||!finite(r.cleanupLeaseUntilMs))return false;
  const identities=new Set(),attemptIds=new Set(),acks=new Set();
@@ -42,10 +44,10 @@ function statusOf(r){
  if(!r)return null;
  const revocations=r.roster.filter(p=>p.revokeAck).map(p=>({participantId:p.participantId,cutoffMs:p.revokeAck.cutoffMs,confirmedAtMs:p.revokeAck.ackAtMs}));
  const all=revocations.length===r.roster.length;
- return {...roomFields(r),state:r.state,retired:false,createdAck:r.createdAck,heartbeatUntilMs:r.heartbeatUntilMs,registeredIdentities:r.roster.length,issuedRosterDigest:digest(r.roster.map(p=>p.participantId)),revocationDigest:all?digest(revocations.map(p=>`${p.participantId}:${p.cutoffMs}:${p.confirmedAtMs}`)):null,allRevocationsAcknowledged:all,revocations,deleteAckMs:r.deleteAckMs,absenceFirstMs:r.absenceFirstMs,absenceConfirmedAtMs:r.absenceConfirmedAtMs};
+ return {...roomFields(r),state:r.state,retired:false,createdAck:r.createdAck,heartbeatUntilMs:r.heartbeatUntilMs,registeredIdentities:r.roster.length,issuedRosterDigest:digest(r.roster.map(p=>p.participantId)),revocationDigest:all?digest(revocations.map(p=>`${p.participantId}:${p.cutoffMs}:${p.confirmedAtMs}`)):null,allRevocationsAcknowledged:all,revocations,deleteAckMs:r.deleteAckMs,absenceFirstMs:r.absenceFirstMs,absenceLastMs:r.absenceLastMs,absenceConfirmedAtMs:r.absenceConfirmedAtMs,projectAbsenceVerified:r.state==='closed'};
 }
 const hash=v=>typeof v==='string'&&/^[0-9a-f]{64}$/.test(v);
-function validReceipt(r){return exactRoom(r)&&r.state==='closed'&&r.retired===true&&r.createdAck===true&&r.allRevocationsAcknowledged===true&&finite(r.retiredAtMs)&&finite(r.heartbeatUntilMs)&&Number.isSafeInteger(r.registeredIdentities)&&r.registeredIdentities>=0&&r.registeredIdentities<=MAX_ROSTER&&hash(r.issuedRosterDigest)&&hash(r.revocationDigest)&&Array.isArray(r.revocations)&&r.revocations.length===0&&finite(r.deleteAckMs)&&finite(r.absenceFirstMs)&&finite(r.absenceConfirmedAtMs)&&r.absenceFirstMs>=r.deleteAckMs&&r.absenceConfirmedAtMs-r.absenceFirstMs>=ABSENCE_GAP_MS&&r.retiredAtMs>=r.absenceConfirmedAtMs;}
+function validReceipt(r){return exactRoom(r)&&r.state==='closed'&&r.retired===true&&r.createdAck===true&&r.projectAbsenceVerified===true&&finite(r.absenceLastMs)&&r.absenceLastMs>=r.absenceConfirmedAtMs&&r.allRevocationsAcknowledged===true&&finite(r.retiredAtMs)&&finite(r.heartbeatUntilMs)&&Number.isSafeInteger(r.registeredIdentities)&&r.registeredIdentities>=0&&r.registeredIdentities<=MAX_ROSTER&&hash(r.issuedRosterDigest)&&hash(r.revocationDigest)&&Array.isArray(r.revocations)&&r.revocations.length===0&&finite(r.deleteAckMs)&&finite(r.absenceFirstMs)&&finite(r.absenceConfirmedAtMs)&&r.absenceFirstMs>=r.deleteAckMs&&r.absenceConfirmedAtMs-r.absenceFirstMs>=ABSENCE_GAP_MS&&r.retiredAtMs>=r.absenceLastMs;}
 
 function bounded(fn){let timer;return Promise.race([Promise.resolve().then(fn),new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('Independent control timeout')),PROVIDER_TIMEOUT_MS)})]).finally(()=>clearTimeout(timer));}
 function findAttempt(r,input){const participant=r.roster.find(p=>p.participantId===input.participantId);const attempt=participant?.attempts.find(a=>a.attemptId===input.attemptId);return {participant,attempt};}
@@ -95,13 +97,18 @@ export async function createLiveStopSentinel({directory,provider,clock=()=>Date.
  const read=()=>{const row=db.prepare('SELECT record FROM local_state WHERE id=1').get();let r;try{r=JSON.parse(row?.record);}catch{throw Error('Unreadable independent stop state; refuse activation');}if(!valid(r))throw Error('Invalid independent stop state; refuse activation');return r;};
  const write=r=>{if(!valid(r))throw Error('Refusing invalid independent stop state');db.prepare('UPDATE local_state SET record=? WHERE id=1').run(JSON.stringify(r));};
  const retired=input=>{if(!exactRoom(input))return null;const row=db.prepare('SELECT receipt FROM retired_rooms WHERE room_id=?').get(input.roomId);if(!row)return null;let proof;try{proof=JSON.parse(row.receipt);}catch{throw Error('Unreadable retired stop receipt');}if(!validReceipt(proof))throw Error('Invalid retired stop receipt');return same(proof,input)?proof:null;};
+ const dedicated=()=>provider.isolation==='verified-fixture'&&provider.dedicatedProject==='verified-fixture'&&typeof provider.inspectProjectEmpty==='function';
+ const observe=async roomId=>{
+  const [exact,project]=await Promise.allSettled([bounded(()=>provider.inspectRoom(roomId)),bounded(()=>provider.inspectProjectEmpty())]);
+  return {exact:exact.status==='fulfilled'?(exact.value===null?'absent':exact.value&&typeof exact.value==='object'?'present':'unknown'):'unknown',projectEmpty:project.status==='fulfilled'&&project.value===true};
+ };
  const current=()=>{const n=clock();if(!finite(n))throw Error('Invalid independent control clock');return n;};
  function fence(r,now){if(r.state==='closed')return;if(r.state!=='stopping'){r.state='stopping';r.stoppingAtMs=Math.max(r.lastClockMs,now);r.cleanupLeaseId=null;r.cleanupLeaseUntilMs=null;}}
  function refresh(r,now){
   // A backwards clock cannot extend a lease or allow a new sign. Provider
   // operations wait for a sane clock instead of issuing a stale cutoff.
   const sensible=now>=r.lastClockMs;
-  if(r.state==='armed'&&(!sensible||r.deadlineMs<=now||r.heartbeatUntilMs<=now||provider.isolation!=='verified-fixture'))fence(r,now);
+  if(r.state==='armed'&&(!sensible||r.deadlineMs<=now||r.heartbeatUntilMs<=now||!dedicated()))fence(r,now);
   r.lastClockMs=Math.max(r.lastClockMs,now);return sensible;
  }
  function armed(r,now,requireCreated=false){return !!r&&r.state==='armed'&&refresh(r,now)&&r.state==='armed'&&(!requireCreated||r.createdAck);}
@@ -112,19 +119,29 @@ export async function createLiveStopSentinel({directory,provider,clock=()=>Date.
  }
  function lease(r,now,leaseId){return !!r&&r.state==='stopping'&&r.cleanupLeaseId===leaseId&&r.cleanupLeaseUntilMs>now&&now>=r.lastClockMs;}
  function release(r){r.cleanupLeaseId=null;r.cleanupLeaseUntilMs=null;}
- function resetClosure(r){r.deleteAckMs=null;r.absenceFirstMs=null;r.absenceConfirmedAtMs=null;for(const p of r.roster)p.revokeAck=null;}
+ function resetAbsence(r){r.absenceFirstMs=null;r.absenceLastMs=null;r.absenceConfirmedAtMs=null;}
+ function resetClosure(r){r.deleteAckMs=null;resetAbsence(r);for(const p of r.roster)p.revokeAck=null;}
+ function demoteClosed(r,observed){r.state='stopping';r.closedMs=null;if(observed?.exact==='present')resetClosure(r);else resetAbsence(r);}
+ function closedFresh(r,now){return dedicated()&&now>=r.lastClockMs&&now-r.absenceLastMs<=ABSENCE_SAMPLE_MAX_MS;}
+ async function observeClosed(r){
+  const before=current();
+  if(!closedFresh(r,before)){demoteClosed(r);refresh(r,before);return false;}
+  const observation=await observe(r.roomId),now=current();
+  if(!closedFresh(r,now)||observation.exact!=='absent'||!observation.projectEmpty){demoteClosed(r,observation);refresh(r,now);return false;}
+  r.absenceLastMs=now;refresh(r,now);return true;
+ }
  return {
   /** Immutable arm before any provider create; retired room UUID can never be reused. */
   register(input){return serial(()=>tx(async()=>{
-   const now=current();if(!exactRoom(input)||input.deadlineMs<=now||input.deadlineMs>now+ROOM_MS||provider.isolation!=='verified-fixture')return null;
+   const now=current();if(!exactRoom(input)||input.deadlineMs<=now||input.deadlineMs>now+ROOM_MS||!dedicated())return null;
    const old=read();if(old){const ok=same(old,input)&&armed(old,now);write(old);return ok?statusOf(old):null;}
-   if(db.prepare('SELECT 1 FROM retired_rooms WHERE room_id=?').get(input.roomId))return null;
-   const r={...roomFields(input),lastClockMs:now,heartbeatUntilMs:Math.min(input.deadlineMs,now+HEARTBEAT_MS),createdAck:false,state:'armed',stoppingAtMs:null,closedMs:null,cleanupLeaseId:null,cleanupLeaseUntilMs:null,deleteAckMs:null,absenceFirstMs:null,absenceConfirmedAtMs:null,roster:[]};write(r);return statusOf(r);
+   if(db.prepare("SELECT 1 FROM retired_rooms WHERE room_id=? OR json_extract(receipt,'$.closureInvalidated')=1").get(input.roomId))return null;
+   const r={...roomFields(input),lastClockMs:now,heartbeatUntilMs:Math.min(input.deadlineMs,now+HEARTBEAT_MS),createdAck:false,state:'armed',stoppingAtMs:null,closedMs:null,cleanupLeaseId:null,cleanupLeaseUntilMs:null,deleteAttemptedMs:null,deleteAckMs:null,absenceFirstMs:null,absenceLastMs:null,absenceConfirmedAtMs:null,roster:[]};write(r);return statusOf(r);
   }));},
   heartbeat(input){return serial(()=>tx(async()=>{const now=current(),r=read();if(!same(r,input))return null;const ok=armed(r,now);if(ok)r.heartbeatUntilMs=Math.min(r.deadlineMs,now+HEARTBEAT_MS);write(r);return ok?statusOf(r):null;}));},
   confirmCreated(input){return serial(()=>tx(async()=>{const now=current(),r=read();if(!same(r,input)||r.state==='closed')return null;refresh(r,now);r.createdAck=true;write(r);return statusOf(r);}));},
   requestStop(input){return serial(()=>tx(async()=>{const now=current(),r=read();if(!same(r,input)||r.state==='closed')return null;refresh(r,now);fence(r,now);write(r);return statusOf(r);}));},
-  status(input){return serial(()=>tx(async()=>{const r=read();if(!same(r,input))return retired(input);const now=current();refresh(r,now);write(r);return statusOf(r);}));},
+  status(input){return serial(()=>tx(async()=>{const r=read();if(!same(r,input)){const proof=retired(input);return proof?.closureInvalidated?{...proof,projectAbsenceVerified:false}:proof;}const now=current();if(r.state==='closed'&&!closedFresh(r,now))demoteClosed(r);refresh(r,now);write(r);return statusOf(r);}));},
   /** Commit opaque issued/pre-sign roster before a signer can run. Same
    * attempt may recover its original unused ACK, never a consumed one. */
   registerIssued(input){return serial(()=>tx(async()=>{
@@ -169,17 +186,25 @@ export async function createLiveStopSentinel({directory,provider,clock=()=>Date.
    * cleanup lease fences stale worker completions; exact room never reused. */
   tick(){return serial(async()=>{
    const job=await tx(async()=>{
-    const now=current(),r=read();if(!r)return 'idle';if(r.state==='closed')return 'closed';
+    const now=current(),r=read();if(!r)return 'idle';if(r.state==='closed'){const stable=await observeClosed(r);write(r);return stable?'closed':'stopping';}
     const sensible=refresh(r,now);
     if(r.state==='armed'){write(r);return 'armed';}
-    if(!sensible||r.cleanupLeaseUntilMs>now){write(r);return 'stopping';}
-    if(r.deleteAckMs!==null&&r.roster.some(p=>!p.revokeAck||p.revokeAck.ackAtMs<=now-REVOCATION_FRESH_MS))resetClosure(r);
-    if(r.absenceFirstMs!==null&&r.absenceConfirmedAtMs===null&&now-r.absenceFirstMs<ABSENCE_GAP_MS){write(r);return 'stopping';}
+    if(!sensible||!dedicated()){resetAbsence(r);write(r);return 'stopping';}
+    if(r.cleanupLeaseUntilMs>now){write(r);return 'stopping';}
+    if(r.absenceLastMs!==null&&now-r.absenceLastMs>ABSENCE_SAMPLE_MAX_MS)resetAbsence(r);
     const leaseId=randomUUID();r.cleanupLeaseId=leaseId;r.cleanupLeaseUntilMs=now+CLEANUP_LEASE_MS;write(r);
     // All identities ever registered, even incomplete sign/voluntarily departed.
-    return {...roomFields(r),cleanupLeaseId:leaseId,previousDeleteAckMs:r.deleteAckMs,identities:r.roster.filter(p=>!p.revokeAck||p.revokeAck.ackAtMs<=now-REVOCATION_FRESH_MS).map(p=>p.participantId)};
+    return {...roomFields(r),cleanupLeaseId:leaseId,previousDeleteAckMs:r.deleteAckMs,previousDeleteAttemptedMs:r.deleteAttemptedMs,identities:r.deleteAckMs!==null?[]:r.roster.filter(p=>!p.revokeAck||p.revokeAck.ackAtMs<=now-REVOCATION_FRESH_MS).map(p=>p.participantId)};
    },'busy');
    if(typeof job==='string')return job;
+   // A failed/uncertain prior DeleteRoom may have succeeded. Never blindly
+   // re-delete an absent room, nor touch an unrelated room in this project.
+   if(job.previousDeleteAckMs===null&&job.previousDeleteAttemptedMs!==null){
+    const observation=await observe(job.roomId);
+    if(observation.exact!=='present'){
+     return tx(async()=>{const now=current(),r=read();if(same(r,job)&&lease(r,now,job.cleanupLeaseId)){refresh(r,now);resetAbsence(r);release(r);write(r);}return 'stopping';},'stopping');
+    }
+   }
    const at=current();
    const cutoff=new Date(Math.floor(at/1000)*1000+CUTOFF_MARGIN_MS);
    const revoked=await Promise.all(job.identities.map(async participantId=>{
@@ -189,8 +214,9 @@ export async function createLiveStopSentinel({directory,provider,clock=()=>Date.
     const now=current(),r=read();if(!same(r,job)||!lease(r,now,job.cleanupLeaseId))return false;
     refresh(r,now);
     for(const ack of revoked){if(!ack)continue;const p=r.roster.find(p=>p.participantId===ack.participantId);if(p&&ack.ackAtMs<=now&&ack.ackAtMs>=at&&ack.ackAtMs<ack.cutoffMs-1000)p.revokeAck={cutoffMs:ack.cutoffMs,ackAtMs:ack.ackAtMs};}
-    const all=r.roster.every(p=>p.revokeAck&&p.revokeAck.ackAtMs>now-REVOCATION_FRESH_MS);
-    if(!all)release(r);write(r);return all;
+    const all=r.roster.every(p=>p.revokeAck&&(r.deleteAckMs!==null||p.revokeAck.ackAtMs>now-REVOCATION_FRESH_MS));
+    if(!all)release(r);
+    else if(r.deleteAckMs===null)r.deleteAttemptedMs=now;write(r);return all;
    },false);
    // No normal delete until every issued identity has a recent exact provider
    // acknowledgement. ListRooms absence cannot substitute for a revoke ACK.
@@ -208,21 +234,24 @@ export async function createLiveStopSentinel({directory,provider,clock=()=>Date.
     },false);
     if(!saved)return 'stopping';
    }
-   let observed='unknown';try{observed=await bounded(()=>provider.inspectRoom(job.roomId))===null?'absent':'present';}catch{}
+   const observed=await observe(job.roomId);
    return tx(async()=>{
     const now=current(),r=read();if(!same(r,job)||!lease(r,now,job.cleanupLeaseId))return 'stopping';
-    refresh(r,now);release(r);
-    const all=r.roster.every(p=>p.revokeAck&&p.revokeAck.ackAtMs>now-REVOCATION_FRESH_MS);
-    if(!all||observed==='present')resetClosure(r);
-    else if(observed==='unknown'){r.absenceFirstMs=null;r.absenceConfirmedAtMs=null;}
-    else if(r.deleteAckMs!==null){
+    const sensible=refresh(r,now);release(r);
+    const all=r.roster.every(p=>p.revokeAck&&r.deleteAckMs!==null&&p.revokeAck.ackAtMs<=r.deleteAckMs&&p.revokeAck.ackAtMs>r.deleteAckMs-REVOCATION_FRESH_MS);
+    const pastCutoffs=r.roster.every(p=>p.revokeAck&&now>=p.revokeAck.cutoffMs);
+    if(observed.exact==='present')resetClosure(r);
+    else if(!sensible||!dedicated()||!all||!pastCutoffs||observed.exact!=='absent'||!observed.projectEmpty||r.deleteAckMs===null)resetAbsence(r);
+    else {
+     if(r.absenceLastMs===null||now-r.absenceLastMs>ABSENCE_SAMPLE_MAX_MS)resetAbsence(r);
      if(r.absenceFirstMs===null)r.absenceFirstMs=now;
-     else if(now-r.absenceFirstMs>=ABSENCE_GAP_MS)r.absenceConfirmedAtMs=now;
+     r.absenceLastMs=now;
+     if(now-r.absenceFirstMs>=ABSENCE_GAP_MS)r.absenceConfirmedAtMs=now;
     }
-    // Explicit delete ACK, two absent observations across routing propagation,
-    // all opaque revocation ACKs and resolved creation required. Absence alone
-    // never proves a revocation or future non-recreation. Fixture proof only.
-    if(all&&observed==='absent'&&r.deleteAckMs!==null&&r.absenceConfirmedAtMs!==null&&r.createdAck&&provider.isolation==='verified-fixture'){
+    // Sample exact absence and zero project rooms for at least 15 seconds
+    // after the cutoff and explicit delete ACK; any nonzero/unknown or
+    // sampling outage resets stability. This is not a future guarantee.
+    if(all&&r.absenceConfirmedAtMs!==null&&r.createdAck&&dedicated()){
      r.state='closed';r.closedMs=now;write(r);return 'closed';
     }
     write(r);return 'stopping';
@@ -230,23 +259,31 @@ export async function createLiveStopSentinel({directory,provider,clock=()=>Date.
   });},
   /** Canonical acknowledgement only after independently re-observing confirmed
    * absence. The opaque retired room UUID remains permanently non-reusable. */
-  acknowledgeClosed(input){return serial(async()=>{
-   const allowed=await tx(async()=>{const r=read();if(retired(input))return 'retired';return same(r,input)&&r.state==='closed'&&provider.isolation==='verified-fixture'?'active':null;});
-   // Idempotent exact historical receipt: canonical may have crashed after
-   // this ACK committed. Do not touch a different newly armed room or invoke
-   // a provider operation on its behalf.
-   if(allowed==='retired')return true;
-   if(allowed!=='active')return false;
-   let absent=false;try{absent=await bounded(()=>provider.inspectRoom(input.roomId))===null;}catch{}
-   if(!absent)return tx(async()=>{const now=current(),r=read();if(same(r,input)&&r.state==='closed'){r.state='stopping';r.closedMs=null;refresh(r,now);resetClosure(r);write(r);}return false;},false);
-   return tx(async()=>{if(retired(input))return true;const now=current(),r=read();if(!same(r,input)||r.state!=='closed'||provider.isolation!=='verified-fixture'||now<r.lastClockMs)return false;
-    // Exact historical proof and cryptographic opaque roster commitments;
-    // no detailed identity/attempt history after canonical acknowledgement.
-    const receipt={...statusOf(r),retired:true,retiredAtMs:now,revocations:[]};
-    if(!validReceipt(receipt))throw Error('Invalid retired stop receipt');
-    db.prepare('INSERT INTO retired_rooms(room_id,receipt) VALUES(?,?)').run(r.roomId,JSON.stringify(receipt));write(null);return true;
-   },false);
-  });},
+  acknowledgeClosed(input){return serial(()=>tx(async()=>{
+   // Hold the private journal lock across a bounded final observation so
+   // concurrent closed sampling cannot publish a superseded closure.
+   const historical=retired(input);
+   if(historical){
+    // A lost ACK can be retried only against this exact retired room while
+    // there is no newly armed room. Re-observe both scopes; a revived retired
+    // room has scrubbed roster, so block further arm for reviewed recovery.
+    if(read()||historical.closureInvalidated||!dedicated())return false;
+    const observation=await observe(input.roomId);
+    if(observation.exact==='present'){
+     db.prepare('UPDATE retired_rooms SET receipt=? WHERE room_id=?').run(JSON.stringify({...historical,closureInvalidated:true}),input.roomId);
+     return false;
+    }
+    return observation.exact==='absent'&&observation.projectEmpty&&dedicated();
+   }
+   const r=read();if(!same(r,input)||r.state!=='closed')return false;
+   if(!await observeClosed(r)){write(r);return false;}
+   const now=current();
+   // Exact historical proof and opaque roster commitments; no identity/attempt
+   // history after canonical acknowledgement.
+   const receipt={...statusOf(r),retired:true,retiredAtMs:now,revocations:[]};
+   if(!validReceipt(receipt))throw Error('Invalid retired stop receipt');
+   db.prepare('INSERT INTO retired_rooms(room_id,receipt) VALUES(?,?)').run(r.roomId,JSON.stringify(receipt));write(null);return true;
+  },false));},
   close(){return serial(async()=>{if(!closed){closed=true;db.close();}});},
  };
 }

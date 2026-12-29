@@ -66,7 +66,7 @@ try{
  // All currently connected opaque identities must receive their explicit
  // removal before room deletion, and no normal close may rely on deletion
  // alone. No extra room, media, credentials or cloud contact.
- const cutoff=BigInt(Math.floor(Date.now()/1000)+1);
+ const cutoff=BigInt(Math.floor(Date.now()/1000)+10);
  for(const who of [audience,guest,host]){
   await service.removeParticipant(roomName,who.identity,{revokeTokenTs:cutoff});
   await who.page.getByText('Disconnected',{exact:true}).waitFor({timeout:10_000});
@@ -82,5 +82,18 @@ try{
   await who.page.getByText('Join denied',{exact:true}).waitFor({timeout:15_000});
  }
  assert.deepEqual(await service.listRooms([roomName]),[]);
- console.log('PASS actual local LiveKit room: host and guest published synthetic canvas/silence; audience subscribed four tracks and was denied publishing; explicit opaque removals preceded DeleteRoom; all old grants denied after closure; no auto recreation, cloud, or device capture. Not evidence of LiveKit Cloud token-revocation or worker crash recovery.');
+ // Independent exact and unfiltered project lists, on the isolated SFU only.
+ // Wait through the latest cutoff, then sample unfiltered/filtered emptiness
+ // for at least 15s with no gap >5s; this is not a Cloud consistency SLA.
+ let first=null,last=null,samples=0;
+ while(Date.now()<Number(cutoff)*1000)await delay(250);
+ const timeout=Date.now()+45_000;
+ while(Date.now()<timeout){
+  assert.deepEqual(await service.listRooms([roomName]),[]);
+  assert.deepEqual(await service.listRooms(),[]);
+  const at=Date.now();if(first===null||at-last>5000){first=at;samples=0;}last=at;samples++;
+  if(last-first>=15000)break;await delay(2000);
+ }
+ assert.ok(first!==null&&last-first>=15000&&samples>=4,'15s stable project-wide and exact absence');
+ console.log('PASS actual local LiveKit room: host and guest published synthetic canvas/silence; audience subscribed four tracks and was denied publishing; explicit opaque removals preceded DeleteRoom; all old grants denied after closure; stable 15s exact and project-wide empty observations; no auto recreation, cloud, or device capture. Not evidence of LiveKit Cloud token-revocation or worker crash recovery.');
 }finally{await browser?.close();if(fixture)await new Promise(r=>fixture.close(r));if(server.exitCode===null){server.kill('SIGTERM');await Promise.race([new Promise(r=>server.once('exit',r)),delay(3000)]);if(server.exitCode===null)server.kill('SIGKILL');}}

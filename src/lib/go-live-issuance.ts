@@ -5,7 +5,7 @@ import {liveWatchdogHealthyInTransaction} from './go-live-worker-health';
 export type LiveSentinelRoom={roomId:string;leaseId:string;generationId:string;deadlineMs:number};
 export type LiveIssuanceIntent=LiveSentinelRoom & {participantId:string;attemptId:string};
 export type LiveIssuanceAck=LiveIssuanceIntent & {ackId:string;ackExpiresMs:number};
-export type LiveSentinelStatus=LiveSentinelRoom & {state:'armed'|'stopping'|'closed';createdAck:boolean;heartbeatUntilMs:number;revocations?:{participantId:string;cutoffMs:number;confirmedAtMs:number}[];deleteAckMs?:number|null;absenceFirstMs?:number|null;absenceConfirmedAtMs?:number|null;registeredIdentities?:number;retired?:boolean;retiredAtMs?:number;issuedRosterDigest?:string;revocationDigest?:string;allRevocationsAcknowledged?:boolean};
+export type LiveSentinelStatus=LiveSentinelRoom & {state:'armed'|'stopping'|'closed';createdAck:boolean;heartbeatUntilMs:number;revocations?:{participantId:string;cutoffMs:number;confirmedAtMs:number}[];deleteAckMs?:number|null;absenceFirstMs?:number|null;absenceLastMs?:number|null;projectAbsenceVerified?:boolean;absenceConfirmedAtMs?:number|null;registeredIdentities?:number;retired?:boolean;retiredAtMs?:number;issuedRosterDigest?:string;revocationDigest?:string;allRevocationsAcknowledged?:boolean};
 export type LiveIssuanceSentinel={
  readonly isolation:'verified-fixture'|'unverified';
  registerIssued(input:LiveIssuanceIntent):Promise<LiveIssuanceAck|null>;

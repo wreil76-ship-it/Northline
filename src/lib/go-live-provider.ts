@@ -13,6 +13,14 @@ const sourceSafe=(source:TrackSource)=>source===TrackSource.CAMERA||source===Tra
 export function liveKitRoomControlAdapter(client:RoomControlClient):LiveWatchdogProvider{
  return {
   isolation:'unverified',
+  dedicatedProject:'unverified',
+  async inspectProjectEmpty(){
+   // Do not expose names/participants beyond the dedicated project's empty
+   // boolean. This adapter cannot independently attest dedicated scope.
+   const rooms=await client.listRooms();
+   if(!Array.isArray(rooms))throw Error('Go Live project result uncertain');
+   return rooms.length===0;
+  },
   async probe(){
    // Exact impossible-to-reuse reserved name, never enumerate other rooms.
    const rooms=await client.listRooms(['giver-live-probe-never-created']);
