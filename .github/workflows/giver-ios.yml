@@ -380,7 +380,7 @@ jobs:
   ipad_deletion:
     name: Native 13-inch iPad / 1 account deletion
     runs-on: macos-26-intel
-    timeout-minutes: 75
+    timeout-minutes: 100
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
     steps:
@@ -419,7 +419,7 @@ jobs:
           sleep 20
           xcrun simctl install "$device" "$RUNNER_TEMP/GiverPreviewBuild/Build/Products/Debug-iphonesimulator/Giver.app"
       - name: Required 13-inch iPad native account deletion (1 actual test)
-        timeout-minutes: 35
+        timeout-minutes: 50
         run: |
           set -euo pipefail
           : "${REQUIRED_IPAD_DEVICE:?The required iPad simulator was not created.}"

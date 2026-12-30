@@ -35,17 +35,48 @@ final class ProfileEditorUITests: XCTestCase {
             if keyboard.waitForExistence(timeout:12) { break }
         }
         guard keyboard.exists && name.isHittable else { XCTFail("Display name keyboard did not receive focus"); return }
-        name.typeText(String(repeating:XCUIKeyboardKey.delete.rawValue,count:"Demo Member".count))
+        // Use the real native editing menu rather than ten or more simulated
+        // backspaces from an uncertain caret location. Selection and clearing
+        // remain user-visible and must be proved before replacing the name.
+        let selectAllItem=app.menuItems["Select All"].firstMatch
+        let selectAllButton=app.buttons["Select All"].firstMatch
+        func selectAllAction() -> XCUIElement? {
+            if selectAllItem.exists && selectAllItem.isHittable {return selectAllItem}
+            if selectAllButton.exists && selectAllButton.isHittable {return selectAllButton}
+            return nil
+        }
+        var selectAll=selectAllAction()
+        for attempt in 0..<2 where selectAll == nil {
+            guard keyboard.exists && name.isHittable else { XCTFail("The real display-name editor lost focus or became unreachable."); return }
+            if attempt == 0 {
+                name.coordinate(withNormalizedOffset:CGVector(dx:0.12,dy:0.5)).press(forDuration:1.1)
+            } else {
+                name.coordinate(withNormalizedOffset:CGVector(dx:0.12,dy:0.5)).doubleTap()
+            }
+            if selectAllItem.waitForExistence(timeout:6) || selectAllButton.waitForExistence(timeout:6) {
+                selectAll=selectAllAction()
+            }
+        }
+        guard let selectAll else { XCTFail("The native Select All action was not reachable."); return }
+        selectAll.tap()
+        XCTAssertTrue(keyboard.exists)
+        name.typeText(XCUIKeyboardKey.delete.rawValue)
         let cleared=name.value as? String ?? ""
-        guard cleared.isEmpty || cleared == "Display name" else { XCTFail("The original name was not cleared"); return }
+        guard cleared.isEmpty || cleared == "Display name" else { XCTFail("Select All and Delete did not clear the synthetic display name: \(cleared)"); return }
         XCTAssertTrue(keyboard.exists)
         name.typeText("Renamed Member")
         XCTAssertEqual(name.value as? String,"Renamed Member")
         let save = app.buttons["saveProfileChanges"]
         XCTAssertTrue(save.isEnabled)
         save.tap()
-        XCTAssertTrue(app.staticTexts["Renamed Member"].waitForExistence(timeout:20))
+        XCTAssertTrue(app.staticTexts["Renamed Member"].waitForExistence(timeout:35))
         XCTAssertTrue(edit.exists)
+        // Read the reopened real editor too; observing only a rendered label
+        // would not prove that the complete edit was saved.
+        edit.tap()
+        XCTAssertTrue(name.waitForExistence(timeout:35))
+        XCTAssertEqual(name.value as? String,"Renamed Member")
+        XCTAssertFalse(save.isEnabled,"The reopened unchanged saved draft must not be dirty")
     }
     @MainActor func testSyntheticPlayingVideoCanScrollAwayWithoutJumpingBack() {
         let app = XCUIApplication()
@@ -375,6 +406,35 @@ final class ProfileEditorUITests: XCTestCase {
         else { password.typeText("\n") } // Done only clears focus; never submits deletion.
     }
 
+    // Opening the confirmation is non-destructive. First verify that the
+    // actual sheet arrived, then scroll its form if the secure field was
+    // initially virtualized. Only retry opening when the previous page and
+    // exact opener are still visible and no confirmation screen exists.
+    @MainActor private func openDeletionConfirmation(from page: XCUIElement, delete: XCUIElement,
+                                                        password: XCUIElement, in app: XCUIApplication,
+                                                        towardTop: Bool = false) -> Bool {
+        let sheet = app.navigationBars["Delete account"].firstMatch
+        guard !sheet.exists,!password.exists else{return false}
+        for attempt in 0..<2 {
+            if sheet.exists {
+                return revealDeletionControl(password,in:app,towardTop:true)
+            }
+            guard !password.exists, deletionControlVisible(page,in:app,requireHittable:false),
+                  revealDeletionControl(delete,in:app,towardTop:towardTop) else {return false}
+            XCTAssertGreaterThanOrEqual(delete.frame.height,44)
+            delete.tap()
+            if sheet.waitForExistence(timeout:30) {
+                return revealDeletionControl(password,in:app,towardTop:true)
+            }
+            // If the sheet is appearing or the old opener is not definitely
+            // reachable, fail closed instead of issuing another tap.
+            if sheet.exists {return revealDeletionControl(password,in:app,towardTop:true)}
+            guard attempt == 0, !password.exists,
+                  deletionControlVisible(page,in:app,requireHittable:false),deletionControlVisible(delete,in:app) else {return false}
+        }
+        return false
+    }
+
     @MainActor func testAccountDeletionRequiresPasswordAndConfirmation() {
         XCUIDevice.shared.orientation = .portrait
         for restricted in [false,true] {
@@ -384,14 +444,13 @@ final class ProfileEditorUITests: XCTestCase {
             let page = app.navigationBars[restricted ? "Giv’er" : "Privacy & Security"].firstMatch
             guard page.waitForExistence(timeout: 35) else { XCTFail("Account settings did not load."); return }
             let delete = app.buttons["account-deletion-open"].firstMatch
-            guard revealDeletionControl(delete, in: app) else { XCTFail("The real account deletion entry is not visible and tappable."); return }
-            XCTAssertGreaterThanOrEqual(delete.frame.height, 44)
-            delete.tap()
             let password = app.secureTextFields["account-deletion-password"].firstMatch
             let confirmed = app.buttons["account-deletion-confirmed"].firstMatch
             let submit = app.buttons["account-deletion-submit"].firstMatch
             let cancel = app.buttons["Cancel"].firstMatch
-            guard password.waitForExistence(timeout: 15) else { XCTFail("Password confirmation did not open."); return }
+            guard openDeletionConfirmation(from:page,delete:delete,password:password,in:app) else {
+                XCTFail("The actual account deletion entry and password confirmation sheet were not reachable."); return
+            }
 
             // Confirmation alone is insufficient.
             guard revealDeletionControl(confirmed, in: app) else { XCTFail("Confirmation checkbox is not reachable."); return }
@@ -414,9 +473,11 @@ final class ProfileEditorUITests: XCTestCase {
             XCTAssertFalse(submit.isEnabled)
             guard deletionControlVisible(cancel, in: app) else { XCTFail("Cancel is not reachable."); return }
             cancel.tap()
-            guard revealDeletionControl(delete, in: app, towardTop: true) else { XCTFail("Account controls not restored after cancellation."); return }
-            delete.tap()
-            guard password.waitForExistence(timeout: 15) else { XCTFail("Confirmation did not reopen."); return }
+            guard app.navigationBars["Delete account"].firstMatch.waitForNonExistence(timeout:30),
+                  page.waitForExistence(timeout:30) else { XCTFail("Account controls not restored after cancellation."); return }
+            guard openDeletionConfirmation(from:page,delete:delete,password:password,in:app,towardTop:true) else {
+                XCTFail("The actual password confirmation did not reopen."); return
+            }
             guard revealDeletionControl(confirmed, in: app) else { XCTFail("Confirmation checkbox is not reachable."); return }
             XCTAssertEqual(confirmed.value as? String, "Not confirmed")
             guard setDeletionConfirmation(confirmed, to: true, in: app) else { XCTFail("Confirmation checkbox did not turn on."); return }
