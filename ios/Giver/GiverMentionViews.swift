@@ -10,6 +10,7 @@ struct MentionTextEditor: UIViewRepresentable {
     var enabled: Bool
     var showsDoneAccessory: Bool = false
     var onFocusChange: ((Bool)->Void)? = nil
+    var dismissKeyboardRequest: UUID? = nil
 
     func makeUIView(context: Context) -> UITextView {
         let view = UITextView()
@@ -40,6 +41,17 @@ struct MentionTextEditor: UIViewRepresentable {
     func updateUIView(_ view: UITextView, context: Context) {
         context.coordinator.parent = self
         view.isEditable = enabled
+        if let request=dismissKeyboardRequest, context.coordinator.lastDismissRequest != request {
+            context.coordinator.lastDismissRequest=request
+            let coordinator=context.coordinator
+            // The explicit room control can dismiss only this focused draft.
+            // Do not change text, submit, or dismiss any other responder.
+            DispatchQueue.main.async { [weak view, weak coordinator] in
+                guard let view,let coordinator, coordinator.editor === view,
+                      coordinator.parent.dismissKeyboardRequest == request, view.isFirstResponder else{return}
+                view.resignFirstResponder()
+            }
+        }
         guard view.markedTextRange == nil else { return }
         context.coordinator.setting = true
         defer { context.coordinator.setting = false }
@@ -65,6 +77,7 @@ struct MentionTextEditor: UIViewRepresentable {
         weak var editor: UITextView?
         var setting = false
         var reportedFocus=false
+        var lastDismissRequest:UUID?
         init(_ parent: MentionTextEditor) { self.parent = parent }
         @MainActor @objc func dismissKeyboard() { editor?.resignFirstResponder() }
         func textViewShouldBeginEditing(_ textView:UITextView)->Bool {

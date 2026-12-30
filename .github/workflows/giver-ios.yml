@@ -271,7 +271,7 @@ jobs:
 
 
   ipad_ui:
-    name: Native 13-inch iPad / 6
+    name: Native 13-inch iPad / 5 layout and media
     runs-on: macos-26-intel
     timeout-minutes: 75
     env:
@@ -311,7 +311,7 @@ jobs:
           xcrun simctl status_bar "$device" override --time "9:41" --dataNetwork wifi --wifiMode active --wifiBars 3 --batteryState discharging --batteryLevel 100
           sleep 20
           xcrun simctl install "$device" "$RUNNER_TEMP/GiverPreviewBuild/Build/Products/Debug-iphonesimulator/Giver.app"
-      - name: Required 13-inch iPad native UI suite (6 actual tests including account deletion)
+      - name: Required 13-inch iPad native layout and media suite (5 actual tests)
         timeout-minutes: 35
         run: |
           set -euo pipefail
@@ -321,9 +321,9 @@ jobs:
             -derivedDataPath "$RUNNER_TEMP/GiverPreviewBuild" -configuration Debug \
             -resultBundlePath "$RUNNER_TEMP/GiveriPadTests.xcresult" \
             -parallel-testing-enabled NO -only-testing:GiverUITests/IPadLayoutUITests \
-            -only-testing:GiverUITests/ProfileEditorUITests/testAccountDeletionRequiresPasswordAndConfirmation CODE_SIGNING_ALLOWED=NO test \
+            CODE_SIGNING_ALLOWED=NO test \
             | tee "$RUNNER_TEMP/GiveriPadRequiredUI.log"
-          grep -F "Executed 6 tests, with 0 failures" "$RUNNER_TEMP/GiveriPadRequiredUI.log"
+          grep -F "Executed 5 tests, with 0 failures" "$RUNNER_TEMP/GiveriPadRequiredUI.log"
       - name: Capture actual 13-inch synthetic iPad preview
         timeout-minutes: 4
         run: |
@@ -376,16 +376,94 @@ jobs:
           if-no-files-found: error
 
 
+
+  ipad_deletion:
+    name: Native 13-inch iPad / 1 account deletion
+    runs-on: macos-26-intel
+    timeout-minutes: 75
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Verify Apple upload toolchain
+        run: |
+          xcodebuild -version
+          sdk="$(xcrun --sdk iphoneos --show-sdk-version)"
+          test "${sdk%%.*}" -ge 26
+      - name: Generate Xcode project
+        run: |
+          HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
+          xcodegen generate --spec ios/project.yml --project ios
+      - name: Compile for iPhone Simulator
+        run: xcodebuild -project ios/Giver.xcodeproj -scheme Giver -destination 'generic/platform=iOS Simulator' -configuration Debug -derivedDataPath "$RUNNER_TEMP/GiverPreviewBuild" CODE_SIGNING_ALLOWED=NO build
+      - name: Boot fresh 13-inch iPad simulator for required UI tests
+        timeout-minutes: 15
+        run: |
+          set -euo pipefail
+          device="$(python3 - <<'PY'
+          import json,subprocess
+          devices=json.loads(subprocess.check_output(["xcrun","simctl","list","devicetypes","--json"],timeout=90))["devicetypes"]
+          runtimes=json.loads(subprocess.check_output(["xcrun","simctl","list","runtimes","--json"],timeout=90))["runtimes"]
+          candidates=[d for d in devices if "iPad Pro" in d["name"] and "13-inch" in d["name"]]
+          assert candidates, "No 13-inch iPad Pro simulator device type available"
+          model=sorted(candidates,key=lambda d:d["name"])[-1]
+          runtime=next(r["identifier"] for r in runtimes if r.get("isAvailable") and r["name"]=="iOS 26.5")
+          print(subprocess.check_output(["xcrun","simctl","create","Giver-iPad-Required",model["identifier"],runtime],timeout=90).decode().strip())
+          PY
+          )"
+          test -n "$device"
+          echo "REQUIRED_IPAD_DEVICE=$device" >> "$GITHUB_ENV"
+          python3 -c 'import subprocess,sys; subprocess.run(["xcrun","simctl","boot",sys.argv[1]],check=True,timeout=90)' "$device"
+          python3 -c 'import subprocess,sys; subprocess.run(["xcrun","simctl","bootstatus",sys.argv[1],"-b"],check=True,timeout=720)' "$device"
+          xcrun simctl status_bar "$device" override --time "9:41" --dataNetwork wifi --wifiMode active --wifiBars 3 --batteryState discharging --batteryLevel 100
+          sleep 20
+          xcrun simctl install "$device" "$RUNNER_TEMP/GiverPreviewBuild/Build/Products/Debug-iphonesimulator/Giver.app"
+      - name: Required 13-inch iPad native account deletion (1 actual test)
+        timeout-minutes: 35
+        run: |
+          set -euo pipefail
+          : "${REQUIRED_IPAD_DEVICE:?The required iPad simulator was not created.}"
+          xcodebuild -project ios/Giver.xcodeproj -scheme Giver \
+            -destination "platform=iOS Simulator,id=$REQUIRED_IPAD_DEVICE" \
+            -derivedDataPath "$RUNNER_TEMP/GiverPreviewBuild" -configuration Debug \
+            -parallel-testing-enabled NO \
+            -only-testing:GiverUITests/ProfileEditorUITests/testAccountDeletionRequiresPasswordAndConfirmation CODE_SIGNING_ALLOWED=NO test \
+            | tee "$RUNNER_TEMP/GiveriPadDeletion.log"
+          grep -F "Executed 1 test, with 0 failures" "$RUNNER_TEMP/GiveriPadDeletion.log"
+          grep -F "Test Case '-[GiverUITests.ProfileEditorUITests testAccountDeletionRequiresPasswordAndConfirmation]' passed" "$RUNNER_TEMP/GiveriPadDeletion.log"
+      - name: Clean up required iPad simulator (mandatory)
+        if: always()
+        timeout-minutes: 9
+        run: |
+          set -euo pipefail
+          if [ -n "${REQUIRED_IPAD_DEVICE:-}" ]; then
+            python3 - "$REQUIRED_IPAD_DEVICE" <<'PY'
+          import json,subprocess,sys
+          device=sys.argv[1]
+          def get():
+              d=json.loads(subprocess.check_output(["xcrun","simctl","list","devices","--json"],timeout=120))["devices"]
+              return next((v for values in d.values() for v in values if v["udid"]==device),None)
+          state=get()
+          if state is not None:
+              if state["state"] != "Shutdown":
+                  subprocess.run(["xcrun","simctl","shutdown",device],timeout=90,check=True)
+              subprocess.run(["xcrun","simctl","delete",device],timeout=90,check=True)
+          if get() is not None:
+              raise RuntimeError("Required iPad UI test simulator was not deleted")
+          PY
+          fi
+
   simulator:
     name: simulator
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    needs: [contracts_and_archive, iphone_ui, ipad_ui]
+    needs: [contracts_and_archive, iphone_ui, ipad_ui, ipad_deletion]
     if: always()
     env:
       BUILD_RESULT: ${{ needs.contracts_and_archive.result }}
       IPHONE_RESULT: ${{ needs.iphone_ui.result }}
       IPAD_RESULT: ${{ needs.ipad_ui.result }}
+      IPAD_DELETION_RESULT: ${{ needs.ipad_deletion.result }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
       - name: Require all native gates and exact iPhone and iPad test coverage
@@ -394,6 +472,7 @@ jobs:
           test "$BUILD_RESULT" = success
           test "$IPHONE_RESULT" = success
           test "$IPAD_RESULT" = success
+          test "$IPAD_DELETION_RESULT" = success
           python3 - <<'PY'
           from collections import Counter
           from pathlib import Path
@@ -410,7 +489,10 @@ jobs:
           pad=re.findall(r"@MainActor func (test\w+)",Path("ios/UITests/IPadLayoutUITests.swift").read_text())
           assert len(cohorts)==4 and len(methods)==20 and len(phone)==20 and Counter(methods)==Counter(phone), (methods,phone)
           assert len(pad)==5 and methods.count("testAccountDeletionRequiresPasswordAndConfirmation")==1
-          assert "-only-testing:GiverUITests/IPadLayoutUITests" in workflow
-          assert "-only-testing:GiverUITests/ProfileEditorUITests/testAccountDeletionRequiresPasswordAndConfirmation" in workflow
+          tablet=workflow.split("  ipad_ui:\n",1)[1].split("  ipad_deletion:\n",1)[0]
+          deletion=workflow.split("  ipad_deletion:\n",1)[1].split("  simulator:\n",1)[0]
+          assert "-only-testing:GiverUITests/IPadLayoutUITests" in tablet
+          assert "-only-testing:GiverUITests/ProfileEditorUITests/testAccountDeletionRequiresPasswordAndConfirmation" in deletion
+          assert "Executed 5 tests, with 0 failures" in tablet and "Executed 1 test, with 0 failures" in deletion
           print("Verified all 20 iPhone UI tests and 6 iPad UI tests, with mandatory build and cleanup gates.")
           PY

@@ -274,7 +274,7 @@ private struct SocialVideoVisibility: ViewModifier {
                 <script>const v=document.getElementById('clip'),s=document.getElementById('status');document.getElementById('play').onclick=()=>v.play().catch(()=>s.textContent='Synthetic playback failed');v.addEventListener('playing',()=>s.textContent='Synthetic video playing');</script></body></html>
                 """
             } else {
-                html="<html><body>"+title+"<p id='origin'></p><script>document.getElementById('origin').textContent=location.origin</script></body></html>"
+                html="<html><body><p id='fixture-title'>"+title+"</p><p id='origin'></p><script>document.getElementById('origin').textContent=location.origin</script></body></html>"
             }
         } else {html=video.playerHTML(alternateFacebook:alternateFacebook)}
         #else
@@ -388,6 +388,7 @@ private struct SocialVideoVisibility: ViewModifier {
     let title:String
     let height:CGFloat
     let close:()->Void
+    var doneTyping:(()->Void)? = nil
     @State private var reloadID=UUID()
     @State private var failed=false
     var body:some View {
@@ -395,6 +396,13 @@ private struct SocialVideoVisibility: ViewModifier {
             HStack(spacing:8) {
                 Text("Apple Music · " + title).font(.subheadline.bold()).lineLimit(1)
                 Spacer(minLength:0)
+                if let doneTyping {
+                    Button(action:doneTyping) {
+                        Image(systemName:"keyboard.chevron.compact.down").frame(minWidth:44,minHeight:44)
+                            .contentShape(Rectangle())
+                    }.buttonStyle(.plain).accessibilityIdentifier("jukebox-done-typing")
+                        .accessibilityLabel("Done typing").accessibilityHint("Dismisses this reply keyboard without posting")
+                }
                 Link("Open ↗",destination:embed.source).font(.caption.bold()).frame(minHeight:44)
                     .accessibilityLabel("Listen on Apple Music")
                 Button("Retry") { failed=false;reloadID=UUID() }.font(.caption).frame(minHeight:44)

@@ -1968,6 +1968,7 @@ struct ComposeScreen: View {
     var cabinName: String? = nil
     var inlineCancel: (() -> Void)? = nil
     var onEditorFocusChange: ((Bool) -> Void)? = nil
+    var dismissKeyboardRequest: UUID? = nil
     let didPublish: () -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var bodyText = ""
@@ -2067,7 +2068,7 @@ struct ComposeScreen: View {
                     MentionTextEditor(text: $bodyText, selection: $mentionSelection,
                                       label: replyToId == nil ? "Post text" : "Reply text", enabled: !waiting,
                                       showsDoneAccessory: inlineCancel != nil,
-                                      onFocusChange:onEditorFocusChange)
+                                      onFocusChange:onEditorFocusChange,dismissKeyboardRequest:dismissKeyboardRequest)
                         .frame(height: inlineCancel == nil ? 125 : 94)
                         .padding(8).overlay(RoundedRectangle(cornerRadius: 12).stroke(GiverColors.line))
                     if !mentionQuery.isEmpty, mentionResultQuery == mentionQuery, !mentionPeople.isEmpty {
@@ -2496,6 +2497,7 @@ struct JukeboxScreen: View {
     @State private var revealReplyID:String?
     @State private var playerToken=UUID()
     @State private var focusedReplyEditor:UUID?
+    @State private var replyKeyboardDismissRequest:UUID?
     @State private var keyboardLayoutSettling=false
     @State private var keyboardLayoutTask:Task<Void,Never>?
     @State private var playerLayoutWarning=false
@@ -2527,9 +2529,18 @@ struct JukeboxScreen: View {
         GeometryReader { viewport in
             VStack(spacing:0) {
                 if let track=activeTrack,let embed=track.appleEmbed,(canKeepPinnedPlayer || (keyboardLayoutSettling && canTransitionVisiblePlayer)),model.activeAppleMusicCard == playerToken {
-                    AppleMusicPinnedView(embed:embed,title:track.title,height:max(150,min(200,viewport.size.height-195)),close:closeApple)
+                    AppleMusicPinnedView(embed:embed,title:track.title,height:max(150,min(200,viewport.size.height-195)),close:closeApple,
+                                         doneTyping:compactReplyChrome && focusedReplyEditor != nil ? dismissFocusedReplyKeyboard : nil)
                         .id(track.appleKey)
                     Divider()
+                }
+                if activeAppleKey == nil && compactReplyChrome && focusedReplyEditor != nil {
+                    HStack {
+                        Spacer()
+                        Button("Done typing",action:dismissFocusedReplyKeyboard)
+                            .frame(minWidth:44,minHeight:44).contentShape(Rectangle())
+                            .accessibilityIdentifier("jukebox-done-typing")
+                    }.padding(.horizontal,8)
                 }
                 if playerLayoutWarning {
                     Text("Not enough room to keep the player visible. Your reply is still here. Finish typing, then choose Load Apple Music player again.")
@@ -2698,6 +2709,11 @@ struct JukeboxScreen: View {
             if activeAppleKey != nil && !canKeepPinnedPlayer {stopPlayerForSmallViewport()}
         }
     }
+    private func dismissFocusedReplyKeyboard() {
+        guard roomVisible,phase == .active,model.member?.id == member.id,
+              model.member?.agePolicy?.restricted != true,compactReplyChrome,focusedReplyEditor != nil else{return}
+        replyKeyboardDismissRequest=UUID()
+    }
     private func replyFocusChanged(editor:UUID,focused:Bool) {
         guard UIDevice.current.userInterfaceIdiom == .phone else{return}
         if focused {
@@ -2706,17 +2722,20 @@ struct JukeboxScreen: View {
                   activeAppleKey != nil || playerLayoutWarning,
                   focusedReplyEditor != editor else{return}
             focusedReplyEditor=editor
+            replyKeyboardDismissRequest=nil
             beginKeyboardLayoutTransition()
             model.beginJukeboxReplyChrome(owner:playerToken,memberID:member.id)
         } else {
             guard focusedReplyEditor == editor else{return}
             focusedReplyEditor=nil
+            replyKeyboardDismissRequest=nil
             beginKeyboardLayoutTransition()
             model.endJukeboxReplyChrome(owner:playerToken)
         }
     }
     private func endReplyLayout() {
         focusedReplyEditor=nil
+        replyKeyboardDismissRequest=nil
         keyboardLayoutTask?.cancel();keyboardLayoutTask=nil
         keyboardLayoutSettling=false;playerLayoutWarning=false
         model.endJukeboxReplyChrome(owner:playerToken)
@@ -2726,7 +2745,8 @@ struct JukeboxScreen: View {
         if let discussionID,!tracks.contains(where:{$0.id == discussionID && $0.validDiscussionTrack}) {self.discussionID=nil;endReplyLayout()}
     }
     private func discussion(_ track:JukeboxTrack)->some View {
-        JukeboxTrackDiscussion(model:model,member:member,track:track,onReplyFocusChanged:{id,focused in
+        JukeboxTrackDiscussion(model:model,member:member,track:track,focusedReplyEditor:focusedReplyEditor,
+                               keyboardDismissRequest:replyKeyboardDismissRequest,onReplyFocusChanged:{id,focused in
             replyFocusChanged(editor:id,focused:focused)
         },onRevealEditor:{
             guard roomVisible,phase == .active,discussionID == track.id else{return}
@@ -2826,6 +2846,8 @@ private struct JukeboxTrackDiscussion:View {
     @ObservedObject var model:AppModel
     let member:Member
     let track:JukeboxTrack
+    let focusedReplyEditor:UUID?
+    let keyboardDismissRequest:UUID?
     let onReplyFocusChanged:(UUID,Bool)->Void
     let onRevealEditor:()->Void
     let onOwnReply:(String)->Void
@@ -2855,7 +2877,8 @@ private struct JukeboxTrackDiscussion:View {
                         let editorID=replyFocusID
                         ComposeScreen(model:model,replyToId:thread.post.id,inlineCancel:{
                             onReplyFocusChanged(editorID,false);showingReply=false
-                        },onEditorFocusChange:{focused in onReplyFocusChanged(editorID,focused)}) {
+                        },onEditorFocusChange:{focused in onReplyFocusChanged(editorID,focused)},
+                                      dismissKeyboardRequest:focusedReplyEditor == editorID ? keyboardDismissRequest : nil) {
                             onReplyFocusChanged(editorID,false)
                             replyIDsBeforeOwnPost=Set(thread.replies.map(\.id))
                             showingReply=false

@@ -23,8 +23,24 @@ final class ProfileEditorUITests: XCTestCase {
         XCTAssertTrue(location.exists)
         XCTAssertEqual(location.value as? String,"Ontario")
         if !name.isHittable { app.swipeDown() }
-        name.tap()
-        name.typeText(String(repeating:XCUIKeyboardKey.delete.rawValue,count:11) + "Renamed Member")
+        let keyboard=app.keyboards.firstMatch
+        // Ensure a real keyboard has opened from a targeted display-name tap.
+        // A fresh Intel simulator can accept the tap late; do not send any
+        // edit to an unfocused field or batch a deletion and replacement.
+        for _ in 0..<3 {
+            if keyboard.exists { break }
+            if !name.isHittable { app.swipeDown() }
+            guard name.isHittable else { XCTFail("Display name is not reachable"); return }
+            name.coordinate(withNormalizedOffset:CGVector(dx:0.98,dy:0.5)).tap()
+            if keyboard.waitForExistence(timeout:12) { break }
+        }
+        guard keyboard.exists && name.isHittable else { XCTFail("Display name keyboard did not receive focus"); return }
+        name.typeText(String(repeating:XCUIKeyboardKey.delete.rawValue,count:"Demo Member".count))
+        let cleared=name.value as? String ?? ""
+        guard cleared.isEmpty || cleared == "Display name" else { XCTFail("The original name was not cleared"); return }
+        XCTAssertTrue(keyboard.exists)
+        name.typeText("Renamed Member")
+        XCTAssertEqual(name.value as? String,"Renamed Member")
         let save = app.buttons["saveProfileChanges"]
         XCTAssertTrue(save.isEnabled)
         save.tap()
@@ -129,8 +145,8 @@ final class ProfileEditorUITests: XCTestCase {
         load.tap()
         let reload = app.buttons["Reload player"]
         XCTAssertTrue(reload.waitForExistence(timeout:15))
-        XCTAssertTrue(app.webViews.staticTexts["Synthetic provider embed (no remote video)"].waitForExistence(timeout:10))
-        XCTAssertTrue(app.webViews.staticTexts["https://joingiver.ca"].waitForExistence(timeout:10), "Facebook synthetic shell must have an HTTPS origin")
+        XCTAssertTrue(app.webViews.staticTexts["Synthetic provider embed (no remote video)"].waitForExistence(timeout:40))
+        XCTAssertTrue(app.webViews.staticTexts["https://joingiver.ca"].waitForExistence(timeout:20), "Facebook synthetic shell must have an HTTPS origin")
         if !reload.isHittable { app.swipeUp() }
         XCTAssertTrue(app.buttons["Close player"].exists)
         XCTAssertTrue(app.staticTexts["Open original"].exists || app.buttons["Open original"].exists || app.links["Open original"].exists)
@@ -573,10 +589,13 @@ final class ProfileEditorUITests: XCTestCase {
         guard sameVisiblePlayer("keyboard shown") else { XCTFail("Pinned player was removed, reloaded or smaller than its original 150pt surface during keyboard presentation."); return }
         app.typeText("A synthetic Jukebox reply")
         guard sameVisiblePlayer("reply typed") else { XCTFail("Pinned player was removed or reloaded while typing the real reply."); return }
-        let done=app.buttons.matching(NSPredicate(format:"identifier == %@ OR label == %@","inline-reply-keyboard-done","Done typing")).firstMatch
-        guard done.waitForExistence(timeout:10),deletionControlVisible(done,in:app) else { XCTFail("The real reply keyboard dismissal is not reachable."); return }
+        let done=app.buttons["jukebox-done-typing"].firstMatch
+        guard done.waitForExistence(timeout:15),deletionControlVisible(done,in:app) else { layoutEvidence("done control unreachable"); XCTFail("The scoped room keyboard dismissal is not reachable."); return }
+        XCTAssertEqual(done.label,"Done typing")
+        XCTAssertGreaterThanOrEqual(done.frame.width,44);XCTAssertGreaterThanOrEqual(done.frame.height,44)
         done.tap()
-        guard keyboard.waitForNonExistence(timeout:10) else { XCTFail("Reply keyboard did not dismiss."); return }
+        guard keyboard.waitForNonExistence(timeout:15) else { XCTFail("Reply keyboard did not dismiss."); return }
+        XCTAssertTrue(done.waitForNonExistence(timeout:10),"The focused editor control must disappear after dismissal")
         guard profileChrome.waitForExistence(timeout:8),bottomChrome.waitForExistence(timeout:8) else { layoutEvidence("chrome not restored");XCTFail("Done typing must restore the normal phone navigation."); return }
         guard sameVisiblePlayer("keyboard dismissed") else { XCTFail("Pinned player was removed or reloaded after Done typing."); return }
         XCTAssertEqual(player.frame.minY,originalY,accuracy:6)
