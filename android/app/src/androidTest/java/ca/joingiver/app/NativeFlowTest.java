@@ -377,42 +377,113 @@ public class NativeFlowTest {
         });
         if(account.get())try{tapAccountMenu(scenario);clickDialogText(title);}catch(Exception e){throw new AssertionError(e);}
     }
-    /** The account avatar is a real touch target, not a synthetic performClick before
-     * the first Home frame. Require it fully laid out, then open the actual native dialog. */
+    private static final String APP_PACKAGE="ca.joingiver.app";
+    private android.app.UiAutomation ui(){
+        android.app.UiAutomation automation=InstrumentationRegistry.getInstrumentation().getUiAutomation();
+        // Isolated instrumentation accessibility observation only, not an app permission
+        // or a change to Android's input-injection security. Needed for active/focused window metadata.
+        android.accessibilityservice.AccessibilityServiceInfo info=automation.getServiceInfo();
+        int observe=android.accessibilityservice.AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS;
+        if(info!=null&&(info.flags&observe)==0){info.flags|=observe;automation.setServiceInfo(info);}
+        return automation;
+    }
+    private boolean appOwned(android.view.accessibility.AccessibilityNodeInfo node){
+        return node!=null&&APP_PACKAGE.contentEquals(node.getPackageName()==null?"":node.getPackageName());
+    }
+    /** Diagnostics contain only window/package/class/focus/geometry, never node text, account or password data. */
+    private String safeWindowState(android.view.accessibility.AccessibilityNodeInfo root){
+        if(root==null)return "activeRoot=none";
+        android.graphics.Rect bounds=new android.graphics.Rect();root.getBoundsInScreen(bounds);
+        android.view.accessibility.AccessibilityWindowInfo window=root.getWindow();
+        return "package="+root.getPackageName()+" class="+root.getClassName()+" windowId="+root.getWindowId()+" bounds="+bounds.toShortString()+
+            " visible="+root.isVisibleToUser()+(window==null?" windowInfo=unavailable":
+            " type="+window.getType()+" active="+window.isActive()+" focused="+window.isFocused());
+    }
+    private boolean foregroundAppRoot(android.view.accessibility.AccessibilityNodeInfo root){
+        if(!appOwned(root)||!root.isVisibleToUser())return false;
+        android.graphics.Rect bounds=new android.graphics.Rect();root.getBoundsInScreen(bounds);
+        if(bounds.isEmpty())return false;
+        // Active root alone is insufficient if an external dialog/overlay has focus.
+        // Require actual focused application-window metadata; unavailable means no input.
+        android.view.accessibility.AccessibilityWindowInfo window=root.getWindow();
+        return window!=null&&window.getType()==android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION&&window.isActive()&&window.isFocused();
+    }
+    private android.view.accessibility.AccessibilityNodeInfo awaitForegroundApp(String operation)throws Exception{
+        assertEquals("Instrumentation target package",APP_PACKAGE,InstrumentationRegistry.getInstrumentation().getTargetContext().getPackageName());
+        String last="activeRoot=none";
+        for(int i=0;i<60;i++){
+            android.view.accessibility.AccessibilityNodeInfo root=ui().getRootInActiveWindow();
+            if(foregroundAppRoot(root))return root;
+            last=safeWindowState(root);Thread.sleep(100);
+        }
+        throw new AssertionError(operation+" refused: no verified foreground Giv’er window; "+last);
+    }
+    private android.view.accessibility.AccessibilityNodeInfo visibleAvatar(android.view.accessibility.AccessibilityNodeInfo root){
+        java.util.ArrayDeque<android.view.accessibility.AccessibilityNodeInfo> queue=new java.util.ArrayDeque<>();queue.add(root);int remaining=1024;
+        while(!queue.isEmpty()&&remaining-->0){
+            android.view.accessibility.AccessibilityNodeInfo node=queue.remove();
+            if(appOwned(node)&&node.getWindowId()==root.getWindowId()&&node.isVisibleToUser()&&node.isClickable()&&
+                "Account menu".contentEquals(node.getContentDescription()==null?"":node.getContentDescription()))return node;
+            for(int i=0;i<node.getChildCount();i++){android.view.accessibility.AccessibilityNodeInfo child=node.getChild(i);if(child!=null)queue.add(child);}
+        }
+        return null;
+    }
+    /** Wait for the real account avatar in the focused app-owned activity, then use its
+     * exposed accessibility action (not a raw screen-coordinate injection near system bars). */
     private void tapAccountMenu(ActivityScenario<MainActivity> scenario)throws Exception{
-        final android.app.Instrumentation instrumentation=InstrumentationRegistry.getInstrumentation();
-        final int[] point={0,0};
-        boolean ready=false;
-        for(int attempt=0;attempt<60&&!ready;attempt++){
-            AtomicBoolean visible=new AtomicBoolean();
-            instrumentation.waitForIdleSync();
+        String last="not laid out";
+        for(int attempt=0;attempt<60;attempt++){
+            AtomicBoolean focused=new AtomicBoolean();final android.graphics.Rect actual=new android.graphics.Rect();
             scenario.onActivity(a->{
                 View menu=findClickable(a.getWindow().getDecorView(),"Account menu");
-                if(menu==null||!idle(a)||!menu.isShown()||!menu.isAttachedToWindow()||!menu.isLaidOut())return;
-                int min=Math.round(48*a.getResources().getDisplayMetrics().density)-1;
-                android.graphics.Rect local=new android.graphics.Rect();
+                if(!a.hasWindowFocus()||menu==null||!idle(a)||!menu.isShown()||!menu.isAttachedToWindow()||!menu.isLaidOut()||!menu.hasWindowFocus())return;
+                int min=Math.round(48*a.getResources().getDisplayMetrics().density)-1;android.graphics.Rect local=new android.graphics.Rect();
                 if(!menu.getLocalVisibleRect(local)||local.width()<min||local.height()<min)return;
-                int[] location=new int[2];menu.getLocationOnScreen(location);
-                point[0]=location[0]+local.centerX();point[1]=location[1]+local.centerY();visible.set(true);
+                int[] xy=new int[2];menu.getLocationOnScreen(xy);actual.set(xy[0]+local.left,xy[1]+local.top,xy[0]+local.right,xy[1]+local.bottom);
+                focused.set(true);
             });
-            ready=visible.get();if(!ready)Thread.sleep(100);
-        }
-        assertTrue("Account menu avatar is visibly touchable",ready);
-        long down=android.os.SystemClock.uptimeMillis();
-        android.view.MotionEvent press=android.view.MotionEvent.obtain(down,down,android.view.MotionEvent.ACTION_DOWN,point[0],point[1],0);
-        android.view.MotionEvent release=android.view.MotionEvent.obtain(down,down+40,android.view.MotionEvent.ACTION_UP,point[0],point[1],0);
-        try{instrumentation.sendPointerSync(press);instrumentation.sendPointerSync(release);}finally{press.recycle();release.recycle();}
-        // Wait for the real native dialog window to acquire focus. Do not skip its item
-        // or navigate to Privacy directly; the existing item accessibility click remains.
-        android.app.UiAutomation ui=instrumentation.getUiAutomation();
-        for(int i=0;i<60;i++){
-            android.view.accessibility.AccessibilityNodeInfo window=ui.getRootInActiveWindow();
-            if(window!=null)for(android.view.accessibility.AccessibilityNodeInfo node:window.findAccessibilityNodeInfosByText("Account menu")){
-                if(node.getText()!=null&&"Account menu".contentEquals(node.getText())&&node.isVisibleToUser())return;
+            android.view.accessibility.AccessibilityNodeInfo root=ui().getRootInActiveWindow();
+            last="activityFocus="+focused.get()+" "+safeWindowState(root);
+            if(focused.get()&&foregroundAppRoot(root)){
+                android.view.accessibility.AccessibilityNodeInfo avatar=visibleAvatar(root);
+                if(avatar!=null){android.graphics.Rect accessible=new android.graphics.Rect();avatar.getBoundsInScreen(accessible);
+                    android.graphics.Rect windowBounds=new android.graphics.Rect();root.getBoundsInScreen(windowBounds);
+                    if(!accessible.isEmpty()&&actual.contains(accessible.centerX(),accessible.centerY())&&windowBounds.contains(accessible.centerX(),accessible.centerY())){
+                        assertTrue("Real app-owned account avatar accessibility action",avatar.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK));
+                        // Do not substitute a direct route; prove the actual dialog appeared.
+                        String dialogState="activeRoot=none";
+                        for(int i=0;i<60;i++){
+                            android.view.accessibility.AccessibilityNodeInfo dialog=ui().getRootInActiveWindow();dialogState=safeWindowState(dialog);
+                            if(foregroundAppRoot(dialog))for(android.view.accessibility.AccessibilityNodeInfo title:dialog.findAccessibilityNodeInfosByText("Account menu")){
+                                if(appOwned(title)&&title.getWindowId()==dialog.getWindowId()&&title.isVisibleToUser()&&title.getText()!=null&&"Account menu".contentEquals(title.getText()))return;
+                            }Thread.sleep(100);
+                        }
+                        throw new AssertionError("Real account menu title did not appear; "+dialogState);
+                    }
+                }
             }
             Thread.sleep(100);
         }
-        fail("Real account menu dialog did not open after physical avatar tap");
+        throw new AssertionError("Account avatar was never a visible 48dp app-owned focused target; "+last);
+    }
+    /** Keep Android's own UID-targeted input guard. Prove active app window and coordinates
+     * immediately before injection; never retry by switching to unrestricted shell/automation. */
+    private void sendTargetedTap(int x,int y,int expectedWindowId,String operation)throws Exception{
+        android.view.accessibility.AccessibilityNodeInfo root=ui().getRootInActiveWindow();
+        assertTrue(operation+" active app window lost focus before injection; "+safeWindowState(root),foregroundAppRoot(root));
+        android.graphics.Rect bounds=new android.graphics.Rect();root.getBoundsInScreen(bounds);
+        assertEquals(operation+" expected app window",expectedWindowId,root.getWindowId());
+        assertTrue(operation+" point inside active app window; "+safeWindowState(root),bounds.contains(x,y));
+        long down=android.os.SystemClock.uptimeMillis();
+        android.view.MotionEvent press=android.view.MotionEvent.obtain(down,down,android.view.MotionEvent.ACTION_DOWN,x,y,0);
+        android.view.MotionEvent release=android.view.MotionEvent.obtain(down,down+40,android.view.MotionEvent.ACTION_UP,x,y,0);
+        press.setSource(android.view.InputDevice.SOURCE_TOUCHSCREEN);release.setSource(android.view.InputDevice.SOURCE_TOUCHSCREEN);
+        try{
+            InstrumentationRegistry.getInstrumentation().sendPointerSync(press);
+            InstrumentationRegistry.getInstrumentation().sendPointerSync(release);
+        }catch(IllegalArgumentException rejected){
+            throw new AssertionError(operation+" targeted input rejected (not bypassed); "+safeWindowState(ui().getRootInActiveWindow()),rejected);
+        }finally{press.recycle();release.recycle();}
     }
     private boolean hasPortrait(View root){
         if(root instanceof android.widget.ImageView&&((android.widget.ImageView)root).getDrawable()!=null&&root.getParent() instanceof android.widget.FrameLayout)return true;
@@ -726,24 +797,20 @@ public class NativeFlowTest {
         }
     }
     private android.view.accessibility.AccessibilityNodeInfo reactionOption(String text)throws Exception{
+        String last="activeRoot=none";
         for(int i=0;i<60;i++){
-            android.view.accessibility.AccessibilityNodeInfo root=InstrumentationRegistry.getInstrumentation().getUiAutomation().getRootInActiveWindow();
-            if(root!=null)for(android.view.accessibility.AccessibilityNodeInfo node:root.findAccessibilityNodeInfosByText(text))
-                if(text.contentEquals(node.getText()==null?"":node.getText()))return node;
+            android.view.accessibility.AccessibilityNodeInfo root=ui().getRootInActiveWindow();last=safeWindowState(root);
+            if(foregroundAppRoot(root))for(android.view.accessibility.AccessibilityNodeInfo node:root.findAccessibilityNodeInfosByText(text))
+                if(appOwned(node)&&node.getWindowId()==root.getWindowId()&&node.isVisibleToUser()&&text.contentEquals(node.getText()==null?"":node.getText()))return node;
             Thread.sleep(100);
         }
-        throw new AssertionError("Missing accessible reaction menu option: "+text);
+        throw new AssertionError("Missing accessible reaction menu option: "+text+"; "+last);
     }
     private void chooseReactionOption(String name)throws Exception{
         android.view.accessibility.AccessibilityNodeInfo node=reactionOption(name);
         android.graphics.Rect bounds=new android.graphics.Rect();node.getBoundsInScreen(bounds);
-        assertTrue("Reaction item must be visible and tappable: "+name,node.isVisibleToUser()&&!bounds.isEmpty());
-        android.app.UiAutomation automation=InstrumentationRegistry.getInstrumentation().getUiAutomation();
-        long down=android.os.SystemClock.uptimeMillis();
-        android.view.MotionEvent start=android.view.MotionEvent.obtain(down,down,android.view.MotionEvent.ACTION_DOWN,bounds.centerX(),bounds.centerY(),0);
-        android.view.MotionEvent end=android.view.MotionEvent.obtain(down,down+40,android.view.MotionEvent.ACTION_UP,bounds.centerX(),bounds.centerY(),0);
-        start.setSource(android.view.InputDevice.SOURCE_TOUCHSCREEN);end.setSource(android.view.InputDevice.SOURCE_TOUCHSCREEN);
-        try{assertTrue(automation.injectInputEvent(start,true));assertTrue(automation.injectInputEvent(end,true));}finally{start.recycle();end.recycle();}
+        assertTrue("Reaction item must be visible and tappable: "+name,appOwned(node)&&node.isVisibleToUser()&&!bounds.isEmpty());
+        sendTargetedTap(bounds.centerX(),bounds.centerY(),node.getWindowId(),"Reaction picker");
         InstrumentationRegistry.getInstrumentation().waitForIdleSync();
     }
     private void longPressReaction(ActivityScenario<MainActivity> scenario,String id,String title){
@@ -864,19 +931,19 @@ public class NativeFlowTest {
     }
 
     private void clickDialogText(String text)throws Exception{
-        android.app.UiAutomation ui=InstrumentationRegistry.getInstrumentation().getUiAutomation();
-        for(int i=0;i<40;i++){
-            android.view.accessibility.AccessibilityNodeInfo root=ui.getRootInActiveWindow();
-            if(root!=null)for(android.view.accessibility.AccessibilityNodeInfo node:root.findAccessibilityNodeInfosByText(text)){
-                if(node.getText()!=null&&text.equalsIgnoreCase(node.getText().toString())){
+        String last="activeRoot=none";
+        for(int i=0;i<60;i++){
+            android.view.accessibility.AccessibilityNodeInfo root=ui().getRootInActiveWindow();last=safeWindowState(root);
+            if(foregroundAppRoot(root))for(android.view.accessibility.AccessibilityNodeInfo node:root.findAccessibilityNodeInfosByText(text)){
+                if(appOwned(node)&&node.getWindowId()==root.getWindowId()&&node.isVisibleToUser()&&node.getText()!=null&&text.equalsIgnoreCase(node.getText().toString())){
                     android.view.accessibility.AccessibilityNodeInfo target=node;
-                    while(target!=null&&!target.isClickable())target=target.getParent();
-                    if(target!=null&&target.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK))return;
+                    while(target!=null&&appOwned(target)&&target.getWindowId()==root.getWindowId()&&!target.isClickable())target=target.getParent();
+                    if(target!=null&&appOwned(target)&&target.getWindowId()==root.getWindowId()&&target.isVisibleToUser()&&target.isClickable()&&target.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK))return;
                 }
             }
             Thread.sleep(100);
         }
-        fail("Dialog option unavailable: "+text);
+        fail("Dialog option unavailable in foreground Giv’er window: "+text+"; "+last);
     }
     @Test public void accountPrivacyFollowRequestsKeywordsAndProfileSafetyStayServerScoped()throws Exception{
         Fixture fixture=new Fixture();
@@ -1028,9 +1095,10 @@ public class NativeFlowTest {
             }});if(ready.get())return;Thread.sleep(100);
         }fail("Full screen photo did not render: "+position);
     }
-    private void swipeGallery(ActivityScenario<MainActivity> scenario,boolean left){
+    private void swipeGallery(ActivityScenario<MainActivity> scenario,boolean left)throws Exception{
+        awaitForegroundApp("Gallery swipe");
         scenario.onActivity(a->{Object current=gallery(a);assertNotNull(current);
-            View area=(View)((View)galleryField(current,"fullPhoto")).getParent();float aX=area.getWidth()*(left?0.8f:0.2f),bX=area.getWidth()*(left?0.2f:0.8f),y=area.getHeight()*0.5f;
+            View area=(View)((View)galleryField(current,"fullPhoto")).getParent();assertTrue("Visible focused gallery",area.isShown()&&area.isAttachedToWindow()&&area.hasWindowFocus());float aX=area.getWidth()*(left?0.8f:0.2f),bX=area.getWidth()*(left?0.2f:0.8f),y=area.getHeight()*0.5f;
             long t=android.os.SystemClock.uptimeMillis();android.view.MotionEvent down=android.view.MotionEvent.obtain(t,t,android.view.MotionEvent.ACTION_DOWN,aX,y,0);
             android.view.MotionEvent up=android.view.MotionEvent.obtain(t,t+150,android.view.MotionEvent.ACTION_UP,bX,y,0);
             assertTrue(area.dispatchTouchEvent(down));assertTrue(area.dispatchTouchEvent(up));down.recycle();up.recycle();
@@ -1215,22 +1283,26 @@ public class NativeFlowTest {
     }
     private void touchPostControl(ActivityScenario<MainActivity> scenario,String id,String title)throws Exception{touchPostView(scenario,id,title,true);}
     private void touchPostView(ActivityScenario<MainActivity> scenario,String id,String title,boolean control)throws Exception{
-        final int[] point={0,0};scenario.onActivity(a->{View action=control?findClickable(postView(a,id),title):find(postView(a,id),title,false);assertNotNull(title,action);
+        final int[] point={0,0};
+        awaitForegroundApp("Post tap before layout");
+        scenario.onActivity(a->{View action=control?findClickable(postView(a,id),title):find(postView(a,id),title,false);assertNotNull(title,action);
+            assertTrue("App activity has window focus before post tap",a.hasWindowFocus()&&action.hasWindowFocus());
             action.requestRectangleOnScreen(new android.graphics.Rect(0,0,action.getWidth(),action.getHeight()),true);});
         InstrumentationRegistry.getInstrumentation().waitForIdleSync();
+        android.view.accessibility.AccessibilityNodeInfo root=awaitForegroundApp("Post tap after layout");
         scenario.onActivity(a->{View action=control?findClickable(postView(a,id),title):find(postView(a,id),title,false);assertNotNull(title,action);android.graphics.Rect rect=new android.graphics.Rect();
-            assertTrue(action.getGlobalVisibleRect(rect));if(control)assertTrue("Touchable control",rect.height()>=Math.round(45*a.getResources().getDisplayMetrics().density));int[] location=new int[2];action.getLocationOnScreen(location);android.graphics.Rect local=new android.graphics.Rect();assertTrue(action.getLocalVisibleRect(local));point[0]=location[0]+local.centerX();point[1]=location[1]+local.centerY();});
-        long down=android.os.SystemClock.uptimeMillis();
-        android.view.MotionEvent press=android.view.MotionEvent.obtain(down,down,android.view.MotionEvent.ACTION_DOWN,point[0],point[1],0);
-        android.view.MotionEvent release=android.view.MotionEvent.obtain(down,down+40,android.view.MotionEvent.ACTION_UP,point[0],point[1],0);
-        try{InstrumentationRegistry.getInstrumentation().sendPointerSync(press);InstrumentationRegistry.getInstrumentation().sendPointerSync(release);}finally{press.recycle();release.recycle();}
+            assertTrue("Visible focused post control",a.hasWindowFocus()&&action.hasWindowFocus()&&action.isAttachedToWindow()&&action.isShown()&&action.getGlobalVisibleRect(rect));
+            if(control)assertTrue("Touchable control",rect.height()>=Math.round(45*a.getResources().getDisplayMetrics().density));
+            int[] location=new int[2];action.getLocationOnScreen(location);android.graphics.Rect local=new android.graphics.Rect();assertTrue(action.getLocalVisibleRect(local));point[0]=location[0]+local.centerX();point[1]=location[1]+local.centerY();});
+        sendTargetedTap(point[0],point[1],root.getWindowId(),"Post control");
     }
     /** A frame that actually reaches onDraw must not show loading, the top of the feed,
      * an open composer, a missing/reattached media row, or a different visible anchor. */
     private void requireNoReactionFlash(MainActivity a,View viewport,View row,String media,String anchor,int offset,java.util.concurrent.atomic.AtomicReference<String> error){
         if(error.get()!=null)return;
         String reason=null;View decor=a.getWindow().getDecorView();
-        if(scrollOf(a)!=viewport||!viewport.isAttachedToWindow())reason="Home viewport detached";
+        if(!a.hasWindowFocus())reason="Giv’er activity lost foreground window focus during a reaction frame";
+        else if(scrollOf(a)!=viewport||!viewport.isAttachedToWindow())reason="Home viewport detached";
         else if(row!=null&&(postView(a,media)!=row||!row.isAttachedToWindow()))reason="Unchanged media row was remounted";
         else if(find(decor,"Loading…",false)!=null||find(decor,"Loading...",false)!=null)reason="Page Loading appeared";
         else if(find(decor,"What’s the word, eh?",true)!=null)reason="Composer flashed open";
