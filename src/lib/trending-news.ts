@@ -4,7 +4,7 @@ import { hitRateLimit } from "./rate-limit";
 export type NewsRegion = "canada" | "world";
 export type NewsArticle = { title: string; source: string; url: string; publishedAt: string };
 export type NewsStory = { articles: NewsArticle[]; outletCount: number };
-export type NewsResult = { stories: NewsStory[]; updatedAt: string | null; stale: boolean; unavailable: boolean };
+export type NewsResult = { stories: NewsStory[]; updatedAt: string | null; stale: boolean; unavailable: boolean; refreshing?: boolean };
 
 const OUTLETS = {
   canada: {"cbc.ca":"CBC News","ctvnews.ca":"CTV News","globalnews.ca":"Global News","thestar.com":"Toronto Star","theglobeandmail.com":"The Globe and Mail","citynews.ca":"CityNews","nationalpost.com":"National Post","cp24.com":"CP24","tsn.ca":"TSN"},
@@ -13,6 +13,8 @@ const OUTLETS = {
 const MAX_AGE = 24 * 60 * 60_000;
 const FRESH = 15 * 60_000;
 const FAILURE_RETRY = 5 * 60_000;
+const SHORT_WAIT = 3_000;
+const REFRESH_DEADLINE = 45_000;
 // A rolling database budget survives trial-machine restarts; provider hard cap is 5,000/day.
 const MAX_REQUESTS_PER_UTC_DAY = 2500;
 const PAGE_SIZE = 10;
@@ -125,16 +127,20 @@ function noteRateLimit(response:Response,now:number){
   const midnight=Date.parse(new Date(now).toISOString().slice(0,10)+"T00:00:00Z")+86400000;
   providerRetryAt=Math.max(providerRetryAt,now+FRESH,Number.isFinite(date)?date:midnight);
 }
-async function requestJson(path:"news"|"details",params:URLSearchParams,key:string):Promise<unknown>{
+async function requestJson(path:"news"|"details",params:URLSearchParams,key:string,deadline:number):Promise<unknown>{
   const run=requestLane.then(async()=>{
     if(Date.now()<providerRetryAt)throw new NewsProviderError(path,"quota");
-    const wait=nextRequestAt-Date.now();if(wait>0)await new Promise<void>(resolve=>setTimeout(resolve,wait));
+    const wait=nextRequestAt-Date.now();
+    if(Date.now()+Math.max(0,wait)>=deadline)throw new NewsProviderError(path,"timeout");
+    if(wait>0)await new Promise<void>(resolve=>setTimeout(resolve,wait));
+    if(Date.now()>=deadline)throw new NewsProviderError(path,"timeout");
     reserveRequest(Date.now());
     if(await hitRateLimit("news-provider:shared-budget",MAX_REQUESTS_PER_UTC_DAY,24*60*60_000))throw new NewsProviderError(path,"quota");
+    if(Date.now()>=deadline)throw new NewsProviderError(path,"timeout");
     nextRequestAt=Date.now()+1100;
     const url=new URL("https://api.freenewsapi.io/v1/"+path);url.search=params.toString();
     let response:Response;
-    try {response=await fetch(url,{redirect:"error",credentials:"omit",cache:"no-store",signal:AbortSignal.timeout(8000),headers:{accept:"application/json","x-api-key":key}});}
+    try {response=await fetch(url,{redirect:"error",credentials:"omit",cache:"no-store",signal:AbortSignal.timeout(Math.min(8000,Math.max(1,deadline-Date.now()))),headers:{accept:"application/json","x-api-key":key}});}
     catch(err){throw new NewsProviderError(path,err instanceof Error && (err.name==="TimeoutError"||err.name==="AbortError")?"timeout":"network");}
     if(response.status===429)noteRateLimit(response,Date.now());
     if(!response.ok||!response.body)throw new NewsProviderError(path,"http",response.status);
@@ -150,6 +156,7 @@ async function requestJson(path:"news"|"details",params:URLSearchParams,key:stri
   return run;
 }
 async function fetchArticles(region:NewsRegion,key:string):Promise<NewsArticle[]>{
+  const deadline=Date.now()+REFRESH_DEADLINE;
   const seen=new Set<string>(),listings:Listing[]=[];
   async function scan(broad:boolean,pages:number){
   for(let page=0;page<pages;page++){
@@ -157,7 +164,7 @@ async function fetchArticles(region:NewsRegion,key:string):Promise<NewsArticle[]
     if(region==="canada")params.set("country","CA");else if(!broad)params.set("topic","world");
     params.set("order_by","recent");params.set("offset",String(page*PAGE_SIZE));
     try {
-      const payload=await requestJson("news",params,key);
+      const payload=await requestJson("news",params,key,deadline);
       const rows=parseNewsListings(payload,region);
       for(const row of rows)if(!seen.has(row.uuid)){seen.add(row.uuid);listings.push(row);}
       const metadata=record(record(payload).meta);
@@ -179,7 +186,7 @@ async function fetchArticles(region:NewsRegion,key:string):Promise<NewsArticle[]
     // The provider's list omits original links. Fetch detail only for eligible list rows.
     // Never retain body, images, descriptions or author fields, even temporarily in cache.
     try {
-      const detail=parseNewsDetail(await requestJson("details",new URLSearchParams({uuid:row.uuid}),key),row,region);
+      const detail=parseNewsDetail(await requestJson("details",new URLSearchParams({uuid:row.uuid}),key,deadline),row,region);
       if(detail&&!links.has(detail.url)){links.add(detail.url);results.push(detail);}
     }catch(err){detailFailures++;reportFailure(region,err);if(providerRetryAt>Date.now())break;}
     if(detailFailures>=2)break;
@@ -193,21 +200,48 @@ const cache: Record<NewsRegion,Cached> = {
 };
 const unavailable = ():NewsResult => ({stories:[],updatedAt:null,stale:false,unavailable:true});
 function clear(entry:Cached) { entry.articles=[];entry.updatedAt=0;if(entry.expiration)clearTimeout(entry.expiration);entry.expiration=undefined; }
-export async function getNews(region:NewsRegion,muted:string[]):Promise<NewsResult> {
+// Keep the last verified, public-source snapshot for at most 24 hours, not
+// entire provider responses. Each individual headline still passes MAX_AGE
+// and the viewer's current muted phrases on every response.
+function keepSnapshot(entry:Cached,articles:NewsArticle[]) {
+  clear(entry);
+  entry.articles=articles;
+  entry.updatedAt=Date.now();
+  entry.expiration=setTimeout(()=>clear(entry),MAX_AGE);
+  entry.expiration.unref();
+}
+async function waitBriefly(pending:Promise<void>){
+  let timer:ReturnType<typeof setTimeout>|undefined;
+  try { await Promise.race([pending,new Promise<void>(resolve=>{timer=setTimeout(resolve,SHORT_WAIT);})]); }
+  finally {if(timer)clearTimeout(timer);}
+}
+export async function getNews(region:NewsRegion,muted:string[],responsive=false):Promise<NewsResult> {
   const key=process.env.FREE_NEWS_API_KEY?.trim();
   if(process.env.GIVER_TRENDING_NEWS_ENABLED!=="1" || !key) return unavailable();
   const entry=cache[region], now=Date.now();
-  const ttl=entry.articles.length?FRESH:FAILURE_RETRY;
-  if(entry.updatedAt && now-entry.updatedAt>=ttl)clear(entry);
-  if(!entry.updatedAt && now>=entry.retryAt && now>=providerRetryAt) {
-    entry.pending ??= fetchArticles(region,key).then(articles=>{
-      entry.articles=articles;entry.updatedAt=Date.now();const lifetime=articles.length?FRESH:FAILURE_RETRY;entry.retryAt=entry.updatedAt+lifetime;
-      entry.expiration=setTimeout(()=>clear(entry),lifetime);entry.expiration.unref();
+  if(entry.updatedAt&&now-entry.updatedAt>=MAX_AGE)clear(entry);
+  if(now>=entry.retryAt&&now>=providerRetryAt&&!entry.pending) {
+    entry.pending=fetchArticles(region,key).then(articles=>{
+      // No results need not erase the last usable snapshot. Never extend its
+      // original timestamp. Empty cold success remains a real empty result.
+      if(articles.length||!entry.updatedAt)keepSnapshot(entry,articles);
+      entry.retryAt=Date.now()+(articles.length?FRESH:FAILURE_RETRY);
     }).catch(err=>{
-      reportFailure(region,err);clear(entry);entry.retryAt=Math.max(Date.now()+FAILURE_RETRY,providerRetryAt);
+      reportFailure(region,err);if(!entry.articles.length)clear(entry);entry.retryAt=Math.max(Date.now()+FAILURE_RETRY,providerRetryAt);
     }).finally(()=>{entry.pending=undefined});
-    await entry.pending;
   }
-  if(!entry.updatedAt || Date.now()-entry.updatedAt>=FRESH)return unavailable();
-  return {stories:groupNews(entry.articles,muted),updatedAt:new Date(entry.updatedAt).toISOString(),stale:false,unavailable:false};
+  // Existing native clients do not understand progress responses, so their
+  // original cold-load contract remains. The updated web client opts in.
+  if(entry.pending){
+    if(!responsive)await entry.pending;
+    else if(!entry.updatedAt)await waitBriefly(entry.pending);
+  }
+  const at=Date.now();
+  if(entry.updatedAt&&at-entry.updatedAt>=MAX_AGE)clear(entry);
+  const current=entry.articles.filter(article=>Date.parse(article.publishedAt)>=at-MAX_AGE);
+  if(entry.updatedAt&&(entry.articles.length===0||current.length)){
+    return {stories:groupNews(current,muted,at),updatedAt:new Date(entry.updatedAt).toISOString(),stale:at-entry.updatedAt>=FRESH,unavailable:false,...(responsive&&entry.pending?{refreshing:true}:{})};
+  }
+  if(responsive&&entry.pending)return {stories:[],updatedAt:null,stale:false,unavailable:false,refreshing:true};
+  return unavailable();
 }

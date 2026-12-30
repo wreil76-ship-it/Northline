@@ -27,10 +27,14 @@ try {
 }finally{await db.close()}
 
 const logPath=join(dir,"requests.log");
-const mock=join(dir,"news-mock.mjs");
+const mock=join(dir,"news-mock.mjs"),controlPath=join(dir,"news-control.json");
+await writeFile(controlPath,JSON.stringify({offsetMs:0,mode:"slow"}));
 await writeFile(mock,[
-  'import {appendFileSync} from "node:fs";',
+  'import {appendFileSync,readFileSync} from "node:fs";',
   'const initial=globalThis.fetch;',
+  'const control=()=>JSON.parse(readFileSync('+JSON.stringify(controlPath)+',"utf8"));',
+  'if(process.env.NEWS_RESPONSIVE_FIXTURE==="1"){const originalNow=Date.now;Date.now=()=>originalNow()+control().offsetMs;}',
+  'const slow=(ms,signal)=>new Promise((resolve,reject)=>{if(signal?.aborted){reject(signal.reason);return;}const timer=setTimeout(resolve,ms);signal?.addEventListener("abort",()=>{clearTimeout(timer);reject(signal.reason)},{once:true});});',
   'const id=n=>"00000000-0000-4000-8000-"+String(n).padStart(12,"0");',
   'const date=new Date().toISOString();',
   'const make=(n,publisher,title,original_url,published_at=date)=>({uuid:id(n),publisher,title,original_url,published_at,description:"DO_NOT_EXPOSE",body:"DO_NOT_EXPOSE",image:"https://fixture.invalid/tracker"});',
@@ -56,6 +60,7 @@ await writeFile(mock,[
   ' const isWorld=url.searchParams.get("topic")==="world",isBroad=!isWorld&&!url.searchParams.has("country"); const offset=Number(url.searchParams.get("offset"));',
   ' if(url.searchParams.get("language")!=="en"||url.searchParams.get("order_by")!=="recent"||(!isWorld&&!isBroad&&url.searchParams.get("country")!=="CA")||![0,10,20,30].includes(offset))throw new Error("unsafe query");',
   ' appendFileSync('+JSON.stringify(logPath)+',isWorld?"world\\n":isBroad?"broad\\n":"canada\\n");',
+  ' if(process.env.NEWS_RESPONSIVE_FIXTURE==="1"&&!isWorld&&!isBroad&&offset===0){if(control().mode==="fail")return Response.json({error:"fixture private response marker"},{status:503});if(control().mode==="slow")await slow(5200,options?.signal);}',
   ' if(process.env.NEWS_RATE_LIMIT_FIXTURE==="1")return Response.json({status:"error"},{status:429,headers:{"Retry-After":"3600"}});',
   ' if(process.env.NEWS_PARTIAL_FIXTURE==="1"&&!isWorld&&offset===10)return Response.json({error:"fixture private response marker"},{status:503});',
   ' const data=offset===0?(isWorld?world:isBroad?broad:ca):[];return Response.json({data:data.map(({uuid,publisher,title,published_at})=>({uuid,publisher,title,published_at})),meta:{returned:data.length}});',
@@ -88,7 +93,91 @@ try{
   await req("ineligible","/api/news?region=canada",403);
   await req("reader","/api/news?region=invalid",400);
   await req("reader","/api/news?region=canada&region=world",400);
-  if(process.env.NEWS_RATE_LIMIT_FIXTURE==="1") {
+  if(process.env.NEWS_RESPONSIVE_FIXTURE==="1") {
+    const short="/api/news?region=canada&wait=short";
+    let context,page;
+    if(process.env.PLAYWRIGHT_DRIVER_PATH){
+      const {chromium}=createRequire(resolve(process.env.PLAYWRIGHT_DRIVER_PATH,"package.json"))("playwright");
+      browser=await chromium.launch({headless:true,args:["--no-sandbox"]});
+      context=await browser.newContext({viewport:{width:390,height:844},isMobile:true,hasTouch:true});
+      await context.addCookies([{name:"nl_session",value:tokens.reader,url:origin}]);
+      await context.route("**/*",r=>new URL(r.request().url()).origin===origin?r.continue():r.abort());
+      page=await context.newPage();await page.goto(origin+"/news");
+      await page.getByText("Checking headlines. This can take a moment…",{exact:true}).waitFor();
+      assert.ok(await page.getByRole("button",{name:"Refresh"}).isDisabled());
+    }
+    const started=performance.now();
+    const [first,other]=await Promise.all([req("reader",short),req("mutedreader",short)]);
+    const elapsedMs=Math.round(performance.now()-started);
+    console.log("NEWS_COLD_WAIT_MS "+elapsedMs);
+    assert.ok(elapsedMs<6000,"bounded cold HTTP wait");
+    for(const item of [first,other]){assert.equal(item.refreshing,true);assert.equal(item.updatedAt,null);assert.equal(item.unavailable,false);}
+    assert.deepEqual((await readFile(logPath,"utf8")).trim().split("\n"),["canada"],"concurrent readers share slow cold fetch");
+    // Old clients still receive the completed legacy response, not progress.
+    const cold=await req("reader","/api/news?region=canada");
+    assert.equal(cold.refreshing,undefined);assert.equal(cold.unavailable,false);assert.equal(cold.stories.length,2);
+    const oldAt=cold.updatedAt;
+    assert.equal((await req("mutedreader",short)).stories.length,1);
+    const freshCalls=(await readFile(logPath,"utf8")).trim().split("\n");
+    assert.deepEqual(freshCalls,["canada","canada","detail-1","detail-2","detail-4","detail-3","detail-5","detail-8"]);
+    if(page){
+      await page.getByText("Similar coverage from 2 outlets").waitFor({timeout:45000});
+      assert.ok(await page.getByRole("button",{name:"Refresh"}).isEnabled());
+    }
+    await writeFile(controlPath,JSON.stringify({offsetMs:16*60_000,mode:"fail"}));
+    const stale=await req("reader",short);
+    assert.equal(stale.stale,true);assert.equal(stale.updatedAt,oldAt);assert.equal(stale.stories.length,2);
+    const settled=await req("reader","/api/news?region=canada");
+    assert.equal(settled.stale,true);assert.equal(settled.updatedAt,oldAt);
+    assert.equal((await req("mutedreader",short)).stories.length,1);
+    for(let i=0;i<4;i++)assert.equal((await req("reader",short)).stale,true);
+    assert.deepEqual((await readFile(logPath,"utf8")).trim().split("\n"),[...freshCalls,"canada"],"failure retry cooldown");
+    if(page){
+      await page.getByRole("button",{name:"Refresh"}).click();
+      await page.getByText(/Showing the last available update/).waitFor();
+      await page.getByRole("button",{name:"🌎 World"}).click();
+      assert.equal(await page.getByRole("link",{name:"Fixture maple festival raises community funds"}).count(),0);
+      await page.getByRole("link",{name:"World fixture election result"}).waitFor({timeout:45000});
+      await page.getByRole("button",{name:"🇨🇦 Canada"}).click();
+      await page.getByText(/Showing the last available update/).waitFor();
+      assert.equal(await page.getByRole("link",{name:"World fixture election result"}).count(),0);
+    }else{
+      const world=await req("reader","/api/news?region=world");
+      assert.ok(world.stories.flatMap(s=>s.articles).some(a=>a.source==="Reuters"));
+      assert.ok(world.stories.flatMap(s=>s.articles).every(a=>a.source!=="CBC News"));
+    }
+    await writeFile(controlPath,JSON.stringify({offsetMs:25*60*60_000,mode:"fail"}));
+    const expired=await req("reader","/api/news?region=canada");
+    assert.equal(expired.unavailable,true);assert.equal(expired.updatedAt,null);assert.deepEqual(expired.stories,[]);
+    const postExpiryCount=(await readFile(logPath,"utf8")).trim().split("\n").length;
+    for(let i=0;i<4;i++)assert.equal((await req("reader",short)).unavailable,true);
+    assert.equal((await readFile(logPath,"utf8")).trim().split("\n").length,postExpiryCount);
+    assert.equal(log.includes("fixture-only-news-key"),false);assert.equal(log.includes("fixture private response marker"),false);
+    if(page){
+      // A same-origin API that never settles its progress response cannot
+      // trap the actual mobile page in an endless automatic loading loop.
+      // No upstream request is made for this deliberately synthetic phase.
+      let progressRequests=0;
+      await page.route("**/api/news?**",async route=>{
+        progressRequests++;
+        await route.fulfill({status:200,contentType:"application/json",body:JSON.stringify({stories:[],updatedAt:null,stale:false,unavailable:false,refreshing:true})});
+      });
+      await page.clock.install();
+      const nextProgress=()=>page.waitForResponse(response=>response.url().includes("/api/news?")&&response.status()===200);
+      let progress=nextProgress();await page.getByRole("button",{name:"Refresh"}).click();await progress;await page.waitForTimeout(80);
+      for(let n=0;n<8;n++){
+        progress=nextProgress();await page.clock.fastForward(5_000);await progress;await page.waitForTimeout(80);
+      }
+      await page.getByText("News is temporarily unavailable. Please check back or refresh.",{exact:true}).waitFor();
+      assert.ok(await page.getByRole("button",{name:"Refresh"}).isEnabled());
+      assert.equal(progressRequests,9);
+      await page.clock.fastForward(10_000);assert.equal(progressRequests,9,"bounded automatic retry count");
+      assert.equal(await page.getByText("Checking headlines. This can take a moment…",{exact:true}).count(),0);
+      assert.equal((await readFile(logPath,"utf8")).trim().split("\n").length,postExpiryCount,"no additional provider calls");
+    }
+    if(context)await context.close();
+    console.log("Responsive news passed: bounded cold wait, shared refresh, legacy contract, stale date, current mute, region isolation, failure cooldown and expiry"+(page?", actual mobile progress/retry and region toggles.":"."));
+  } else if(process.env.NEWS_RATE_LIMIT_FIXTURE==="1") {
     const limited=await req("reader","/api/news?region=canada");
     assert.equal(limited.unavailable,true);
     assert.equal((await req("reader","/api/news?region=world")).unavailable,true);
