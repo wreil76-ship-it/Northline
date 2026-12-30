@@ -102,13 +102,14 @@ export async function removeCommunityGif(viewer:string,id:string,unlist:boolean,
    return {status:200};
  });
 }
-export async function readCommunityGifBytes(viewer:string,id:string,head:boolean,review:boolean,postId:string|null,reportId:string|null,kind:CommunityAssetKind="gif"){
+export async function readCommunityGifBytes(viewer:string,id:string,head:boolean,review:boolean,postId:string|null,reportId:string|null,kind:CommunityAssetKind="gif",browse=false){
  return withTransaction(async query=>{
    await lockChildSafetyHoldGate(query);
    // Review NEVER opens a GIF under child safety referral, hold or quarantine.
    const [m]=await query<{id:string;length:number;bytes:Uint8Array|null}>(`select m.id,octet_length(m.bytes) as length,case when $3 then null else m.bytes end as bytes
     from community_gifs g join media m on m.id=g.media_id join users u on u.id=m.owner_id
     where m.id=$2 and g.kind=$7 and m.community_gif and not m.safety_quarantined and not g.safety_reported and not u.suspended and ${publicAgeSql("u")}
+    and ((not $8) or (${libraryVisible("$1")}))
     and (
       ($4 and $6::uuid is null and m.review_status='pending' and m.owner_id<>$1 and ${pendingReviewable})
       or ($4 and $6::uuid is not null and m.owner_id<>$1 and (${libraryVisible("$1")}) and exists(select 1 from reports r where r.id=$6 and r.community_gif_media_id=m.id and r.category<>'child_safety' and r.status in ('open','reviewing')))
@@ -117,7 +118,7 @@ export async function readCommunityGifBytes(viewer:string,id:string,head:boolean
        select 1 from posts p join users a on a.id=p.author_id where p.id=$5 and p.community_gif_id=m.id and ${postReadable("$1")}
         and ((p.author_id=m.owner_id and (m.review_status='approved' or (m.review_status='pending' and m.owner_id=$1))) or (${libraryVisible("$1")}))
       ))
-    ) for share of m,g,u`,[viewer,id,head,review,postId,reportId,kind]);
+    ) for share of m,g,u`,[viewer,id,head,review,postId,reportId,kind,browse]);
    return m??null;
  });
 }

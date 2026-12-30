@@ -73,7 +73,7 @@ try{
  await req(null,endpoint+'?kind=meme',401);await req('ineligible',endpoint+'?kind=meme',403);
  await upload('invalid',{rights:false,status:400});await upload('invalid',{kind:null,status:400});await upload('invalid',{input:gif(),status:400});
  await upload('private',{listed:true,status:403});const privateId=(await upload('private',{input:jpeg})).id;
- await bytes('private',privateId,'?kind=meme');await bytes('viewer',privateId,'?kind=meme',404);
+ await bytes('private',privateId,'?kind=meme');await bytes('private',privateId,'?kind=meme&browse=1',404);await bytes('viewer',privateId,'?kind=meme',404);
  const id=(await upload('author')).id;
  assert.equal((await req('author',endpoint)).items.length,0);
  assert.equal((await req('author',endpoint+'?kind=meme')).items[0].kind,'meme');
@@ -91,7 +91,7 @@ try{
  await req('viewer','/api/posts',400,'POST',{communityMemeId:id});
  await review('moderator',id,null,404);await review('moderator',id,'meme');
  assert.equal((await search('viewer')).items[0].id,id);assert.deepEqual((await search('viewer',null)).items,[]);
- await bytes('viewer',id,'?kind=meme');await bytes('viewer',id,'',404);await bytes('viewer',id,'?kind=meme',200,'HEAD');
+ await bytes('viewer',id,'?kind=meme');await bytes('viewer',id,'?kind=meme&browse=1');await bytes('viewer',id,'?kind=meme&browse=1&still=1',404);await bytes('viewer',id,'?browse=1',404);await bytes('viewer',id,'',404);await bytes('viewer',id,'?kind=meme',200,'HEAD');
  await req('viewer','/api/posts',400,'POST',{communityGifId:id});await req('viewer','/api/posts',400,'POST',{communityGifId:id,communityMemeId:id});await req('viewer','/api/posts',400,'POST',{mediaId:id});
  const reused=(await req('viewer','/api/posts',201,'POST',{body:'Synthetic reused meme',communityMemeId:id})).post;
  const quote=(await req('viewer','/api/posts',201,'POST',{body:'Synthetic quoted meme',quoteOfId:own.id,communityMemeId:id})).post;
@@ -135,7 +135,16 @@ try{
   await mp.getByLabel('I inspected the complete image (including visible text) and metadata.',{exact:true}).check();
   await mp.getByRole('button',{name:'Approve Meme',exact:true}).click();
   await mp.getByText('Original synthetic picture',{exact:false}).waitFor({state:'detached'});await mod.close();
-  const reader=await context('browserreader'),rp=await reader.newPage();await rp.goto(base);
+  const reader=await context('browserreader'),rp=await reader.newPage();
+  await rp.emulateMedia({reducedMotion:'reduce'});await rp.goto(base+'/community-gifs');
+  await rp.getByRole('button',{name:'Memes',exact:true}).click();
+  await rp.getByText('Original synthetic picture',{exact:true}).first().waitFor();
+  const gridMeme=rp.locator('.gif-grid .panel').filter({hasText:'Original synthetic picture'}).first();
+  await gridMeme.scrollIntoViewIfNeeded();await gridMeme.getByRole('img',{name:'Original synthetic picture'}).waitFor();
+  await rp.waitForFunction(()=>Array.from(document.querySelectorAll('.gif-grid img')).some(img=>img.alt==='Original synthetic picture'&&img.complete&&img.naturalWidth>0&&img.getAttribute('src')?.includes('browse=1&kind=meme')));
+  assert.equal(await gridMeme.getByRole('button',{name:'Preview Original synthetic picture',exact:true}).count(),0);
+  await gridMeme.getByRole('button',{name:'Report this Meme',exact:true}).waitFor();
+  await rp.goto(base);
   await rp.getByRole('textbox',{name:'Write a post',exact:true}).click();await rp.getByRole('button',{name:'GIF',exact:true}).first().click();
   const picker=rp.getByRole('dialog',{name:'GIF picker'});await picker.getByRole('button',{name:'Memes',exact:true}).click();
   await picker.getByRole('button',{name:'Attach Original synthetic picture',exact:true}).click();
@@ -162,7 +171,7 @@ try{
  const reported=(await req('moderator','/api/moderation?category=spam')).reports[0];assert.equal(reported.community_gif_id,null);assert.equal(reported.community_meme_id,id);
  await bytes('moderator',id,'?report='+reported.id+'&kind=meme');await bytes('moderator',id,'?report='+reported.id,404);
  await req('author',endpoint+'/'+id+'?unlist=1&kind=meme',200,'DELETE');
- assert.equal((await search('viewer')).items.some(x=>x.id===id),false);await bytes('viewer',id,'?kind=meme',404);
+ assert.equal((await search('viewer')).items.some(x=>x.id===id),false);await bytes('viewer',id,'?kind=meme',404);await bytes('author',id,'?kind=meme&browse=1',404);
  assert.equal((await req('viewer','/api/posts/'+reused.id)).post.communityMeme??null,null);
  assert.equal((await req('viewer','/api/posts/'+own.id)).post.communityMeme.id,id);await bytes('viewer',id,'?post='+own.id+'&kind=meme');
  await req('author',endpoint+'/'+id+'?kind=meme',200,'DELETE');await bytes('viewer',id,'?post='+own.id+'&kind=meme',404);

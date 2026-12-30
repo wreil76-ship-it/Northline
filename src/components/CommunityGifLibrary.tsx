@@ -63,7 +63,7 @@ function LibraryPane({initialUploader,onSelect,onProvider,onClose,paused=false,k
    {loading?<p role="status">Loading {plural}…</p>:items.length===0?<p className="small muted">No community {plural} found. Contribute one of your own.</p>:null}
    <div className="gif-grid">{items.map(gif=><div key={gif.id} className="panel stack"><strong>{gif.title||upper}</strong>
    {gif.uploadedBy?<button className="ghost small" type="button" onClick={()=>{setUploader(gif.uploadedBy!);void search(query,gif.uploadedBy!);}}>Uploaded by @{gif.uploadedBy}</button>:null}
-   {preview===gif.id?<CommunityGifAttachment gif={gif} initialPlaying/>:<button className="ghost" type="button" onClick={()=>setPreview(gif.id)}>Preview {gif.title}</button>}
+   {!onSelect?<CommunityGifAttachment gif={{...gif,status:"approved"}} browse/>:preview===gif.id?<CommunityGifAttachment gif={gif} initialPlaying/>:<button className="ghost" type="button" onClick={()=>setPreview(gif.id)}>Preview {gif.title}</button>}
    {onSelect?<button type="button" className="primary" onClick={()=>onSelect(gif)}>Attach {gif.title}</button>:null}</div>)}</div></>:<>
    {mine.length===0?<p className="small muted">No uploads.</p>:mine.map(gif=><div className="panel stack" key={gif.id}><strong>{gif.title||upper+" upload"} · {paused?gif.status:gif.status==="pending"?(gif.reviewQueued?"Awaiting review":"Private draft"):gif.status}</strong>{paused&&"createdAt" in gif?<span className="small muted">{new Date(String(gif.createdAt)).toLocaleDateString()}</span>:null}
    {!paused&&gif.status!=="rejected"?(preview===gif.id?<CommunityGifAttachment gif={{...gif,status:gif.status==="approved"?"approved":"pending"}} initialPlaying/>:<button className="ghost" onClick={()=>setPreview(gif.id)}>Preview {upper}</button>):null}

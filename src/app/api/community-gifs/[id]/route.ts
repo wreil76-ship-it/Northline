@@ -1,3 +1,4 @@
+import sharp from "sharp";
 import {isResponse,requireUser} from "@/lib/guard";
 import {error,json,readJson} from "@/lib/http";
 import {hitRateLimit,rateLimitRetryAfter} from "@/lib/rate-limit";
@@ -6,21 +7,24 @@ import {communityGifsEnabled,validCommunityGif,readCommunityGifBytes,removeCommu
 
 type Context={params:Promise<{id:string}>};
 async function bytes(request:Request,context:Context){
- const params=new URL(request.url).searchParams,kind=communityAssetKind(params.get("kind")),report=params.get("report"),review=params.get("review")==="1"||report!==null,post=params.get("post");
+ const params=new URL(request.url).searchParams,kind=communityAssetKind(params.get("kind")),report=params.get("report"),review=params.get("review")==="1"||report!==null,post=params.get("post"),browse=params.get("browse")==="1",still=params.get("still")==="1";
  const session=await requireUser(request,review?{reportReviewer:true}:{});if(isResponse(session))return session;
  const {id}=await context.params;
- if(!kind||!communityGifsEnabled()||!validCommunityGif(id)||(post!==null&&!validCommunityGif(post))||(report!==null&&!validCommunityGif(report)))return error("GIF unavailable.",404);
+ if(!kind||(browse&&(review||post!==null))||(still&&(!browse||kind!=="gif"))||!communityGifsEnabled()||!validCommunityGif(id)||(post!==null&&!validCommunityGif(post))||(report!==null&&!validCommunityGif(report)))return error("GIF unavailable.",404);
  if(await hitRateLimit("community-gif-bytes:"+session.user.id,90,60000))return error("Try again shortly.",429);
- let result=await readCommunityGifBytes(session.user.id,id,true,review,post,report,kind);
+ let result=await readCommunityGifBytes(session.user.id,id,true,review,post,report,kind,browse);
  if(!result)return error("GIF unavailable.",404);
  if(request.method!=="HEAD"){
    // Only authorized requests can consume quota; recheck actual bytes after
    // admission so a new child referral/withdrawal cannot be bypassed while waiting.
    if(await rateLimitRetryAfter([{bucket:(review?"community-gif-review-personal:":"community-gif-personal-daily:")+session.user.id,limit:review?50:100,windowMs:86400000},{bucket:review?"community-gif-review-global-daily":"community-gif-global-daily",limit:review?100:500,windowMs:86400000}]))return error("GIF playback capacity reached for now. Try again later.",429);
-   result=await readCommunityGifBytes(session.user.id,id,false,review,post,report,kind);
+   result=await readCommunityGifBytes(session.user.id,id,false,review,post,report,kind,browse);
    if(!result)return error("GIF unavailable.",404);
  }
- return new Response(result.bytes?new Uint8Array(result.bytes):null,{headers:{"Content-Type":"image/webp","Content-Length":String(result.length),"Cache-Control":"private, no-store, no-transform","X-Content-Type-Options":"nosniff","X-Robots-Tag":"noindex, nofollow, noarchive"}});
+ // Render a bounded first frame only from successfully authorized, normalized GIF bytes.
+ let payload=result.bytes;
+ if(still&&payload){try{payload=await sharp(Buffer.from(payload),{pages:1,limitInputPixels:320*320}).webp({quality:75}).toBuffer();if(payload.byteLength>262144)return error("GIF unavailable.",404);}catch{return error("GIF unavailable.",404);}}
+ return new Response(payload?new Uint8Array(payload):null,{headers:{"Content-Type":"image/webp",...(!still||payload?{"Content-Length":String(payload?.byteLength??result.length)}:{}),"Cache-Control":"private, no-store, no-transform","X-Content-Type-Options":"nosniff","X-Robots-Tag":"noindex, nofollow, noarchive"}});
 }
 export const GET=bytes;
 export const HEAD=bytes;
