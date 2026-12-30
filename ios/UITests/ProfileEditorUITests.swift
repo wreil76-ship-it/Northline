@@ -772,30 +772,58 @@ final class ProfileEditorUITests: XCTestCase {
         guard keyboardOnscreen(), web.frame.maxY <= keyboard.frame.minY + 1,
               close.frame.maxY <= keyboard.frame.minY + 1,
               sameVisiblePlayer("keyboard shown") else { XCTFail("Pinned player was removed, reloaded, covered, or smaller than its original 150pt surface during keyboard presentation."); return }
-        reply.typeText("A synthetic Jukebox reply")
-        // Poll only the delivered accessibility value; do not retap or retype.
-        // Every observation must retain the focused keyboard and pinned player.
+        // Send small non-overlapping segments through the real keyboard,
+        // once each. Give the UIKit delegate and SwiftUI binding a chance to
+        // settle; never replace, replay, re-tap or inject synthetic draft state.
+        func sustainedReplyInputLayout() -> Bool {
+            keyboardOnscreen() && samePlayerDuringFocus() &&
+                !profileChrome.exists && !bottomChrome.exists &&
+                web.frame.maxY <= keyboard.frame.minY + 1 &&
+                close.frame.maxY <= keyboard.frame.minY + 1
+        }
+        let expectedReply = "A synthetic Jukebox reply"
+        let inputSegments = ["A synthetic", " Jukebox", " reply"]
+        var deliveredPrefix = ""
+        for segment in inputSegments {
+            guard sustainedReplyInputLayout(), reply.exists else {
+                layoutEvidence("keyboard or player lost before a typing segment")
+                XCTFail("The original player and focused draft must remain present throughout real input."); return
+            }
+            reply.typeText(segment)
+            deliveredPrefix += segment
+            RunLoop.current.run(until:Date().addingTimeInterval(0.5))
+            guard sustainedReplyInputLayout() else {
+                layoutEvidence("keyboard or player lost after a typing segment")
+                XCTFail("The original player and keyboard must remain visible after every typing segment."); return
+            }
+            print("SYNTHETIC JUKEBOX INPUT expected prefix=\(deliveredPrefix), observed=\(reply.value ?? "<nil>")")
+        }
+        XCTAssertEqual(deliveredPrefix,expectedReply)
+        // Poll the exact delivered accessibility value, never replay input.
         let replyDraftDeadline = Date().addingTimeInterval(20)
         var exactReplyDraft = false
         repeat {
-            guard keyboardOnscreen(), samePlayerDuringFocus(),
-                  !profileChrome.exists, !bottomChrome.exists,
-                  web.frame.maxY <= keyboard.frame.minY + 1,
-                  close.frame.maxY <= keyboard.frame.minY + 1 else {
+            guard sustainedReplyInputLayout() else {
                 layoutEvidence("keyboard or player lost awaiting reply draft")
                 XCTFail("The keyboard and original pinned player must remain visible while observing the typed draft."); return
             }
-            if reply.exists, (reply.value as? String) == "A synthetic Jukebox reply" {
+            if reply.exists, (reply.value as? String) == expectedReply {
                 exactReplyDraft = true
                 break
             }
             RunLoop.current.run(until:Date().addingTimeInterval(0.5))
         } while Date() < replyDraftDeadline
-        guard exactReplyDraft else {
+        if exactReplyDraft {
+            XCTAssertEqual(reply.value as? String,expectedReply,"The actual focused song editor received the draft.")
+        } else {
             layoutEvidence("exact reply draft never observed")
-            XCTFail("The actual focused song editor did not expose the exact typed reply; observed value=\(reply.value ?? "<nil>")"); return
+            let counters=app.staticTexts.matching(NSPredicate(format:"label MATCHES %@", "[0-9]+ / [0-9]+")).allElementsBoundByIndex.map(\.label)
+            print("SYNTHETIC JUKEBOX INPUT focused counters=\(counters)")
+            // Keep the test red for the missing focused value, but continue
+            // the read-only diagnostic through the real scoped Done action.
+            // No partial or incorrect draft can reach Publish below.
+            XCTFail("The actual focused song editor did not expose the exact typed reply; observed value=\(reply.value ?? "<nil>")")
         }
-        XCTAssertEqual(reply.value as? String,"A synthetic Jukebox reply","The actual focused song editor received the draft.")
         guard keyboardOnscreen(),web.frame.maxY <= keyboard.frame.minY + 1,
               close.frame.maxY <= keyboard.frame.minY + 1,
               sameVisiblePlayer("reply typed") else { XCTFail("Pinned player was removed, covered or reloaded while typing the real reply."); return }
@@ -810,11 +838,20 @@ final class ProfileEditorUITests: XCTestCase {
         guard sameVisiblePlayer("keyboard dismissed") else { XCTFail("Pinned player was removed or reloaded after Done typing."); return }
         XCTAssertEqual(player.frame.minY,originalY,accuracy:6)
         guard reply.waitForExistence(timeout:10),reveal(reply,towardTop:true) else { XCTFail("Actual reply editor disappeared after typing."); return }
-        XCTAssertEqual(reply.value as? String,"A synthetic Jukebox reply")
+        let dismissedDraft=reply.value as? String
+        print("SYNTHETIC JUKEBOX INPUT observed after real Done=\(dismissedDraft ?? "<nil>")")
+        XCTAssertEqual(dismissedDraft,expectedReply)
+        guard dismissedDraft == expectedReply else {
+            layoutEvidence("incorrect draft after Done; no publish")
+            return
+        }
         let publish=app.buttons["publish-public-draft"].firstMatch
         guard reveal(publish,towardTop:false) else { XCTFail("The actual Publish action is not reachable in the discussion."); return }
         guard deletionControlVisible(publish, in: app), publish.isEnabled else { XCTFail("Jukebox Full Send is not visibly enabled."); return }
         XCTAssertTrue(player.exists && player.isHittable)
+        guard reply.exists, (reply.value as? String) == expectedReply else {
+            XCTFail("The exact validated draft changed before Publish; do not publish."); return
+        }
         publish.tap()
         let posted=app.staticTexts.containing(NSPredicate(format:"label CONTAINS %@","A synthetic Jukebox reply")).firstMatch
         XCTAssertTrue(posted.waitForExistence(timeout:20))
