@@ -275,6 +275,7 @@ try {
     assert.equal(await page.getByRole("textbox",{name:"Write a post"}).count(),0);
     const publicCaseCard=page.locator("article.post").filter({hasText:"Synthetic public case discussion"});
     await publicCaseCard.waitFor();assert.equal(await page.getByText("Synthetic private case discussion",{exact:true}).count(),0);
+    const caseMenu=publicCaseCard.getByRole("button",{name:"More post actions",exact:true});if(await caseMenu.count())await caseMenu.click();
     await publicCaseCard.getByRole("button",{name:"Report",exact:true}).click();
     await publicCaseCard.locator("select").selectOption("doxxing");
     await publicCaseCard.getByRole("button",{name:"Submit report",exact:true}).click();

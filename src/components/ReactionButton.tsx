@@ -2,15 +2,17 @@
 
 import { useEffect, useId, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { REACTIONS, type Reaction, type ReactionCounts } from "@/lib/reactions";
+import styles from "./PostCard.module.css";
 
 const HOLD_MS = 420;
 const MOVE_THRESHOLD = 10;
 
-export function ReactionButton({ current, total, counts, onReact }: {
+export function ReactionButton({ current, total, counts, onReact, compact=false }: {
   current: Reaction | null;
   total: number;
   counts: ReactionCounts;
   onReact: (reaction: Reaction | null) => Promise<void>;
+  compact?:boolean;
 }) {
   const id = useId();
   const [open, setOpen] = useState(false);
@@ -117,7 +119,11 @@ export function ReactionButton({ current, total, counts, onReact }: {
           void choose(selected ? null : "like");
         }}
       >
-        {selected ? <span aria-hidden="true">{selected.emoji} </span> : "Like "}{total}
+        {selected ? <span aria-hidden="true">{selected.emoji} </span> : compact ? <>
+          <svg className="post-action-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false">
+            <path d="M10 17s-7-4.2-7-9a4 4 0 0 1 7-2.6A4 4 0 0 1 17 8c0 4.8-7 9-7 9Z"/>
+          </svg><span className={styles.actionLabel}>Like</span>
+        </> : "Like "}{total}
       </button>
       <button
         ref={toggle}

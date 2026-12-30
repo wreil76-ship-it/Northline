@@ -1,0 +1,98 @@
+/* Existing global responsive breakpoints continue to select mobile vs desktop.
+   This module only styles the signed-in mobile header, account disclosure and
+   five primary navigation destinations; the desktop rail remains unchanged. */
+.icon { display:block; width:23px; height:23px; flex:none; }
+.tabIcon { position:relative; display:grid; place-items:center; width:26px; height:26px; flex:none; }
+.iconBadge:global(.dm-badge) {
+  display:inline-flex; align-items:center; justify-content:center;
+  position:absolute; top:-4px; inset-inline-start:14px; margin:0;
+  padding:2px 4px; min-width:18px; min-height:17px; font-size:10px; line-height:1;
+  border:1px solid var(--bg-elev); border-radius:999px; white-space:nowrap;
+}
+@media (max-width:760px) {
+  .header:global(.mobile-top) {
+    /* Above the sticky feed title (2), below the existing listening workspace (4) and bottom navigation (5). */
+    position:relative; z-index:3; min-width:0; gap:8px;
+    padding:calc(5px + env(safe-area-inset-top))
+      calc(12px + env(safe-area-inset-right)) 5px
+      calc(12px + env(safe-area-inset-left));
+  }
+  .header .brand:global(.brand) { min-width:44px; min-height:44px; padding:2px 0; gap:8px; }
+  .header .brand strong { white-space:nowrap; }
+  .headerActions { display:flex; align-items:center; gap:8px; flex:none; }
+  .alertLink, .header .accountToggle:global(.mobile-account) {
+    display:inline-flex; position:relative; align-items:center; justify-content:center;
+    min-height:44px; min-width:44px; color:var(--text); background:transparent;
+    border:1px solid transparent; border-radius:12px; padding:4px;
+  }
+  .alertLink[aria-current="page"], .header .accountToggle[aria-expanded="true"] { color:var(--crimson); background:var(--crimson-soft); }
+  .account { display:flex; align-items:center; }
+  .header .accountToggle { gap:3px; }
+  .accountToggle :global(.avatar) { flex:none; }
+  .chevron { display:grid; place-items:center; width:14px; }
+  .chevron .icon { width:14px; height:14px; }
+  .accountToggle[aria-expanded="true"] .chevron .icon { transform:rotate(180deg); }
+  .accountPanel {
+    position:absolute; inset-inline-end:calc(10px + env(safe-area-inset-right));
+    top:calc(100% + 4px); width:min(300px, calc(100vw - 20px - env(safe-area-inset-left) - env(safe-area-inset-right)));
+    max-height:calc(100vh - 146px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
+    max-height:calc(100dvh - 146px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
+    min-height:44px; overflow-y:auto; overscroll-behavior:contain; scrollbar-gutter:stable;
+    padding:6px; background:var(--bg-elev); border:1px solid var(--line); border-radius:16px;
+    box-shadow:var(--shadow); display:flex; flex-direction:column;
+  }
+  .accountPanel[hidden] { display:none; }
+  .accountProfile {
+    display:flex; align-items:center; gap:10px; min-width:0; min-height:52px;
+    padding:7px 9px; border-radius:10px;
+  }
+  .accountProfile :global(.avatar) { flex:none; }
+  .accountProfile > span { min-width:0; flex:1; }
+  .accountProfile strong, .accountProfile small { display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .accountProfile small { color:var(--muted); }
+  .menuGroup { padding:3px 0; border-top:1px solid var(--line); }
+  .menuGroup > a, .menuGroup > button {
+    display:flex; align-items:center; gap:8px; text-align:start; min-width:44px; min-height:44px;
+    width:100%; color:var(--text); background:transparent; border:0; border-radius:9px;
+    padding:7px 10px; overflow-wrap:anywhere;
+  }
+  .menuGroup > a[aria-current="page"], .menuGroup > a:hover, .menuGroup > button:hover, .accountProfile:hover { background:var(--bg-soft); }
+  .menuGroup > button:disabled { opacity:.65; cursor:default; }
+  .menuNotice { margin:6px 10px; font-size:.85rem; color:var(--crimson); }
+  .header a:focus-visible, .header button:focus-visible, .bottomNav > a:focus-visible { outline:2px solid var(--text); outline-offset:-2px; }
+  .bottomNav:global(.mobile-nav) {
+    display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); align-items:stretch;
+    gap:0; padding:4px calc(5px + env(safe-area-inset-right))
+      calc(6px + env(safe-area-inset-bottom)) calc(5px + env(safe-area-inset-left));
+  }
+  .bottomNav:global(.mobile-nav) > a {
+    display:flex; flex-direction:column; align-items:center; justify-content:center; gap:3px;
+    min-width:0; min-height:52px; padding:4px 1px; border-radius:10px;
+    color:var(--muted); font-size:.75rem; line-height:1.15;
+  }
+  .bottomNav:global(.mobile-nav) > a:global(.active) { color:var(--crimson); background:var(--crimson-soft); }
+  .tabLabel { max-width:100%; text-align:center; overflow-wrap:anywhere; }
+  .bottomNav:global(.mobile-nav) .iconBadge:global(.dm-badge) { display:inline-flex; margin:0; }
+}
+@media (max-width:350px) {
+  .header:global(.mobile-top) { padding-inline:calc(8px + env(safe-area-inset-left)) calc(8px + env(safe-area-inset-right)); }
+  .headerActions { gap:5px; }
+  .bottomNav:global(.mobile-nav) > a { font-size:.7rem; }
+}
+
+/* Desktop keeps the established rail and direct profile link. Theme and
+   sign-out live in an inline disclosure so short scrollable rails never clip
+   an absolutely positioned popup and no desktop navigation route is lost. */
+.desktopAccountCard { margin-top:18px; min-width:0; border:1px solid var(--line); border-radius:14px; background:var(--bg-elev); padding:5px; }
+.desktopAccountRow { display:flex; align-items:center; min-width:0; gap:4px; }
+.desktopAccountToggle { display:grid; place-items:center; min-width:44px; min-height:44px; flex:none; padding:3px; background:transparent; border:1px solid transparent; border-radius:10px; }
+.desktopAccountToggle[aria-expanded="true"] { background:var(--crimson-soft); border-color:var(--line); }
+.desktopAccountRow > :global(.mechip) { flex:1; min-width:0; min-height:44px; margin:0; padding:3px; background:transparent; border:0; border-radius:8px; }
+.desktopAccountPanel { display:flex; flex-direction:column; min-width:0; border-top:1px solid var(--line); margin-top:4px; padding-top:4px; }
+.desktopAccountPanel[hidden] { display:none; }
+.desktopAccountPanel > button { display:flex; align-items:center; justify-content:flex-start; gap:5px; min-height:44px; min-width:44px; width:100%; padding:5px 6px; text-align:start; background:transparent; color:var(--text); border:0; border-radius:8px; }
+.desktopAccountPanel > button:hover, .desktopAccountRow > :global(.mechip):hover { background:var(--bg-soft); }
+.desktopAccountPanel > button .icon { width:18px; height:18px; }
+.desktopAccountCard :is(a,button):focus-visible { outline:2px solid var(--text); outline-offset:-2px; }
+.desktopAccountPanel > button:disabled { opacity:.65; cursor:default; }
+.desktopAccountPanel .menuNotice { margin:5px; font-size:.8rem; color:var(--crimson); overflow-wrap:anywhere; }

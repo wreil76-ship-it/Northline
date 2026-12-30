@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { FounderBadge } from "@/components/FounderBadge";
-import { useEffect, useId, useRef, useState, type MouseEvent, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type MouseEvent, type KeyboardEvent, type ReactNode } from "react";
 import { api } from "@/lib/client";
 import { CHILD_SAFETY_REPORT_CATEGORY, CHILD_SAFETY_REPORT_WARNING, REPORT_CATEGORIES } from "@/lib/report-categories";
 import {CommunityGifAttachment,type CommunityGif} from "./CommunityGifAttachment";
@@ -17,7 +17,8 @@ import { PostPhotoGallery,orderedGalleryIds } from "./PostPhotoGallery";
 import { RichText, timeAgo } from "./RichText";
 import {publicLinkText,protectPublicLinks,PUBLIC_LINK_WARNING,PUBLIC_LINK_PLACEHOLDER} from "@/lib/public-link-privacy";
 import { SocialVideoCard } from "./SocialVideoCard";
-import { ContextNoteCard, SuggestContextNote } from "./ContextNote";
+import { ContextNoteCard, ContextNoteSuggestionForm } from "./ContextNote";
+import styles from "./PostCard.module.css";
 import { Composer } from "./Composer";
 import type { PublicContextNote } from "@/lib/context-note-policy";
 import { POST_RETURN_KEY,readCurrentPostReturn,recordPostReturn,clearPostReturn,sameReturnPost,allowedReturnPost,returnScrollTop,type PostReturn,type ReturnFeedTab } from "@/lib/post-return";
@@ -124,6 +125,13 @@ function PostActionIcon({ name }: {name: "boost" | "reply" | "quote" | "bookmark
     strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false"><path d={paths[name]} /></svg>;
 }
 
+function revealControl(element:HTMLElement|null|undefined) {
+  if (!element) return;
+  const rect=element.getBoundingClientRect();
+  const height=window.visualViewport?.height??window.innerHeight;
+  if (rect.top>=height || rect.bottom<=0) element.scrollIntoView({block:"nearest",behavior:"auto"});
+}
+
 export function PostCard({
   post,
   onChange,
@@ -159,9 +167,105 @@ export function PostCard({
   const draft = useRef({ dirty: false, busy: false });
   const [composerBusy, setComposerBusy] = useState(false);
   const replyButton = useRef<HTMLButtonElement>(null);
-  const quoteButton = useRef<HTMLButtonElement>(null);
+  const menuButton = useRef<HTMLButtonElement>(null);
+  const menuRegion = useRef<HTMLDivElement>(null);
+  const menuItems = useRef<HTMLDivElement>(null);
+  const menuId = useId();
+  const noteId = useId();
+  const [menuOpen,setMenuOpen] = useState(false);
+  const [noteOpen,setNoteOpen] = useState(false);
+  const [noteSent,setNoteSent] = useState(false);
+  const reportForm = useRef<HTMLDivElement>(null);
+  const skipCardClick = useRef(false);
+  const canNavigate = !post.hidden && !post.removed;
+  function dismissMenu(restoreFocus=false) {
+    setMenuOpen(false);
+    if (restoreFocus) menuButton.current?.focus({preventScroll:true});
+  }
+  function returnToMore() {
+    window.requestAnimationFrame(()=>{
+      menuButton.current?.focus({preventScroll:true});revealControl(menuButton.current);
+    });
+  }
+  useEffect(()=>{
+    if (!menuOpen) return;
+    const menu=menuItems.current,trigger=menuButton.current;
+    function positionMenu(){
+      if(!menu||!trigger)return;
+      const bounds=trigger.getBoundingClientRect(),height=window.visualViewport?.height??window.innerHeight;
+      const below=Math.max(0,height-bounds.bottom-8),above=Math.max(0,bounds.top-8);
+      const placeAbove=menu.scrollHeight>below&&above>below;
+      menu.dataset.above=String(placeAbove);
+      menu.style.maxHeight=Math.max(52,placeAbove?above:below)+"px";
+    }
+    positionMenu();
+    menu?.querySelector<HTMLButtonElement>("button:not(:disabled)")?.focus({preventScroll:true});
+    window.addEventListener("resize",positionMenu);
+    function outside(event:PointerEvent) {
+      if (!menuRegion.current?.contains(event.target as Node)) {
+        if (cardRef.current?.contains(event.target as Node)) skipCardClick.current=true;
+        setMenuOpen(false);
+      }
+    }
+    document.addEventListener("pointerdown",outside);
+    return ()=>{document.removeEventListener("pointerdown",outside);window.removeEventListener("resize",positionMenu);};
+  },[menuOpen]);
+  useEffect(()=>{
+    if (reporting) {
+      const target=reportForm.current?.querySelector<HTMLSelectElement>("select");
+      target?.focus({preventScroll:true});revealControl(target);
+    }
+  },[reporting]);
+  useEffect(()=>{
+    setMenuOpen(false);setNoteOpen(false);setNoteSent(false);
+  },[post.id,accountId]);
+  function menuKeys(event:KeyboardEvent<HTMLDivElement>) {
+    if (!menuOpen) return;
+    if (event.key==="Escape") {event.preventDefault();event.stopPropagation();dismissMenu(true);return;}
+    if (!["ArrowDown","ArrowUp","Home","End"].includes(event.key)) return;
+    const entries=Array.from(menuItems.current?.querySelectorAll<HTMLButtonElement>("button:not(:disabled)")??[]);
+    if (!entries.length) return;
+    event.preventDefault();
+    const current=entries.indexOf(document.activeElement as HTMLButtonElement);
+    const next=event.key==="Home"?0:event.key==="End"?entries.length-1:
+      event.key==="ArrowDown"?(current+1)%entries.length:(current<=0?entries.length-1:current-1);
+    const item=entries[next];item.focus({preventScroll:true});
+    const menu=menuItems.current;
+    if(menu){
+      const outer=menu.getBoundingClientRect(),inner=item.getBoundingClientRect();
+      if(inner.top<outer.top)menu.scrollTop+=inner.top-outer.top;
+      else if(inner.bottom>outer.bottom)menu.scrollTop+=inner.bottom-outer.bottom;
+    }
+  }
+  function openCard(event:MouseEvent<HTMLElement>) {
+    // A real anchor remains the keyboard/context-menu/new-tab entry point.
+    // Delegate blank-area clicks to it only. Never turn selection, controls,
+    // attachment interactions, forms or a dismissed menu into navigation.
+    if (skipCardClick.current) {skipCardClick.current=false;return;}
+    if (!canNavigate || editing || composeMode || reporting || noteOpen || menuOpen ||
+        repairPreview || event.defaultPrevented || event.button!==0 || event.detail===0 ||
+        event.metaKey || event.ctrlKey || event.shiftKey || event.altKey ||
+        !event.currentTarget.contains(event.target as Node)) return;
+    const target=event.target instanceof Element?event.target:null;
+    if(!target || target.closest('a,button,input,textarea,select,label,form,summary,[role="button"],[role="link"],[contenteditable],video,audio,img,iframe,dialog,[data-post-interactive],.media,.photo-grid,.giphy-media,.social-video-card,.quote,.context-note,.post-action-controls,.inline-reply')) return;
+    const selection=window.getSelection();
+    if(selection&&!selection.isCollapsed)return;
+    postAnchor.current?.click();
+  }
+  async function copyPost() {
+    if(!canNavigate||!post.body.trim())return;
+    try {
+      await navigator.clipboard.writeText(publicLinkText(post.body));
+      setMessage("Post text copied.");
+    } catch {setMessage("Couldn’t copy post text. You can select and copy the text manually.");}
+  }
   const composeSection = useRef<HTMLElement>(null);
   const composeId = useId();
+  useEffect(()=>{
+    if(composeMode!=="quote"||!focusComposer)return;
+    const frame=window.requestAnimationFrame(()=>revealControl(composeSection.current?.querySelector("textarea")));
+    return ()=>window.cancelAnimationFrame(frame);
+  },[composeMode,focusComposer]);
   const [category, setCategory] = useState("doxxing");
   const [details, setDetails] = useState("");
   const [message, setMessage] = useState("");
@@ -233,6 +337,7 @@ export function PostCard({
       onChange?.(result.post);
       setEditing(false);
       setMessage("Post updated.");
+      returnToMore();
     } catch (err) {
       const failure = err as Error & {piiFlags?:string[]};
       setEditError(failure.message);
@@ -300,11 +405,14 @@ export function PostCard({
   }
 
   function closeComposer() {
-    const button = composeMode === "quote" ? quoteButton : replyButton;
+    const button = composeMode === "quote" ? menuButton : replyButton;
     rememberDraft({ dirty: false, busy: false });
     setComposeMode(null);
     setFocusComposer(false);
-    window.requestAnimationFrame(() => button.current?.focus({ preventScroll: true }));
+    window.requestAnimationFrame(() => {
+      button.current?.focus({preventScroll:true});
+      if(composeMode==="quote")revealControl(button.current);
+    });
   }
 
   function posted(result: Post) {
@@ -352,6 +460,7 @@ export function PostCard({
     });
     setReporting(false);
     setMessage("Report sent. You can follow its status in Safety Center.");
+    returnToMore();
   }
 
   if (post.removed) {
@@ -359,7 +468,7 @@ export function PostCard({
   }
 
   return (
-    <article className="post" ref={cardRef}>
+    <article className={`post ${styles.card}${canNavigate?" "+styles.tappable:""}`} ref={cardRef} onPointerDownCapture={()=>{skipCardClick.current=false;}} onClick={openCard}>
       <Avatar
         name={post.author.displayName}
         color={post.author.avatarColor}
@@ -368,25 +477,51 @@ export function PostCard({
       <div className="post-content">
         {post.boostedBy ? <div className="small muted">Boosted by @{post.boostedBy}</div> : null}
         <div className="spread" ref={header}>
-          <div data-campfire-post={trackCampfire ? post.id : undefined}>
+          <div className={styles.identity} data-campfire-post={trackCampfire ? post.id : undefined}>
             <div className="post-author-line">
               <Link href={`/u/${post.author.handle}`}>
                 <h2>{post.author.displayName} <FounderBadge earned={post.author.founderBadge} /></h2>
               </Link>
+              <Link href={`/p/${post.id}`} className={`small muted ${styles.timestamp}`} ref={postAnchor}
+                onClick={event=>rememberThreadReturn(event,"post")} aria-label="Open post thread" title={post.createdAt}>
+                <time dateTime={post.createdAt}>{timeAgo(post.createdAt)}</time>
+              </Link>
               {authorAction}
             </div>
-            <div className="small muted">
-              @{post.author.handle} · {timeAgo(post.createdAt)}
-              {post.province ? ` · ${post.province}` : ""}
-              {post.editedAt ? <span> · Edited</span> : null}
+            <div className={`small muted ${styles.byline}`}>
+              <span>@{post.author.handle}</span>
+              {post.province ? <span>· {post.province}</span> : null}
+              {post.editedAt ? <span>· Edited</span> : null}
             </div>
           </div>
-          <Link href={`/p/${post.id}`} className="small muted" ref={postAnchor} onClick={event=>rememberThreadReturn(event,"post")}>
-            Open
-          </Link>
+          <div className={styles.menuRoot} ref={menuRegion} data-post-interactive
+            onKeyDown={menuKeys} onBlur={event=>{if(event.relatedTarget&&!event.currentTarget.contains(event.relatedTarget))dismissMenu();}}>
+            <button type="button" className={styles.menuTrigger} ref={menuButton}
+              aria-label="More post actions" aria-expanded={menuOpen} aria-controls={menuId}
+              onClick={()=>setMenuOpen(open=>!open)}>
+              <svg viewBox="0 0 24 24" width="22" height="22" fill="currentColor" aria-hidden="true" focusable="false">
+                <circle cx="5" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="19" cy="12" r="1.7"/>
+              </svg>
+            </button>
+            <div id={menuId} ref={menuItems} className={styles.menu} role="group" aria-label="More post actions" hidden={!menuOpen}>
+              {canComposeInline?<button type="button" aria-label="Quote" aria-expanded={composeMode==="quote"}
+                aria-controls={composeMode==="quote"?composeId:undefined} disabled={composerBusy}
+                onClick={()=>{dismissMenu(true);startCompose("quote");}}><PostActionIcon name="quote"/> Quote</button>:null}
+              {canNavigate&&post.body.trim()?<button type="button" onClick={()=>{dismissMenu(true);void copyPost();}}>Copy post</button>:null}
+              <button type="button" aria-label="Report" aria-expanded={reporting} aria-controls={reporting?reportId:undefined}
+                onClick={()=>{dismissMenu(true);setReporting(v=>!v);}}><PostActionIcon name="report"/> Report</button>
+              {post.canSuggestNote&&canNavigate&&!noteSent?<button type="button" aria-label="Suggest a Context Note"
+                aria-expanded={noteOpen} aria-controls={noteOpen?noteId:undefined}
+                onClick={()=>{dismissMenu(true);setNoteOpen(v=>!v);}}>Suggest a Context Note</button>:null}
+              {canEdit&&!editing?<button type="button" disabled={composerBusy}
+                onClick={()=>{dismissMenu(true);openEditor();}}>Edit post</button>:null}
+              {canDelete?<button type="button" className={styles.deleteAction} disabled={deleting||composerBusy||editing}
+                onClick={()=>{dismissMenu(true);void deletePost();}}>{deleting?"Deleting…":"Delete post"}</button>:null}
+            </div>
+          </div>
         </div>
         {post.cabinId && post.cabinName && !post.hidden ? <Link href={`/cabins/${encodeURIComponent(post.cabinId)}`} className="badge">🛖 {post.cabinName}</Link> : null}
-        {editing ? <section className="stack" aria-label="Edit post">
+        {editing ? <section className="stack" data-post-interactive aria-label="Edit post">
           <label className="stack">Edit post text
             <textarea className="field" autoFocus maxLength={2000} value={editBody} disabled={editSaving || !canEdit}
               onChange={e => {setEditBody(e.target.value);setConfirmEditPii(false);setEditError("");}} />
@@ -397,10 +532,10 @@ export function PostCard({
           {editError ? <p role="alert" className="small error">{editError}</p> : null}
           <div className="row">
             <button type="button" className="primary" disabled={!canEdit || editSaving || editBody.length>2000 || protectPublicLinks(editBody).blocked} onClick={() => void saveEdit()}>{editSaving ? "Saving…" : confirmEditPii ? "Confirm and save" : "Save changes"}</button>
-            <button type="button" className="ghost" disabled={editSaving} onClick={() => setEditing(false)}>Cancel</button>
+            <button type="button" className="ghost" disabled={editSaving} onClick={() => {setEditing(false);returnToMore();}}>Cancel</button>
           </div>
         </section> : <p><RichText text={publicLinkText(post.body)} /></p>}
-        {canRepair ? <section className="small" aria-label="Repair hidden link">
+        {canRepair ? <section className="small" data-post-interactive aria-label="Repair hidden link">
           {repairPreview ? <>
             <p>Verified public address: <span style={{overflowWrap:"anywhere"}}>{repairPreview.url}</span></p>
             <p>Confirm to replace only this hidden link. Your post, original date, likes and replies stay intact.</p>
@@ -469,47 +604,32 @@ export function PostCard({
       </div>
       <div className="post-action-controls">
         <div className="actions" role="group" aria-label="Post actions">
-          <div className="post-action-primary" role="group" aria-label="Interact with this post">
-            {!post.removed ? (
-              <ReactionButton
-                current={post.reaction}
-                total={post.likeCount}
-                counts={post.reactionCounts}
-                onReact={(reaction) => react("reaction", reaction)}
-              />
-            ) : null}
-            <button type="button" className={post.boosted ? "on" : ""} aria-pressed={post.boosted} onClick={() => react("boost")}>
-              <PostActionIcon name="boost" /> <span>Boost {post.boostCount}</span>
+          <div className={`post-action-primary ${styles.actionRow}`} role="group" aria-label="Interact with this post">
+            {canComposeInline ? <button type="button" ref={replyButton} aria-expanded={composeMode === "reply"} disabled={composerBusy}
+              aria-label={`Reply ${post.replyCount}`} aria-controls={composeMode === "reply" ? composeId : undefined} onClick={() => startCompose("reply")}>
+              <PostActionIcon name="reply" /> <span className={styles.actionLabel}>Reply</span> <span>{post.replyCount}</span>
+            </button> : null}
+            <button type="button" className={post.boosted ? "on" : ""} aria-pressed={post.boosted}
+              aria-label={`Repost ${post.boostCount}`} onClick={() => react("boost")}>
+              <PostActionIcon name="boost" /> <span className={styles.actionLabel}>Repost</span> <span>{post.boostCount}</span>
             </button>
-            {canComposeInline ? <>
-              <button type="button" ref={replyButton} aria-expanded={composeMode === "reply"} disabled={composerBusy}
-                aria-controls={composeMode === "reply" ? composeId : undefined} onClick={() => startCompose("reply")}>
-                <PostActionIcon name="reply" /> <span>Reply {post.replyCount}</span>
-              </button>
-              <button type="button" ref={quoteButton} aria-expanded={composeMode === "quote"} disabled={composerBusy}
-                aria-controls={composeMode === "quote" ? composeId : undefined} onClick={() => startCompose("quote")}>
-                <PostActionIcon name="quote" /> <span>Quote</span>
-              </button>
-            </> : null}
-          </div>
-          <div className="post-action-secondary" role="group" aria-label="Save and safety actions">
-            <button type="button" className={post.bookmarked ? "on" : ""} aria-pressed={post.bookmarked} onClick={() => react("bookmark")}>
-              <PostActionIcon name="bookmark" /> <span>Bookmark</span>
+            {!post.removed ? <ReactionButton
+                current={post.reaction} total={post.likeCount} counts={post.reactionCounts}
+                onReact={(reaction) => react("reaction", reaction)} compact
+              /> : null}
+            <button type="button" className={post.bookmarked ? "on" : ""} aria-pressed={post.bookmarked}
+              aria-label="Bookmark" onClick={() => react("bookmark")}>
+              <PostActionIcon name="bookmark" /> <span className={styles.actionLabel}>Bookmark</span>
             </button>
-            <button type="button" onClick={() => setReporting((v) => !v)} aria-expanded={reporting} aria-controls={reporting ? reportId : undefined}>
-              <PostActionIcon name="report" /> <span>Report</span>
-            </button>
-            {post.canSuggestNote && !post.hidden && !post.removed ? <SuggestContextNote key={post.id} postId={post.id} /> : null}
             {!post.removed && !post.hidden ? <span className="small muted post-view-count" title="One view per signed-in account, excluding the author">
               {count.toLocaleString()} {count === 1 ? "view" : "views"}
             </span> : null}
-            {canEdit && !editing ? <button type="button" disabled={composerBusy} onClick={openEditor}>Edit post</button> : null}
-            {canDelete ? <button type="button" className="post-delete" disabled={deleting || composerBusy || editing}
-              onClick={() => void deletePost()}>{deleting ? "Deleting…" : "Delete post"}</button> : null}
           </div>
         </div>
+        {post.canSuggestNote&&canNavigate?<ContextNoteSuggestionForm key={`${accountId}:${post.id}`} postId={post.id} id={noteId} expanded={noteOpen}
+          onClose={()=>{setNoteOpen(false);returnToMore();}} onSent={()=>{setNoteOpen(false);setNoteSent(true);returnToMore();}}/>:null}
         {reporting ? (
-          <div id={reportId} className="stack post-report-form" style={{ marginTop: 6 }} role="group" aria-label="Report post">
+          <div id={reportId} ref={reportForm} className="stack post-report-form" style={{ marginTop: 6 }} role="group" aria-label="Report post">
             <select className="field" aria-label="Report category" value={category} onChange={(e) => setCategory(e.target.value)}>
               {REPORT_CATEGORIES.map(([value, label]) => (
                 <option key={value} value={value}>
@@ -525,7 +645,7 @@ export function PostCard({
           </div>
         ) : null}
         {deleteError ? <p className="small error" role="alert">{deleteError}</p> : null}
-        {message ? <p className="small ok">{message}</p> : null}
+        {message ? <p className="small ok" role="status">{message}</p> : null}
         {composeStatus ? <p className="small ok" role="status">{composeStatus}{quoteLink ? <> <Link href={`/p/${quoteLink}`}>Open your quote</Link></> : null}</p> : null}
       </div>
       {composeMode && canComposeInline && me ? (

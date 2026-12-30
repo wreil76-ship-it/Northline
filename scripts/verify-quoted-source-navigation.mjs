@@ -71,12 +71,12 @@ const delay=ms=>new Promise(done=>setTimeout(done,ms));
 let browser;
 try{
   let healthy=false;for(let n=0;n<100;n++){try{healthy=(await fetch(base+"/api/health")).ok;if(healthy)break;}catch{}await delay(200);}assert.ok(healthy);
-  browser=await chromium.launch({headless:true,args:["--no-sandbox"]});
+  browser=await chromium.launch({headless:true,args:["--no-sandbox"],executablePath:process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE??process.env.CHROMIUM_EXECUTABLE_PATH});
   const context=await browser.newContext({viewport:{width:390,height:844},isMobile:true,hasTouch:true,deviceScaleFactor:1});
   await context.addCookies([{name:"nl_session",value:tokens.viewer,url:base}]);
   await context.route("**/*",r=>new URL(r.request().url()).origin===base?r.continue():r.abort());
   const page=await context.newPage();
-  function card(key){return page.locator("article.post").filter({has:page.locator('a[href="/p/'+posts[key]+'"]').filter({hasText:/^Open$/})});}
+  function card(key){return page.locator("article.post").filter({has:page.locator('a[href="/p/'+posts[key]+'"][aria-label="Open post thread"],a[href="/p/'+posts[key]+'"]:text-is("Open")')});}
   const quoted=card("wrapper").locator(".quote").first();
   function openOriginal(key,handle){return card(key).getByRole("link",{name:"Open original post by @"+handle,exact:true});}
   await page.goto(base);await card("wrapper").waitFor({timeout:30000});
@@ -127,16 +127,21 @@ try{
     // Regular Open: real browser Back from a deep, freshly paginated feed.
     await page.goto(base);await card("wrapper").waitFor();
     await page.getByRole("button",{name:"Load more posts",exact:true}).click();
-    const deep=card("deep").getByRole("link",{name:"Open",exact:true});
+    const deep=card("deep").getByRole("link",{name:/^Open(?: post thread)?$/});
     await deep.waitFor({timeout:30000});await deep.scrollIntoViewIfNeeded();
     const deepTop=await deep.evaluate(el=>el.getBoundingClientRect().top);
     assert.ok(await page.evaluate(()=>window.scrollY)>0,"deep normal Open must start away from feed top");
-    await deep.click();await page.waitForURL(base+"/p/"+posts.deep);
+    if(await deep.getAttribute("aria-label")==="Open post thread"){
+      // Click ordinary text (not the timestamp) and verify the same history
+      // restoration marker/anchor as the explicit accessible link.
+      await card("deep").getByText("Deep normal conversation fixture",{exact:true}).click();
+    }else await deep.click();
+    await page.waitForURL(base+"/p/"+posts.deep);
     await page.getByText("Deep normal conversation fixture",{exact:true}).first().waitFor();
     await page.goBack();await page.waitForURL(base+"/");
     await deep.waitFor({timeout:30000});
     await page.waitForFunction(({id,top})=>{
-      const link=[...document.querySelectorAll("article.post a")].find(el=>el.getAttribute("href")==="/p/"+id&&el.textContent.trim()==="Open");
+      const link=[...document.querySelectorAll("article.post a")].find(el=>el.getAttribute("href")==="/p/"+id&&(el.getAttribute("aria-label")==="Open post thread"||el.textContent.trim()==="Open"));
       return link&&Math.abs(link.getBoundingClientRect().top-top)<=12;
     },{id:posts.deep,top:deepTop},{timeout:15000});
     await page.waitForFunction(()=>!window.history.state?.giverQuoteReturn,{},{timeout:10000});

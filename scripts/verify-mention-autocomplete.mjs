@@ -120,6 +120,7 @@ try {
   const postedReply = await replyResponse; assert.equal(postedReply.status(),201);
   assert.equal((await postedReply.json()).post.replyToId,rootID);
 
+  const moreOriginal=original.getByRole("button",{name:"More post actions",exact:true});if(await moreOriginal.count())await moreOriginal.click();
   await original.getByRole("button",{name:"Quote",exact:true}).click();
   const quote = page.getByRole("textbox",{name:"Write a quote",exact:true});
   await quote.fill("Quote for @targetapp");
