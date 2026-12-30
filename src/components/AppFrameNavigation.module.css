@@ -11,7 +11,8 @@
 }
 @media (max-width:760px) {
   .header:global(.mobile-top) {
-    position:relative; z-index:6; min-width:0; gap:8px;
+    /* Above the sticky feed title (2), below the existing listening workspace (4) and bottom navigation (5). */
+    position:relative; z-index:3; min-width:0; gap:8px;
     padding:calc(5px + env(safe-area-inset-top))
       calc(12px + env(safe-area-inset-right)) 5px
       calc(12px + env(safe-area-inset-left));

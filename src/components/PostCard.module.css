@@ -4,8 +4,8 @@
 .card :global(.spread) { align-items: flex-start; gap: 4px; }
 .identity { min-width: 0; flex: 1; }
 .byline { display: flex; align-items: center; flex-wrap: wrap; gap: 0 3px; overflow-wrap: anywhere; min-width: 0; }
-.timestamp {
-  display: inline-flex; align-items: center; justify-content: center;
+.card :global(.post-author-line) .timestamp {
+  display: inline-flex; flex: 0 0 auto; align-items: center; justify-content: center;
   min-width: 44px; min-height: 44px; padding: 0 3px; border-radius: 7px;
   color: inherit; white-space: nowrap;
 }
