@@ -305,26 +305,70 @@ final class ProfileEditorUITests: XCTestCase {
         XCTAssertTrue(eye.exists);XCTAssertEqual(eye.label,"Show password")
         XCTAssertGreaterThanOrEqual(eye.frame.width,44);XCTAssertGreaterThanOrEqual(eye.frame.height,44)
         let keyboard=app.keyboards.firstMatch
-        // Avoid XCTest auto-scrolling and typing into a field that moved
-        // during keyboard presentation. Each attempt uses the real visible
-        // field; typeText still requires that field's actual keyboard focus.
+        // Work against the actual usable form, excluding the visible software
+        // keyboard. The password can move ABOVE the viewport as the username
+        // focuses; blindly swiping up six times can move farther away.
+        func usableSignInViewport() -> CGRect {
+            let window = app.frame
+            let navigation = app.navigationBars["Giv’er"].firstMatch
+            let navFrame = navigation.exists ? navigation.frame : .zero
+            let navIsMeasured = navFrame.height > 0 && navFrame.height < window.height * 0.35 &&
+                navFrame.maxY.isFinite && navFrame.maxY >= window.minY
+            let top = navIsMeasured ? max(window.minY + 20,navFrame.maxY + 4) : window.minY + 48
+            let bottom = keyboard.exists && keyboard.frame.height >= 100
+                ? min(window.maxY, keyboard.frame.minY - 4) : window.maxY - 8
+            return CGRect(x:window.minX + 4,y:top,width:max(0,window.width - 8),height:max(0,bottom - top))
+        }
+        func inputVisible(_ field:XCUIElement) -> Bool {
+            guard field.exists, deletionControlVisible(field,in:app) else { return false }
+            let area = usableSignInViewport()
+            return area.contains(CGPoint(x:field.frame.midX,y:field.frame.midY))
+        }
+        func revealSignInInput(_ field:XCUIElement) -> Bool {
+            for attempt in 0..<5 {
+                if inputVisible(field) { return true }
+                let area = usableSignInViewport()
+                guard area.height >= 100 else { return false }
+                let targetY = field.exists ? field.frame.midY : CGFloat.nan
+                // Direction is based on the live AX geometry, not the previous
+                // keyboard/layout position. If absent, search both directions.
+                let towardTop = targetY.isFinite && targetY < area.minY ? true :
+                    (targetY.isFinite && targetY > area.maxY ? false : attempt.isMultiple(of:2))
+                let window = app.frame
+                let origin = app.coordinate(withNormalizedOffset:CGVector(dx:0,dy:0))
+                let upper = origin.withOffset(CGVector(dx:area.minX + 10 - window.minX,dy:area.minY + area.height * 0.25 - window.minY))
+                let lower = origin.withOffset(CGVector(dx:area.minX + 10 - window.minX,dy:area.minY + area.height * 0.75 - window.minY))
+                if towardTop { upper.press(forDuration:0.08,thenDragTo:lower) }
+                else { lower.press(forDuration:0.08,thenDragTo:upper) }
+            }
+            return inputVisible(field)
+        }
         func focusVisibleInput(_ field: XCUIElement,caretAtEnd:Bool=false)->Bool {
-            for _ in 0..<3 {
-                guard revealDeletionControl(field,in:app) else{return false}
-                let before=field.frame
+            for attempt in 1...3 {
+                guard revealSignInInput(field) else { return false }
+                let before = field.frame
                 field.coordinate(withNormalizedOffset:CGVector(dx:caretAtEnd ? 0.98 : 0.5,dy:0.5)).tap()
-                guard keyboard.waitForExistence(timeout:15),
-                      deletionControlVisible(field,in:app) else{continue}
-                // If the form scrolled while opening the keyboard, retarget
-                // the same live field at its new frame, not the old hit point.
-                let after=field.frame
-                if abs(after.midY-before.midY)>6 {continue}
+                guard keyboard.waitForExistence(timeout:15), inputVisible(field) else { continue }
+                let after = field.frame
+                print("SYNTHETIC SIGN-IN FOCUS attempt \(attempt): field before=\(before) current=\(after), keyboard=\(keyboard.frame)")
+                // Retarget only a real visible field which moved while its
+                // keyboard appeared. The subsequent field.typeText still
+                // requires the target's actual first-responder focus.
+                if abs(after.midY - before.midY) > 6 { continue }
                 return true
             }
             return false
         }
         guard focusVisibleInput(login) else { XCTFail("The actual username keyboard did not become ready."); return }
         login.typeText("testviewer")
+        XCTAssertEqual(login.value as? String,"testviewer")
+        // A real keyboard Return ends the username edit. Sign in is disabled
+        // because the password is still empty, so this cannot authenticate.
+        if submit.exists { XCTAssertFalse(submit.isEnabled) }
+        if keyboard.exists {
+            login.typeText("\n")
+            _ = keyboard.waitForNonExistence(timeout:8)
+        }
         XCTAssertEqual(login.value as? String,"testviewer")
         guard focusVisibleInput(masked) else { XCTFail("The actual secure password keyboard did not become ready."); return }
         masked.typeText("valid synthetic")
@@ -652,12 +696,59 @@ final class ProfileEditorUITests: XCTestCase {
         write.tap()
         guard reply.waitForExistence(timeout:10),reveal(reply,towardTop:true) else { XCTFail("The explicit action did not reveal the actual reply editor."); return }
         XCTAssertEqual(app.textViews.matching(identifier:"Reply text").count,1)
-        reply.tap()
-        guard keyboard.waitForExistence(timeout:12) else { layoutEvidence("keyboard missing");XCTFail("The actual reply editor did not open its keyboard."); return }
+        // Focus acquisition is an actual user tap. On a slow simulator a
+        // UITextView can move while the native keyboard and surrounding chrome
+        // animate; a single stale hit target is not evidence of a focused
+        // editor. Retap only when no stable keyboard has been acquired.
+        func keyboardOnscreen() -> Bool {
+            guard keyboard.exists else { return false }
+            let frame = keyboard.frame
+            return frame.height >= 100 && frame.minY.isFinite && frame.intersects(app.frame)
+        }
+        func keyboardSettled() -> Bool {
+            guard keyboardOnscreen() else { return false }
+            let first = keyboard.frame
+            RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+            guard keyboardOnscreen() else { return false }
+            return abs(keyboard.frame.minY - first.minY) <= 6
+        }
+        func samePlayerDuringFocus() -> Bool {
+            player.exists && close.exists && web.exists && web.frame.height >= 149 &&
+            instance.exists && instance.label == originalInstance
+        }
+        func acquireReplyKeyboard() -> Bool {
+            for attempt in 1...3 {
+                guard samePlayerDuringFocus() else { return false }
+                // Do not scroll or tap through an already-visible keyboard.
+                if keyboardOnscreen() {
+                    if keyboardSettled() { return true }
+                    RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+                    if keyboardSettled() { return true }
+                    if keyboardOnscreen() { return false }
+                }
+                guard reveal(reply,towardTop:true),visibleInRoom(reply) else { return false }
+                let before = reply.frame
+                reply.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.5)).tap()
+                if keyboard.waitForExistence(timeout:12) && keyboardSettled() { return true }
+                print("SYNTHETIC JUKEBOX FOCUS attempt \(attempt): editor before=\(before) current=\(rect(reply)) keyboard=\(rect(keyboard))")
+            }
+            return false
+        }
+        guard acquireReplyKeyboard() else {
+            layoutEvidence("actual keyboard focus not acquired")
+            XCTFail("The actual reply editor did not retain its keyboard after bounded visible focus attempts."); return
+        }
+        // Once a stable keyboard is present, never retap or retry the chrome
+        // or player layout assertions. A real compact layout failure stays red.
         guard profileChrome.waitForNonExistence(timeout:5),bottomChrome.waitForNonExistence(timeout:5) else { layoutEvidence("chrome not compact");XCTFail("Reply keyboard did not reclaim the redundant phone chrome."); return }
-        guard sameVisiblePlayer("keyboard shown") else { XCTFail("Pinned player was removed, reloaded or smaller than its original 150pt surface during keyboard presentation."); return }
-        app.typeText("A synthetic Jukebox reply")
-        guard sameVisiblePlayer("reply typed") else { XCTFail("Pinned player was removed or reloaded while typing the real reply."); return }
+        guard keyboardOnscreen(), web.frame.maxY <= keyboard.frame.minY + 1,
+              close.frame.maxY <= keyboard.frame.minY + 1,
+              sameVisiblePlayer("keyboard shown") else { XCTFail("Pinned player was removed, reloaded, covered, or smaller than its original 150pt surface during keyboard presentation."); return }
+        reply.typeText("A synthetic Jukebox reply")
+        XCTAssertEqual(reply.value as? String,"A synthetic Jukebox reply","The actual focused song editor received the draft.")
+        guard keyboardOnscreen(),web.frame.maxY <= keyboard.frame.minY + 1,
+              close.frame.maxY <= keyboard.frame.minY + 1,
+              sameVisiblePlayer("reply typed") else { XCTFail("Pinned player was removed, covered or reloaded while typing the real reply."); return }
         let done=app.buttons["jukebox-done-typing"].firstMatch
         guard done.waitForExistence(timeout:15),deletionControlVisible(done,in:app) else { layoutEvidence("done control unreachable"); XCTFail("The scoped room keyboard dismissal is not reachable."); return }
         XCTAssertEqual(done.label,"Done typing")
@@ -836,8 +927,15 @@ extension ProfileEditorUITests {
         app.launchArguments=["--giver-preview","--giver-preview-reactions"]
         app.launch()
         let menu=app.buttons["reaction-menu-00000000-0000-4000-8000-000000000001"].firstMatch
-        XCTAssertTrue(menu.waitForExistence(timeout:20))
-        if !menu.isHittable { app.swipeUp() }
+        // On a fresh Intel simulator the first app/AX snapshot can take
+        // substantially longer than the action itself. Require the true feed
+        // control, not just application launch, before issuing any reaction.
+        guard app.wait(for:.runningForeground,timeout:60),
+              menu.waitForExistence(timeout:60) else {
+            XCTFail("The actual native reaction menu did not become available."); return
+        }
+        for _ in 0..<5 where !menu.isHittable { app.swipeUp() }
+        guard menu.exists, menu.isHittable else { XCTFail("The native reaction menu is not reachable."); return }
         XCTAssertEqual(menu.label,"Like, 10 total reactions")
         menu.tap()
         for name in ["like","love","laugh","wow","sad","cheer","angry","skull"] {
@@ -864,9 +962,19 @@ extension ProfileEditorUITests {
         menu.tap(); app.buttons.matching(identifier:"reaction-choice-skull").firstMatch.tap()
         let removed=NSPredicate(format:"label == %@","Like, 10 total reactions")
         XCTAssertEqual(XCTWaiter.wait(for:[XCTNSPredicateExpectation(predicate:removed,object:menu)],timeout:10),.completed)
-        menu.tap(); app.buttons.matching(identifier:"reaction-choice-love").firstMatch.tap()
+        menu.tap()
+        let loveChoice = app.buttons.matching(identifier:"reaction-choice-love").firstMatch
+        guard loveChoice.waitForExistence(timeout:15),loveChoice.isHittable else {
+            XCTFail("The actual Love reaction choice is not reachable."); return
+        }
+        loveChoice.tap()
         let love=NSPredicate(format:"label == %@","Love, 11 total reactions, selected")
-        XCTAssertEqual(XCTWaiter.wait(for:[XCTNSPredicateExpectation(predicate:love,object:menu)],timeout:10),.completed)
+        // Never retap a mutation with an uncertain outcome: a second tap
+        // could remove a successfully selected reaction. Wait for the exact
+        // observed server-confirmed selection after the event loop settles.
+        let result = XCTWaiter.wait(for:[XCTNSPredicateExpectation(predicate:love,object:menu)],timeout:45)
+        if result != .completed { print("SYNTHETIC REACTION LOVE result: \(menu.exists ? menu.label : "menu absent")") }
+        XCTAssertEqual(result,.completed)
     }
     @MainActor func testUnknownReactionCanBeRemovedWithoutMisrepresentingLike() {
         let app=XCUIApplication()

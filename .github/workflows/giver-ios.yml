@@ -165,13 +165,16 @@ jobs:
             tests: >-
               testAccountDeletionRequiresPasswordAndConfirmation
           - shard: playback-navigation
-            count: 5
+            count: 4
             tests: >-
               testCopyPostLinkInFeedThreadAndReplyUsesLocalClipboard
-              testJukeboxManualApplePlayerStaysVisibleWithDiscussionAndPresence
               testSyntheticPlayingVideoCanScrollAwayWithoutJumpingBack
               testTikTokRemainsOffWithMetaConsentAndCanLoadManually
               testCanonicalFacebookCardLoadsClosesAndKeepsFallback
+          - shard: jukebox-keyboard
+            count: 1
+            tests: >-
+              testJukeboxManualApplePlayerStaysVisibleWithDiscussionAndPresence
           - shard: privacy-safety
             count: 7
             tests: >-
@@ -182,16 +185,22 @@ jobs:
               testNewPostRequiresExplicitPiiConfirmation
               testAuthorCanRepairHiddenLinkOnlyAfterConsentAndReview
               testOpaqueViewerNeverRendersPlayerEvenWithPriorConsent
-          - shard: account-reactions-gallery
-            count: 7
+          - shard: account-gallery
+            count: 5
             tests: >-
-              testSignInEyeRetainsInputAndMasksBeforeAuthentication
-              testEightReactionChoicesPersistAndToggleOnNativeFeed
+              testFacebookAlternateIsExplicitAndTimeoutKeepsFallbackControls
               testUnknownReactionCanBeRemovedWithoutMisrepresentingLike
               testOldServerReactionRejectionDoesNotChangeSelection
               testFourPhotoGalleryStartsAtTappedIndexAndKeepsFeedPosition
-              testFacebookAlternateIsExplicitAndTimeoutKeepsFallbackControls
               testOwnProfileOpensEditorAndUpdatesName
+          - shard: eight-reactions
+            count: 1
+            tests: >-
+              testEightReactionChoicesPersistAndToggleOnNativeFeed
+          - shard: sign-in-eye
+            count: 1
+            tests: >-
+              testSignInEyeRetainsInputAndMasksBeforeAuthentication
     runs-on: macos-26-intel
     timeout-minutes: 110
     env:
@@ -528,7 +537,7 @@ jobs:
               methods.extend(names)
           phone=re.findall(r"@MainActor func (test\w+)",Path("ios/UITests/ProfileEditorUITests.swift").read_text())
           pad=re.findall(r"@MainActor func (test\w+)",Path("ios/UITests/IPadLayoutUITests.swift").read_text())
-          assert len(cohorts)==4 and len(methods)==20 and len(phone)==20 and Counter(methods)==Counter(phone), (methods,phone)
+          assert len(cohorts)==7 and len(methods)==20 and len(phone)==20 and Counter(methods)==Counter(phone), (methods,phone)
           assert len(pad)==5 and methods.count("testAccountDeletionRequiresPasswordAndConfirmation")==1
           tablet=workflow.split("  ipad_ui:\n",1)[1].split("  ipad_deletion:\n",1)[0]
           deletion=workflow.split("  ipad_deletion:\n",1)[1].split("  simulator:\n",1)[0]
