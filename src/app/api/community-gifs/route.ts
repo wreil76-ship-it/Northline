@@ -10,6 +10,7 @@ export async function GET(request:Request){
  const enabled=communityGifsEnabled();
  return json({enabled,items:await ownCommunityGifs(session.user.id,!enabled)});
 }
+const uploadAdmission=globalThis as unknown as {giverCommunityGifUploadActive?:boolean};
 export async function POST(request:Request){
  const session=await requireUser(request,{mutate:true});if(isResponse(session))return session;
  if(!communityGifsEnabled())return error("Community GIFs are not enabled.",404);
@@ -21,7 +22,11 @@ export async function POST(request:Request){
    return json({items:await searchCommunityGifs(session.user.id,term,handle)});
  }
  if(await hitRateLimit("community-gif-upload:"+session.user.id,3,60000))return error("Try uploading again shortly.",429);
- const input=await readBodyLimited(request,L.inputBytes+16384);if(!input)return error("GIFs must be 2 MB or smaller.",413);
+ // Fail fast before multipart buffering or decoding; no queue of large requests.
+ if(uploadAdmission.giverCommunityGifUploadActive)return error("Another GIF is processing. Try again in a moment.",429);
+ uploadAdmission.giverCommunityGifUploadActive=true;
+ try {
+ const input=await readBodyLimited(request,L.inputBytes+16384,30000);if(!input)return error("GIFs must be 4 MiB or smaller and uploads must complete within 30 seconds.",413);
  const form=await new Request(request.url,{method:"POST",headers:{"content-type":request.headers.get("content-type")??""},body:new Uint8Array(input)}).formData().catch(()=>null);
  const file=form?.get("file"),listed=form?.get("contribute")==="true",credit=form?.get("credit")==="true";
  if(!(file instanceof File)||file.size>L.inputBytes||form?.get("rights")!=="true")return error("Choose your own GIF and confirm sharing rights.",400);
@@ -30,4 +35,5 @@ export async function POST(request:Request){
  if(!labels)return error("Use a short descriptive title and up to five word tags, without contact information or links.",400);
  const result=await uploadCommunityGif(session.user.id,Buffer.from(await file.arrayBuffer()),{listed,credit,...labels});
  return "error" in result?error(result.error??"GIF unavailable.",result.status):json({id:result.id,reviewStatus:result.reviewStatus},result.status);
+ }finally{uploadAdmission.giverCommunityGifUploadActive=false;}
 }

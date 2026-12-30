@@ -5,7 +5,7 @@ export const MAX_IMAGE_BODY_BYTES = MAX_IMAGE_BYTES + 64 * 1024;
 export const ALLOWED_IMAGE_FORMATS = ["jpeg", "png", "webp", "gif"] as const;
 export const ALLOWED_IMAGE_TYPES = ["image/jpeg", "image/jpg", "image/png", "image/webp", "image/gif"] as const;
 
-export async function readBodyLimited(request: Request, maxBytes: number): Promise<Buffer | null> {
+export async function readBodyLimited(request: Request, maxBytes: number, timeoutMs?: number): Promise<Buffer | null> {
   const declared = Number(request.headers.get("content-length") ?? "");
   if (Number.isFinite(declared) && declared > maxBytes) return null;
   if (!request.body) return Buffer.alloc(0);
@@ -13,17 +13,28 @@ export async function readBodyLimited(request: Request, maxBytes: number): Promi
   const reader = request.body.getReader();
   const chunks: Buffer[] = [];
   let total = 0;
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    total += value.byteLength;
-    if (total > maxBytes) {
-      await reader.cancel().catch(() => undefined);
-      return null;
+  let expired = false;
+  const timer = timeoutMs === undefined ? undefined : setTimeout(() => {
+    expired = true;
+    void reader.cancel().catch(() => undefined);
+  }, timeoutMs);
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (expired) return null;
+      if (done) break;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => undefined);
+        return null;
+      }
+      chunks.push(Buffer.from(value));
     }
-    chunks.push(Buffer.from(value));
+    return Buffer.concat(chunks);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+    reader.releaseLock();
   }
-  return Buffer.concat(chunks);
 }
 
 export async function readUploadedImage(request: Request): Promise<
