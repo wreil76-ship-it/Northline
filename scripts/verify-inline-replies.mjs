@@ -190,6 +190,18 @@ try {
   await page.waitForURL("**/p/"+rootPost);
   await page.getByText("Inline text fixture reply",{exact:true}).waitFor();
   const initialThread=page.url();
+  // A video-only reply has no text to copy; its canonical conversation link
+  // must nevertheless be available from the same real PostCard menu.
+  assert.equal(clip.post.body,"");
+  const videoReply=page.locator("article.post").filter({has:page.locator(`a[aria-label="Open post thread"][href="/p/${clip.post.id}"]`)});
+  await videoReply.locator("video").waitFor({state:"attached"});
+  await context.grantPermissions(["clipboard-read","clipboard-write"],{origin:base});
+  const videoMenu=videoReply.getByRole("button",{name:"More post actions",exact:true});
+  await videoMenu.click();
+  await videoReply.getByRole("button",{name:"Copy Link",exact:true}).click();
+  await videoReply.getByText("Post link copied.",{exact:true}).waitFor();
+  assert.equal(await page.evaluate(()=>navigator.clipboard.readText()),"https://joingiver.ca/p/"+clip.post.id);
+  assert.equal(page.url(),initialThread);assert.equal(await videoMenu.getAttribute("aria-expanded"),"false");
   box=region("author");
   await box.getByRole("textbox",{name:"Write a reply"}).fill("Direct reply in original thread");
   await submit(box,201,rootPost);
