@@ -157,12 +157,19 @@ final class IPadLayoutUITests: XCTestCase {
 
     @MainActor func testAccessibilityTextRetainsCompactNavigation() {
         let app = launch(["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"])
+        // Intel simulator cold starts can take longer to establish an AX
+        // snapshot. Wait for actual foreground and compact navigation before
+        // looking for the scrollable composer; keep every layout assertion.
+        XCTAssertTrue(app.wait(for:.runningForeground,timeout:60))
+        let home=app.buttons["Home"].firstMatch
+        XCTAssertTrue(home.waitForExistence(timeout:75))
+        XCTAssertTrue(app.buttons["Your profile"].waitForExistence(timeout:45))
         let composer = app.buttons["open-public-composer"].firstMatch
-        XCTAssertTrue(composer.waitForExistence(timeout: 20))
+        XCTAssertTrue(composer.waitForExistence(timeout:60))
         XCTAssertFalse(app.staticTexts["tablet-navigation-heading"].exists)
-        XCTAssertTrue(app.buttons["Home"].firstMatch.exists)
+        XCTAssertTrue(home.exists)
         XCTAssertTrue(app.buttons["Your profile"].exists)
         takeVisible(app.buttons["Search"].firstMatch, in: app)
-        XCTAssertTrue(app.navigationBars["Search"].waitForExistence(timeout: 15))
+        XCTAssertTrue(app.navigationBars["Search"].waitForExistence(timeout:30))
     }
 }

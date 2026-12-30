@@ -23,50 +23,36 @@ final class ProfileEditorUITests: XCTestCase {
         XCTAssertTrue(location.exists)
         XCTAssertEqual(location.value as? String,"Ontario")
         if !name.isHittable { app.swipeDown() }
+        let clear=app.buttons["clearProfileDisplayName"].firstMatch
+        let save=app.buttons["saveProfileChanges"]
+        XCTAssertTrue(clear.waitForExistence(timeout:20))
+        if !clear.isHittable { app.swipeDown() }
+        guard clear.isHittable else { XCTFail("The real Clear display name control is not reachable."); return }
+        XCTAssertEqual(clear.label,"Clear display name")
+        XCTAssertGreaterThanOrEqual(clear.frame.width,44);XCTAssertGreaterThanOrEqual(clear.frame.height,44)
+        XCTAssertTrue(clear.isEnabled)
+        clear.tap()
+        let cleared=NSPredicate { _,_ in
+            guard name.exists else{return false}
+            let value=name.value as? String ?? ""
+            return value.isEmpty || value == "Display name"
+        }
+        guard XCTWaiter.wait(for:[XCTNSPredicateExpectation(predicate:cleared,object:nil)],timeout:20)==.completed else {
+            XCTFail("The actual Clear display name action did not clear the unsaved field."); return
+        }
+        XCTAssertFalse(clear.isEnabled,"A cleared draft cannot be cleared again.")
+        XCTAssertFalse(save.isEnabled,"An empty display name must not be saved.")
         let keyboard=app.keyboards.firstMatch
-        // Ensure a real keyboard has opened from a targeted display-name tap.
-        // A fresh Intel simulator can accept the tap late; do not send any
-        // edit to an unfocused field or batch a deletion and replacement.
         for _ in 0..<3 {
-            if keyboard.exists { break }
-            if !name.isHittable { app.swipeDown() }
-            guard name.isHittable else { XCTFail("Display name is not reachable"); return }
-            name.coordinate(withNormalizedOffset:CGVector(dx:0.98,dy:0.5)).tap()
-            if keyboard.waitForExistence(timeout:12) { break }
+            if keyboard.exists {break}
+            guard name.isHittable else { XCTFail("Display name is not reachable."); return }
+            name.tap()
+            if keyboard.waitForExistence(timeout:12) {break}
         }
-        guard keyboard.exists && name.isHittable else { XCTFail("Display name keyboard did not receive focus"); return }
-        // Use the real native editing menu rather than ten or more simulated
-        // backspaces from an uncertain caret location. Selection and clearing
-        // remain user-visible and must be proved before replacing the name.
-        let selectAllItem=app.menuItems["Select All"].firstMatch
-        let selectAllButton=app.buttons["Select All"].firstMatch
-        func selectAllAction() -> XCUIElement? {
-            if selectAllItem.exists && selectAllItem.isHittable {return selectAllItem}
-            if selectAllButton.exists && selectAllButton.isHittable {return selectAllButton}
-            return nil
-        }
-        var selectAll=selectAllAction()
-        for attempt in 0..<2 where selectAll == nil {
-            guard keyboard.exists && name.isHittable else { XCTFail("The real display-name editor lost focus or became unreachable."); return }
-            if attempt == 0 {
-                name.coordinate(withNormalizedOffset:CGVector(dx:0.12,dy:0.5)).press(forDuration:1.1)
-            } else {
-                name.coordinate(withNormalizedOffset:CGVector(dx:0.12,dy:0.5)).doubleTap()
-            }
-            if selectAllItem.waitForExistence(timeout:6) || selectAllButton.waitForExistence(timeout:6) {
-                selectAll=selectAllAction()
-            }
-        }
-        guard let selectAll else { XCTFail("The native Select All action was not reachable."); return }
-        selectAll.tap()
-        XCTAssertTrue(keyboard.exists)
-        name.typeText(XCUIKeyboardKey.delete.rawValue)
-        let cleared=name.value as? String ?? ""
-        guard cleared.isEmpty || cleared == "Display name" else { XCTFail("Select All and Delete did not clear the synthetic display name: \(cleared)"); return }
-        XCTAssertTrue(keyboard.exists)
+        guard keyboard.exists && name.isHittable else { XCTFail("Display name keyboard did not receive focus."); return }
         name.typeText("Renamed Member")
         XCTAssertEqual(name.value as? String,"Renamed Member")
-        let save = app.buttons["saveProfileChanges"]
+        XCTAssertTrue(clear.isEnabled)
         XCTAssertTrue(save.isEnabled)
         save.tap()
         XCTAssertTrue(app.staticTexts["Renamed Member"].waitForExistence(timeout:35))
@@ -318,8 +304,30 @@ final class ProfileEditorUITests: XCTestCase {
         XCTAssertTrue(masked.waitForExistence(timeout:20))
         XCTAssertTrue(eye.exists);XCTAssertEqual(eye.label,"Show password")
         XCTAssertGreaterThanOrEqual(eye.frame.width,44);XCTAssertGreaterThanOrEqual(eye.frame.height,44)
-        login.tap();login.typeText("testviewer")
-        masked.tap();masked.typeText("valid synthetic")
+        let keyboard=app.keyboards.firstMatch
+        // Avoid XCTest auto-scrolling and typing into a field that moved
+        // during keyboard presentation. Each attempt uses the real visible
+        // field; typeText still requires that field's actual keyboard focus.
+        func focusVisibleInput(_ field: XCUIElement,caretAtEnd:Bool=false)->Bool {
+            for _ in 0..<3 {
+                guard revealDeletionControl(field,in:app) else{return false}
+                let before=field.frame
+                field.coordinate(withNormalizedOffset:CGVector(dx:caretAtEnd ? 0.98 : 0.5,dy:0.5)).tap()
+                guard keyboard.waitForExistence(timeout:15),
+                      deletionControlVisible(field,in:app) else{continue}
+                // If the form scrolled while opening the keyboard, retarget
+                // the same live field at its new frame, not the old hit point.
+                let after=field.frame
+                if abs(after.midY-before.midY)>6 {continue}
+                return true
+            }
+            return false
+        }
+        guard focusVisibleInput(login) else { XCTFail("The actual username keyboard did not become ready."); return }
+        login.typeText("testviewer")
+        XCTAssertEqual(login.value as? String,"testviewer")
+        guard focusVisibleInput(masked) else { XCTFail("The actual secure password keyboard did not become ready."); return }
+        masked.typeText("valid synthetic")
         eye.tap();XCTAssertTrue(visible.waitForExistence(timeout:5));XCTAssertEqual(visible.value as? String,"valid synthetic");XCTAssertEqual(eye.label,"Hide password")
         // Subsequent typing while revealed must not discard existing text.
         visible.typeText("x");XCTAssertEqual(visible.value as? String,"valid syntheticx")
@@ -336,7 +344,7 @@ final class ProfileEditorUITests: XCTestCase {
         eye.tap();XCTAssertTrue(visible.waitForExistence(timeout:5));XCTAssertEqual(visible.value as? String,"valid synthetic")
         // Correct the rejected short prefix through the real field, without a mixed
         // multi-delete/type event or any test-only credential injection.
-        visible.coordinate(withNormalizedOffset:CGVector(dx:0.98,dy:0.5)).tap()
+        guard focusVisibleInput(visible,caretAtEnd:true) else { XCTFail("The revealed password keyboard did not become ready."); return }
         visible.typeText(" login password")
         XCTAssertEqual(visible.value as? String,"valid synthetic login password")
         eye.tap();XCTAssertTrue(masked.waitForExistence(timeout:5));eye.tap();XCTAssertTrue(visible.waitForExistence(timeout:5))

@@ -4636,6 +4636,7 @@ struct ProfileEditor: View {
     @Environment(\.dismiss) private var dismiss
     @State private var draft: ProfileDetailsInput
     @State private var saved: ProfileDetailsInput
+    @FocusState private var displayNameFocused: Bool
     @State private var selection: PhotosPickerItem?
     @State private var preparedImage: UIImage?
     @State private var preparedBytes: Data?
@@ -4691,8 +4692,28 @@ struct ProfileEditor: View {
                 } header: { Text("Profile picture") }
                   footer: { Text("Your photo is resized on your device. Location data is not included in the saved image.") }
                 Section("Profile details") {
-                    TextField("Display name", text: $draft.displayName)
-                        .textContentType(.nickname).accessibilityIdentifier("profileDisplayName")
+                    HStack(spacing:8) {
+                        TextField("Display name", text: $draft.displayName)
+                            .textContentType(.nickname).accessibilityIdentifier("profileDisplayName")
+                            .focused($displayNameFocused)
+                            .frame(minHeight:44)
+                        // Clear only this unsaved editable draft. Keep the stable
+                        // field and explicitly focus it for the replacement.
+                        Button {
+                            draft.displayName=""
+                            displayNameFocused=true
+                        } label: {
+                            Image(systemName:"xmark.circle.fill")
+                                .font(.system(size:19))
+                                .foregroundStyle(.secondary)
+                                .frame(width:44,height:44)
+                                .contentShape(Rectangle())
+                        }.buttonStyle(.plain)
+                            .accessibilityIdentifier("clearProfileDisplayName")
+                            .accessibilityLabel("Clear display name")
+                            .accessibilityHint("Clears the unsaved name field without saving changes")
+                            .disabled(draft.displayName.isEmpty)
+                    }
                     VStack(alignment: .leading) {
                         Text("Bio").font(.caption).foregroundStyle(.secondary)
                         TextEditor(text: $draft.bio).frame(minHeight: 82).accessibilityLabel("Bio")

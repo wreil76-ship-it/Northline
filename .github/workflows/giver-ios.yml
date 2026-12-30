@@ -193,7 +193,7 @@ jobs:
               testFacebookAlternateIsExplicitAndTimeoutKeepsFallbackControls
               testOwnProfileOpensEditorAndUpdatesName
     runs-on: macos-26-intel
-    timeout-minutes: 75
+    timeout-minutes: 110
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
     steps:
@@ -210,14 +210,55 @@ jobs:
       - name: Compile for iPhone Simulator
         run: xcodebuild -project ios/Giver.xcodeproj -scheme Giver -destination 'generic/platform=iOS Simulator' -configuration Debug -derivedDataPath "$RUNNER_TEMP/GiverPreviewBuild" CODE_SIGNING_ALLOWED=NO build
       - name: Boot fresh medium iPhone simulator for required UI tests
-        timeout-minutes: 15
+        timeout-minutes: 40
         run: |
           set -euo pipefail
-          device="$(python3 -c 'import json,subprocess; d=json.loads(subprocess.check_output(["xcrun","simctl","list","devicetypes","--json"],timeout=90))["devicetypes"]; r=json.loads(subprocess.check_output(["xcrun","simctl","list","runtimes","--json"],timeout=90))["runtimes"]; dev=next(x["identifier"] for x in d if x["name"]=="iPhone 17 Pro"); rt=next(x["identifier"] for x in r if x.get("isAvailable") and x["name"]=="iOS 26.5"); print(subprocess.check_output(["xcrun","simctl","create","Giver-Required-UI",dev,rt],timeout=90).decode().strip())')"
+          device="$(python3 - <<'PY'
+          import json,os,subprocess,sys,uuid
+          def checked(args,timeout):
+              subprocess.run(args,check=True,timeout=timeout,stdout=sys.stderr)
+          def read_json(args,timeout):
+              return json.loads(subprocess.check_output(args,timeout=timeout))
+          def existing_device(identifier):
+              devices=read_json(["xcrun","simctl","list","devices","--json"],120)["devices"]
+              return next((v for values in devices.values() for v in values if v["udid"]==identifier),None)
+          def remove_exact_device(identifier):
+              state=existing_device(identifier)
+              if state is not None:
+                  if state["state"] != "Shutdown":
+                      checked(["xcrun","simctl","shutdown",identifier],90)
+                  checked(["xcrun","simctl","delete",identifier],90)
+              if existing_device(identifier) is not None:
+                  raise RuntimeError("Failed startup simulator was not deleted; refusing fresh recovery")
+          types=read_json(["xcrun","simctl","list","devicetypes","--json"],90)["devicetypes"]
+          runtimes=read_json(["xcrun","simctl","list","runtimes","--json"],90)["runtimes"]
+          dev=next(x["identifier"] for x in types if x["name"]=="iPhone 17 Pro")
+          rt=next(x["identifier"] for x in runtimes if x.get("isAvailable") and x["name"]=="iOS 26.5")
+          for attempt in range(2):
+              device=subprocess.check_output(["xcrun","simctl","create",f"Giver-Required-UI-{attempt+1}",dev,rt],timeout=90).decode().strip()
+              uuid.UUID(device)
+              # Register the exact current UDID for the mandatory cleanup even
+              # if initialization fails. The previous device must be absent
+              # before a new device can be registered.
+              with open(os.environ["GITHUB_ENV"],"a",encoding="utf-8") as env:
+                  env.write(f"REQUIRED_UI_DEVICE={device}\n")
+              print(f"Initializing fresh iPhone simulator attempt {attempt+1}: {device}",file=sys.stderr,flush=True)
+              checked(["xcrun","simctl","boot",device],90)
+              try:
+                  checked(["xcrun","simctl","bootstatus",device,"-b"],720)
+              except subprocess.TimeoutExpired:
+                  if attempt != 0:
+                      raise
+                  print("First bootstatus exceeded 720s; no native tests have run. Removing exact failed device before one fresh initialization.",file=sys.stderr,flush=True)
+                  remove_exact_device(device)
+                  print("Exact failed simulator verified absent; starting one fresh initialization.",file=sys.stderr,flush=True)
+                  continue
+              print(f"Bootstatus succeeded on attempt {attempt+1}.",file=sys.stderr,flush=True)
+              print(device)
+              break
+          PY
+          )"
           test -n "$device"
-          echo "REQUIRED_UI_DEVICE=$device" >> "$GITHUB_ENV"
-          python3 -c 'import subprocess,sys; subprocess.run(["xcrun","simctl","boot",sys.argv[1]],check=True,timeout=90)' "$device"
-          python3 -c 'import subprocess,sys; subprocess.run(["xcrun","simctl","bootstatus",sys.argv[1],"-b"],check=True,timeout=720)' "$device"
           xcrun simctl status_bar "$device" override --time "9:41" --dataNetwork wifi --wifiMode active --wifiBars 3 --cellularMode active --cellularBars 4 --batteryState discharging --batteryLevel 100
           sleep 25
           xcrun simctl install "$device" "$RUNNER_TEMP/GiverPreviewBuild/Build/Products/Debug-iphonesimulator/Giver.app"
