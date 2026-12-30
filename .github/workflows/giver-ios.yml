@@ -8,9 +8,9 @@ on:
 permissions:
   contents: read
 jobs:
-  simulator:
+  contracts_and_archive:
     runs-on: macos-26-intel
-    timeout-minutes: 120
+    timeout-minutes: 45
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
     steps:
@@ -58,138 +58,6 @@ jobs:
           print("Universal application metadata verified: device families 1 and 2; native iPad orientations; same bundle and minimum OS.")
           PY
 
-
-      - name: Boot fresh medium iPhone simulator for required UI tests
-        timeout-minutes: 15
-        run: |
-          set -euo pipefail
-          device="$(python3 -c 'import json,subprocess; d=json.loads(subprocess.check_output(["xcrun","simctl","list","devicetypes","--json"],timeout=90))["devicetypes"]; r=json.loads(subprocess.check_output(["xcrun","simctl","list","runtimes","--json"],timeout=90))["runtimes"]; dev=next(x["identifier"] for x in d if x["name"]=="iPhone 17 Pro"); rt=next(x["identifier"] for x in r if x.get("isAvailable") and x["name"]=="iOS 26.5"); print(subprocess.check_output(["xcrun","simctl","create","Giver-Required-UI",dev,rt],timeout=90).decode().strip())')"
-          test -n "$device"
-          echo "REQUIRED_UI_DEVICE=$device" >> "$GITHUB_ENV"
-          python3 -c 'import subprocess,sys; subprocess.run(["xcrun","simctl","boot",sys.argv[1]],check=True,timeout=90)' "$device"
-          python3 -c 'import subprocess,sys; subprocess.run(["xcrun","simctl","bootstatus",sys.argv[1],"-b"],check=True,timeout=720)' "$device"
-          xcrun simctl status_bar "$device" override --time "9:41" --dataNetwork wifi --wifiMode active --wifiBars 3 --cellularMode active --cellularBars 4 --batteryState discharging --batteryLevel 100
-          sleep 25
-          xcrun simctl install "$device" "$RUNNER_TEMP/GiverPreviewBuild/Build/Products/Debug-iphonesimulator/Giver.app"
-      - name: Required medium iPhone native UI suite (20 actual tests)
-        timeout-minutes: 45
-        run: |
-          set -euo pipefail
-          : "${REQUIRED_UI_DEVICE:?The required medium simulator was not created.}"
-          xcodebuild -project ios/Giver.xcodeproj -scheme Giver \
-            -destination "platform=iOS Simulator,id=$REQUIRED_UI_DEVICE" \
-            -derivedDataPath "$RUNNER_TEMP/GiverPreviewBuild" -configuration Debug \
-            -parallel-testing-enabled NO -only-testing:GiverUITests/ProfileEditorUITests CODE_SIGNING_ALLOWED=NO test \
-            | tee "$RUNNER_TEMP/GiverRequiredUI.log"
-          grep -F "Executed 20 tests, with 0 failures" "$RUNNER_TEMP/GiverRequiredUI.log"
-      - name: Clean up required medium simulator (mandatory)
-        if: always()
-        timeout-minutes: 3
-        run: |
-          set -euo pipefail
-          if [ -n "${REQUIRED_UI_DEVICE:-}" ]; then
-            python3 - "$REQUIRED_UI_DEVICE" <<'PY'
-          import json,subprocess,sys
-          device=sys.argv[1]
-          def get():
-              d=json.loads(subprocess.check_output(["xcrun","simctl","list","devices","--json"],timeout=40))["devices"]
-              return next((v for values in d.values() for v in values if v["udid"]==device),None)
-          state=get()
-          if state is not None:
-              if state["state"] != "Shutdown":
-                  subprocess.run(["xcrun","simctl","shutdown",device],timeout=45,check=True)
-              subprocess.run(["xcrun","simctl","delete",device],timeout=45,check=True)
-          if get() is not None:
-              raise RuntimeError("Required UI test simulator was not deleted")
-          PY
-          fi
-
-
-      - name: Boot fresh 13-inch iPad simulator for required UI tests
-        timeout-minutes: 15
-        run: |
-          set -euo pipefail
-          device="$(python3 - <<'PY'
-          import json,subprocess
-          devices=json.loads(subprocess.check_output(["xcrun","simctl","list","devicetypes","--json"],timeout=90))["devicetypes"]
-          runtimes=json.loads(subprocess.check_output(["xcrun","simctl","list","runtimes","--json"],timeout=90))["runtimes"]
-          candidates=[d for d in devices if "iPad Pro" in d["name"] and "13-inch" in d["name"]]
-          assert candidates, "No 13-inch iPad Pro simulator device type available"
-          model=sorted(candidates,key=lambda d:d["name"])[-1]
-          runtime=next(r["identifier"] for r in runtimes if r.get("isAvailable") and r["name"]=="iOS 26.5")
-          print(subprocess.check_output(["xcrun","simctl","create","Giver-iPad-Required",model["identifier"],runtime],timeout=90).decode().strip())
-          PY
-          )"
-          test -n "$device"
-          echo "REQUIRED_IPAD_DEVICE=$device" >> "$GITHUB_ENV"
-          python3 -c 'import subprocess,sys; subprocess.run(["xcrun","simctl","boot",sys.argv[1]],check=True,timeout=90)' "$device"
-          python3 -c 'import subprocess,sys; subprocess.run(["xcrun","simctl","bootstatus",sys.argv[1],"-b"],check=True,timeout=720)' "$device"
-          xcrun simctl status_bar "$device" override --time "9:41" --dataNetwork wifi --wifiMode active --wifiBars 3 --batteryState discharging --batteryLevel 100
-          sleep 20
-          xcrun simctl install "$device" "$RUNNER_TEMP/GiverPreviewBuild/Build/Products/Debug-iphonesimulator/Giver.app"
-      - name: Required 13-inch iPad native UI suite (6 actual tests including account deletion)
-        timeout-minutes: 30
-        run: |
-          set -euo pipefail
-          : "${REQUIRED_IPAD_DEVICE:?The required iPad simulator was not created.}"
-          xcodebuild -project ios/Giver.xcodeproj -scheme Giver \
-            -destination "platform=iOS Simulator,id=$REQUIRED_IPAD_DEVICE" \
-            -derivedDataPath "$RUNNER_TEMP/GiverPreviewBuild" -configuration Debug \
-            -resultBundlePath "$RUNNER_TEMP/GiveriPadTests.xcresult" \
-            -parallel-testing-enabled NO -only-testing:GiverUITests/IPadLayoutUITests \
-            -only-testing:GiverUITests/ProfileEditorUITests/testAccountDeletionRequiresPasswordAndConfirmation CODE_SIGNING_ALLOWED=NO test \
-            | tee "$RUNNER_TEMP/GiveriPadRequiredUI.log"
-          grep -F "Executed 6 tests, with 0 failures" "$RUNNER_TEMP/GiveriPadRequiredUI.log"
-      - name: Capture actual 13-inch synthetic iPad preview
-        timeout-minutes: 4
-        run: |
-          set -euo pipefail
-          : "${REQUIRED_IPAD_DEVICE:?The required iPad simulator was not created.}"
-          mkdir -p "$RUNNER_TEMP/GiveriPadPreview"
-          xcrun simctl terminate "$REQUIRED_IPAD_DEVICE" ca.joingiver.app || true
-          xcrun simctl launch "$REQUIRED_IPAD_DEVICE" ca.joingiver.app --giver-preview
-          sleep 8
-          file="$RUNNER_TEMP/GiveriPadPreview/Home.png"
-          xcrun simctl io "$REQUIRED_IPAD_DEVICE" screenshot "$file"
-          sips -g pixelWidth -g pixelHeight "$file"
-          python3 - "$file" <<'PY'
-          import struct,sys
-          with open(sys.argv[1],"rb") as f:
-              h=f.read(24)
-          assert h[:8]==b"\x89PNG\r\n\x1a\n", "Expected PNG screenshot"
-          w,h=struct.unpack(">II",h[16:24])
-          assert {w,h}=={2064,2752}, f"Unexpected 13-inch screenshot dimensions: {w}x{h}"
-          print(f"Native iPad screenshot: {w}x{h}")
-          PY
-          xcrun xcresulttool export attachments --path "$RUNNER_TEMP/GiveriPadTests.xcresult" --output-path "$RUNNER_TEMP/GiveriPadPreview/UITestAttachments"
-      - name: Clean up required iPad simulator (mandatory)
-        if: always()
-        timeout-minutes: 3
-        run: |
-          set -euo pipefail
-          if [ -n "${REQUIRED_IPAD_DEVICE:-}" ]; then
-            python3 - "$REQUIRED_IPAD_DEVICE" <<'PY'
-          import json,subprocess,sys
-          device=sys.argv[1]
-          def get():
-              d=json.loads(subprocess.check_output(["xcrun","simctl","list","devices","--json"],timeout=40))["devices"]
-              return next((v for values in d.values() for v in values if v["udid"]==device),None)
-          state=get()
-          if state is not None:
-              if state["state"] != "Shutdown":
-                  subprocess.run(["xcrun","simctl","shutdown",device],timeout=45,check=True)
-              subprocess.run(["xcrun","simctl","delete",device],timeout=45,check=True)
-          if get() is not None:
-              raise RuntimeError("Required iPad UI test simulator was not deleted")
-          PY
-          fi
-      - name: Upload synthetic iPad preview and UI attachments
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: giver-ipad-native-preview
-          path: ${{ runner.temp }}/GiveriPadPreview
-          retention-days: 3
-          if-no-files-found: error
 
       - name: Capture synthetic iPhone preview
         id: preview
@@ -284,3 +152,265 @@ jobs:
       - name: Report unavailable visual preview
         if: steps.preview.outcome == 'failure'
         run: echo '::warning::Simulator preview did not finish; build checks are separate from visual verification.'
+
+  iphone_ui:
+    name: Native iPhone / ${{ matrix.shard }}
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        include:
+          - shard: deletion
+            count: 1
+            tests: >-
+              testAccountDeletionRequiresPasswordAndConfirmation
+          - shard: playback-navigation
+            count: 5
+            tests: >-
+              testCopyPostLinkInFeedThreadAndReplyUsesLocalClipboard
+              testJukeboxManualApplePlayerStaysVisibleWithDiscussionAndPresence
+              testSyntheticPlayingVideoCanScrollAwayWithoutJumpingBack
+              testTikTokRemainsOffWithMetaConsentAndCanLoadManually
+              testCanonicalFacebookCardLoadsClosesAndKeepsFallback
+          - shard: privacy-safety
+            count: 7
+            tests: >-
+              testNativePrivacyAndFollowRequestControls
+              testMutedKeywordsListAddAndRemove
+              testVisibleProfileHasDirectSafetyActions
+              testPrivateShareRequiresConsentAndReviewBeforePosting
+              testNewPostRequiresExplicitPiiConfirmation
+              testAuthorCanRepairHiddenLinkOnlyAfterConsentAndReview
+              testOpaqueViewerNeverRendersPlayerEvenWithPriorConsent
+          - shard: account-reactions-gallery
+            count: 7
+            tests: >-
+              testSignInEyeRetainsInputAndMasksBeforeAuthentication
+              testEightReactionChoicesPersistAndToggleOnNativeFeed
+              testUnknownReactionCanBeRemovedWithoutMisrepresentingLike
+              testOldServerReactionRejectionDoesNotChangeSelection
+              testFourPhotoGalleryStartsAtTappedIndexAndKeepsFeedPosition
+              testFacebookAlternateIsExplicitAndTimeoutKeepsFallbackControls
+              testOwnProfileOpensEditorAndUpdatesName
+    runs-on: macos-26-intel
+    timeout-minutes: 75
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Verify Apple upload toolchain
+        run: |
+          xcodebuild -version
+          sdk="$(xcrun --sdk iphoneos --show-sdk-version)"
+          test "${sdk%%.*}" -ge 26
+      - name: Generate Xcode project
+        run: |
+          HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
+          xcodegen generate --spec ios/project.yml --project ios
+      - name: Compile for iPhone Simulator
+        run: xcodebuild -project ios/Giver.xcodeproj -scheme Giver -destination 'generic/platform=iOS Simulator' -configuration Debug -derivedDataPath "$RUNNER_TEMP/GiverPreviewBuild" CODE_SIGNING_ALLOWED=NO build
+      - name: Boot fresh medium iPhone simulator for required UI tests
+        timeout-minutes: 15
+        run: |
+          set -euo pipefail
+          device="$(python3 -c 'import json,subprocess; d=json.loads(subprocess.check_output(["xcrun","simctl","list","devicetypes","--json"],timeout=90))["devicetypes"]; r=json.loads(subprocess.check_output(["xcrun","simctl","list","runtimes","--json"],timeout=90))["runtimes"]; dev=next(x["identifier"] for x in d if x["name"]=="iPhone 17 Pro"); rt=next(x["identifier"] for x in r if x.get("isAvailable") and x["name"]=="iOS 26.5"); print(subprocess.check_output(["xcrun","simctl","create","Giver-Required-UI",dev,rt],timeout=90).decode().strip())')"
+          test -n "$device"
+          echo "REQUIRED_UI_DEVICE=$device" >> "$GITHUB_ENV"
+          python3 -c 'import subprocess,sys; subprocess.run(["xcrun","simctl","boot",sys.argv[1]],check=True,timeout=90)' "$device"
+          python3 -c 'import subprocess,sys; subprocess.run(["xcrun","simctl","bootstatus",sys.argv[1],"-b"],check=True,timeout=720)' "$device"
+          xcrun simctl status_bar "$device" override --time "9:41" --dataNetwork wifi --wifiMode active --wifiBars 3 --cellularMode active --cellularBars 4 --batteryState discharging --batteryLevel 100
+          sleep 25
+          xcrun simctl install "$device" "$RUNNER_TEMP/GiverPreviewBuild/Build/Products/Debug-iphonesimulator/Giver.app"
+      - name: Required fresh medium iPhone native UI cohort
+        timeout-minutes: 35
+        env:
+          SHARD_TESTS: ${{ matrix.tests }}
+          EXPECTED_COUNT: ${{ matrix.count }}
+        run: |
+          set -euo pipefail
+          : "${REQUIRED_UI_DEVICE:?The required medium simulator was not created.}"
+          read -r -a methods <<< "$SHARD_TESTS"
+          test "${#methods[@]}" -eq "$EXPECTED_COUNT"
+          filters=()
+          for method in "${methods[@]}"; do
+            [[ "$method" =~ ^test[A-Za-z0-9]+$ ]]
+            filters+=("-only-testing:GiverUITests/ProfileEditorUITests/$method")
+          done
+          xcodebuild -project ios/Giver.xcodeproj -scheme Giver \
+            -destination "platform=iOS Simulator,id=$REQUIRED_UI_DEVICE" \
+            -derivedDataPath "$RUNNER_TEMP/GiverPreviewBuild" -configuration Debug \
+            -parallel-testing-enabled NO "${filters[@]}" CODE_SIGNING_ALLOWED=NO test \
+            | tee "$RUNNER_TEMP/GiverRequiredUI.log"
+          word=tests; if [ "$EXPECTED_COUNT" -eq 1 ]; then word=test; fi
+          grep -F "Executed $EXPECTED_COUNT $word, with 0 failures" "$RUNNER_TEMP/GiverRequiredUI.log"
+          for method in "${methods[@]}"; do
+            grep -F "Test Case '-[GiverUITests.ProfileEditorUITests $method]' passed" "$RUNNER_TEMP/GiverRequiredUI.log"
+          done
+      - name: Clean up required medium simulator (mandatory)
+        if: always()
+        timeout-minutes: 9
+        run: |
+          set -euo pipefail
+          if [ -n "${REQUIRED_UI_DEVICE:-}" ]; then
+            python3 - "$REQUIRED_UI_DEVICE" <<'PY'
+          import json,subprocess,sys
+          device=sys.argv[1]
+          def get():
+              d=json.loads(subprocess.check_output(["xcrun","simctl","list","devices","--json"],timeout=120))["devices"]
+              return next((v for values in d.values() for v in values if v["udid"]==device),None)
+          state=get()
+          if state is not None:
+              if state["state"] != "Shutdown":
+                  subprocess.run(["xcrun","simctl","shutdown",device],timeout=90,check=True)
+              subprocess.run(["xcrun","simctl","delete",device],timeout=90,check=True)
+          if get() is not None:
+              raise RuntimeError("Required UI test simulator was not deleted")
+          PY
+          fi
+
+
+
+  ipad_ui:
+    name: Native 13-inch iPad / 6
+    runs-on: macos-26-intel
+    timeout-minutes: 75
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Verify Apple upload toolchain
+        run: |
+          xcodebuild -version
+          sdk="$(xcrun --sdk iphoneos --show-sdk-version)"
+          test "${sdk%%.*}" -ge 26
+      - name: Generate Xcode project
+        run: |
+          HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
+          xcodegen generate --spec ios/project.yml --project ios
+      - name: Compile for iPhone Simulator
+        run: xcodebuild -project ios/Giver.xcodeproj -scheme Giver -destination 'generic/platform=iOS Simulator' -configuration Debug -derivedDataPath "$RUNNER_TEMP/GiverPreviewBuild" CODE_SIGNING_ALLOWED=NO build
+      - name: Boot fresh 13-inch iPad simulator for required UI tests
+        timeout-minutes: 15
+        run: |
+          set -euo pipefail
+          device="$(python3 - <<'PY'
+          import json,subprocess
+          devices=json.loads(subprocess.check_output(["xcrun","simctl","list","devicetypes","--json"],timeout=90))["devicetypes"]
+          runtimes=json.loads(subprocess.check_output(["xcrun","simctl","list","runtimes","--json"],timeout=90))["runtimes"]
+          candidates=[d for d in devices if "iPad Pro" in d["name"] and "13-inch" in d["name"]]
+          assert candidates, "No 13-inch iPad Pro simulator device type available"
+          model=sorted(candidates,key=lambda d:d["name"])[-1]
+          runtime=next(r["identifier"] for r in runtimes if r.get("isAvailable") and r["name"]=="iOS 26.5")
+          print(subprocess.check_output(["xcrun","simctl","create","Giver-iPad-Required",model["identifier"],runtime],timeout=90).decode().strip())
+          PY
+          )"
+          test -n "$device"
+          echo "REQUIRED_IPAD_DEVICE=$device" >> "$GITHUB_ENV"
+          python3 -c 'import subprocess,sys; subprocess.run(["xcrun","simctl","boot",sys.argv[1]],check=True,timeout=90)' "$device"
+          python3 -c 'import subprocess,sys; subprocess.run(["xcrun","simctl","bootstatus",sys.argv[1],"-b"],check=True,timeout=720)' "$device"
+          xcrun simctl status_bar "$device" override --time "9:41" --dataNetwork wifi --wifiMode active --wifiBars 3 --batteryState discharging --batteryLevel 100
+          sleep 20
+          xcrun simctl install "$device" "$RUNNER_TEMP/GiverPreviewBuild/Build/Products/Debug-iphonesimulator/Giver.app"
+      - name: Required 13-inch iPad native UI suite (6 actual tests including account deletion)
+        timeout-minutes: 35
+        run: |
+          set -euo pipefail
+          : "${REQUIRED_IPAD_DEVICE:?The required iPad simulator was not created.}"
+          xcodebuild -project ios/Giver.xcodeproj -scheme Giver \
+            -destination "platform=iOS Simulator,id=$REQUIRED_IPAD_DEVICE" \
+            -derivedDataPath "$RUNNER_TEMP/GiverPreviewBuild" -configuration Debug \
+            -resultBundlePath "$RUNNER_TEMP/GiveriPadTests.xcresult" \
+            -parallel-testing-enabled NO -only-testing:GiverUITests/IPadLayoutUITests \
+            -only-testing:GiverUITests/ProfileEditorUITests/testAccountDeletionRequiresPasswordAndConfirmation CODE_SIGNING_ALLOWED=NO test \
+            | tee "$RUNNER_TEMP/GiveriPadRequiredUI.log"
+          grep -F "Executed 6 tests, with 0 failures" "$RUNNER_TEMP/GiveriPadRequiredUI.log"
+      - name: Capture actual 13-inch synthetic iPad preview
+        timeout-minutes: 4
+        run: |
+          set -euo pipefail
+          : "${REQUIRED_IPAD_DEVICE:?The required iPad simulator was not created.}"
+          mkdir -p "$RUNNER_TEMP/GiveriPadPreview"
+          xcrun simctl terminate "$REQUIRED_IPAD_DEVICE" ca.joingiver.app || true
+          xcrun simctl launch "$REQUIRED_IPAD_DEVICE" ca.joingiver.app --giver-preview
+          sleep 8
+          file="$RUNNER_TEMP/GiveriPadPreview/Home.png"
+          xcrun simctl io "$REQUIRED_IPAD_DEVICE" screenshot "$file"
+          sips -g pixelWidth -g pixelHeight "$file"
+          python3 - "$file" <<'PY'
+          import struct,sys
+          with open(sys.argv[1],"rb") as f:
+              h=f.read(24)
+          assert h[:8]==b"\x89PNG\r\n\x1a\n", "Expected PNG screenshot"
+          w,h=struct.unpack(">II",h[16:24])
+          assert {w,h}=={2064,2752}, f"Unexpected 13-inch screenshot dimensions: {w}x{h}"
+          print(f"Native iPad screenshot: {w}x{h}")
+          PY
+          xcrun xcresulttool export attachments --path "$RUNNER_TEMP/GiveriPadTests.xcresult" --output-path "$RUNNER_TEMP/GiveriPadPreview/UITestAttachments"
+      - name: Clean up required iPad simulator (mandatory)
+        if: always()
+        timeout-minutes: 9
+        run: |
+          set -euo pipefail
+          if [ -n "${REQUIRED_IPAD_DEVICE:-}" ]; then
+            python3 - "$REQUIRED_IPAD_DEVICE" <<'PY'
+          import json,subprocess,sys
+          device=sys.argv[1]
+          def get():
+              d=json.loads(subprocess.check_output(["xcrun","simctl","list","devices","--json"],timeout=120))["devices"]
+              return next((v for values in d.values() for v in values if v["udid"]==device),None)
+          state=get()
+          if state is not None:
+              if state["state"] != "Shutdown":
+                  subprocess.run(["xcrun","simctl","shutdown",device],timeout=90,check=True)
+              subprocess.run(["xcrun","simctl","delete",device],timeout=90,check=True)
+          if get() is not None:
+              raise RuntimeError("Required iPad UI test simulator was not deleted")
+          PY
+          fi
+      - name: Upload synthetic iPad preview and UI attachments
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: giver-ipad-native-preview
+          path: ${{ runner.temp }}/GiveriPadPreview
+          retention-days: 3
+          if-no-files-found: error
+
+
+  simulator:
+    name: simulator
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    needs: [contracts_and_archive, iphone_ui, ipad_ui]
+    if: always()
+    env:
+      BUILD_RESULT: ${{ needs.contracts_and_archive.result }}
+      IPHONE_RESULT: ${{ needs.iphone_ui.result }}
+      IPAD_RESULT: ${{ needs.ipad_ui.result }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Require all native gates and exact iPhone and iPad test coverage
+        run: |
+          set -euo pipefail
+          test "$BUILD_RESULT" = success
+          test "$IPHONE_RESULT" = success
+          test "$IPAD_RESULT" = success
+          python3 - <<'PY'
+          from collections import Counter
+          from pathlib import Path
+          import re
+          workflow=Path(".github/workflows/giver-ios.yml").read_text()
+          matrix=workflow.split("  iphone_ui:\n",1)[1].split("    runs-on:",1)[0]
+          cohorts=re.findall(r"            count: (\d+)\n            tests: >-\n((?:              test\w+\n)+)",matrix)
+          methods=[]
+          for count, cohort in cohorts:
+              names=cohort.split()
+              assert len(names)==int(count), names
+              methods.extend(names)
+          phone=re.findall(r"@MainActor func (test\w+)",Path("ios/UITests/ProfileEditorUITests.swift").read_text())
+          pad=re.findall(r"@MainActor func (test\w+)",Path("ios/UITests/IPadLayoutUITests.swift").read_text())
+          assert len(cohorts)==4 and len(methods)==20 and len(phone)==20 and Counter(methods)==Counter(phone), (methods,phone)
+          assert len(pad)==5 and methods.count("testAccountDeletionRequiresPasswordAndConfirmation")==1
+          assert "-only-testing:GiverUITests/IPadLayoutUITests" in workflow
+          assert "-only-testing:GiverUITests/ProfileEditorUITests/testAccountDeletionRequiresPasswordAndConfirmation" in workflow
+          print("Verified all 20 iPhone UI tests and 6 iPad UI tests, with mandatory build and cleanup gates.")
+          PY
