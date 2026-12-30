@@ -50,6 +50,7 @@ try{
  app.stdout.on('data',x=>log+=x);app.stderr.on('data',x=>log+=x);
  let healthy=false;for(let n=0;n<100;n++){try{healthy=(await fetch(base+'/api/health')).ok;if(healthy)break;}catch{}if(app.exitCode!==null)break;await pause(250);}assert.ok(healthy,'local fixture starts');
  // Confirm actual fixture API semantics before attempting graphical checks.
+ assert.equal((await fetch(base+'/api/posts/'+target)).status,401,'copied conversation still requires sign-in');
  const fixtureResponse=await fetch(base+'/api/posts/'+target,{headers:{cookie:'nl_session='+readers[0].token}});assert.equal(fixtureResponse.status,200);const fixturePost=(await fixtureResponse.json()).post;
  assert.equal(fixturePost.likeCount,8);assert.equal(fixturePost.boostCount,1);assert.equal(fixturePost.replyCount,2);assert.ok(fixturePost.canSuggestNote);assert.equal(fixturePost.bookmarked,false);assert.deepEqual(fixturePost.reactionCounts,Object.fromEntries(labels.map(k=>[k.toLowerCase(),1])));
  const feedResponse=await fetch(base+'/api/feed?tab=latest',{headers:{cookie:'nl_session='+readers[0].token}});assert.equal(feedResponse.status,200);assert.ok((await feedResponse.json()).posts.some(post=>post.id===target));console.log('PASS actual isolated API fixture: counts, context eligibility and home visibility');
@@ -94,7 +95,8 @@ try{
     const timestamp=card.getByRole('link',{name:'Open post thread',exact:true});
     await target44(page,timestamp,width,'timestamp');assert.match(await timestamp.innerText(),/^\d+[mhd]$/);
     await more.click();const menu=card.getByRole('group',{name:'More post actions',exact:true});await menu.waitFor();
-    const copy=menu.getByRole('button',{name:'Copy post',exact:true});
+    const copy=menu.getByRole('button',{name:'Copy Link',exact:true});
+    assert.equal(await menu.getByRole('button',{name:/^Copy (?:post|text)$/i}).count(),0,'no duplicate text-copy menu action');
     for(const [name,el] of Object.entries({quote,report,suggest,copy}))await target44(page,el,width,name);
     assert.ok(await menu.evaluate(el=>el.contains(document.activeElement)),'focus enters more actions');
     await page.keyboard.press('ArrowDown');assert.ok(await copy.evaluate(el=>document.activeElement===el),'arrow moves focus');
@@ -114,11 +116,29 @@ try{
     const body=card.getByText(fixtureText,{exact:true});
     await body.evaluate(el=>{const selection=window.getSelection(),range=document.createRange();range.selectNodeContents(el);selection.removeAllRanges();selection.addRange(range);});
     await body.dispatchEvent('click',{button:0,detail:1});assert.equal(page.url(),beforeUrl,'selection does not navigate');
+    assert.equal(await page.evaluate(()=>window.getSelection().toString()),fixtureText,'normal text selection remains intact');
     await page.evaluate(()=>window.getSelection().removeAllRanges());
-    // A real browser clipboard write receives only the publicly safe fixture.
+    // Real browser clipboard: copy the canonical Giv'er conversation even
+    // from the synthetic local origin, not post text or an embedded URL.
     await context.grantPermissions(['clipboard-read','clipboard-write'],{origin:base});
-    await more.click();await copy.click();await card.getByText('Post text copied.',{exact:true}).waitFor();
-    assert.equal(await page.evaluate(()=>navigator.clipboard.readText()),fixtureText);
+    await more.click();await copy.scrollIntoViewIfNeeded();
+    const copyAnchor=await card.evaluate(el=>({scroll:window.scrollY,top:el.getBoundingClientRect().top}));
+    await copy.click();await card.getByText('Post link copied.',{exact:true}).waitFor();
+    assert.equal(await page.evaluate(()=>navigator.clipboard.readText()),'https://joingiver.ca/p/'+target);
+    assert.equal(page.url(),beforeUrl);assert.equal(await menu.isVisible(),false);assert.ok(await more.evaluate(el=>document.activeElement===el),'Copy Link restores menu focus');
+    await still(page,card,copyAnchor);
+    if(width===390&&label==='home'){
+      // Simulate a denied clipboard write after genuine success; keep the
+      // original clipboard and present a discoverable manual alternative.
+      await page.evaluate(()=>{Object.defineProperty(navigator.clipboard,'writeText',{configurable:true,value:()=>Promise.reject(new DOMException('Clipboard denied','NotAllowedError'))});});
+      try{
+        await more.click();await copy.click();await card.getByText('Couldn’t copy the post link. Press and hold or right-click the time beside the name to copy its link.',{exact:true}).waitFor();
+        assert.equal(await page.evaluate(()=>navigator.clipboard.readText()),'https://joingiver.ca/p/'+target);
+        assert.equal(page.url(),beforeUrl);assert.equal(await menu.isVisible(),false);
+        assert.equal(await timestamp.getAttribute('href'),'/p/'+target);
+      }finally{await page.evaluate(()=>{delete navigator.clipboard.writeText;});}
+      await more.click();await copy.click();await card.getByText('Post link copied.',{exact:true}).waitFor();
+    }
    }
    const anchor=await card.evaluate(el=>({scroll:window.scrollY,top:el.getBoundingClientRect().top}));
    const viewCount=await view.innerText();

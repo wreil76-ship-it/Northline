@@ -69,8 +69,9 @@ export async function getSessionFromCookies(): Promise<SessionRecord | null> {
 async function getSessionFromToken(token: string | null): Promise<SessionRecord | null> {
   if (!token) return null;
   if (Math.random() < 0.05) await pruneExpiredSessions();
-  const row = await sqlOne<SessionUser & { session_id: string; session_created_at: string; last_seen_at: string }>(
-    `select s.id as session_id, s.created_at as session_created_at, s.last_seen_at, ${USER_COLUMNS}
+  const row = await sqlOne<SessionUser & { session_id: string; session_created_at: string; last_seen_at: string; refresh_due: boolean }>(
+    `select s.id as session_id, s.created_at as session_created_at, s.last_seen_at,
+       s.last_seen_at <= now() - interval '60 seconds' as refresh_due, ${USER_COLUMNS}
      from sessions s
      join users u on u.id = s.user_id
      where s.token_hash = $1 and s.revoked_at is null`,
@@ -81,8 +82,17 @@ async function getSessionFromToken(token: string | null): Promise<SessionRecord 
     await sql("delete from sessions where id = $1", [row.session_id]);
     return null;
   }
-  await sql("update sessions set last_seen_at = now() where id = $1", [row.session_id]);
-  const { session_id, session_created_at: _created, last_seen_at: _seen, ...user } = row;
+  // Authentication, revocation, suspension and expiry are checked on every
+  // request. Coalesce only the activity write: the persisted timestamp never
+  // moves into the future or extends an idle session beyond the current rule.
+  // The SQL predicate prevents simultaneous requests from writing repeatedly.
+  if (row.refresh_due) {
+    await sql(
+      "update sessions set last_seen_at = now() where id = $1 and revoked_at is null and last_seen_at <= now() - interval '60 seconds'",
+      [row.session_id],
+    );
+  }
+  const { session_id, session_created_at: _created, last_seen_at: _seen, refresh_due: _refresh, ...user } = row;
   return { sessionId: session_id, user };
 }
 

@@ -175,6 +175,7 @@ export function PostCard({
   const [menuOpen,setMenuOpen] = useState(false);
   const [noteOpen,setNoteOpen] = useState(false);
   const [noteSent,setNoteSent] = useState(false);
+  const [copyLinkError,setCopyLinkError] = useState("");
   const reportForm = useRef<HTMLDivElement>(null);
   const skipCardClick = useRef(false);
   const canNavigate = !post.hidden && !post.removed;
@@ -217,7 +218,7 @@ export function PostCard({
     }
   },[reporting]);
   useEffect(()=>{
-    setMenuOpen(false);setNoteOpen(false);setNoteSent(false);
+    setMenuOpen(false);setNoteOpen(false);setNoteSent(false);setCopyLinkError("");
   },[post.id,accountId]);
   function menuKeys(event:KeyboardEvent<HTMLDivElement>) {
     if (!menuOpen) return;
@@ -252,12 +253,17 @@ export function PostCard({
     if(selection&&!selection.isCollapsed)return;
     postAnchor.current?.click();
   }
-  async function copyPost() {
-    if(!canNavigate||!post.body.trim())return;
+  async function copyPostLink() {
+    if (!me || !canNavigate) return;
+    // Copy the conversation itself, never the embedded media, a tracking URL
+    // or the current browser origin. The existing thread still checks access.
+    const link = `https://joingiver.ca/p/${encodeURIComponent(post.id)}`;
     try {
-      await navigator.clipboard.writeText(publicLinkText(post.body));
-      setMessage("Post text copied.");
-    } catch {setMessage("Couldn’t copy post text. You can select and copy the text manually.");}
+      await navigator.clipboard.writeText(link);
+      setCopyLinkError("");setMessage("Post link copied.");
+    } catch {
+      setMessage("");setCopyLinkError("Couldn’t copy the post link. Press and hold or right-click the time beside the name to copy its link.");
+    }
   }
   const composeSection = useRef<HTMLElement>(null);
   const composeId = useId();
@@ -507,7 +513,7 @@ export function PostCard({
               {canComposeInline?<button type="button" aria-label="Quote" aria-expanded={composeMode==="quote"}
                 aria-controls={composeMode==="quote"?composeId:undefined} disabled={composerBusy}
                 onClick={()=>{dismissMenu(true);startCompose("quote");}}><PostActionIcon name="quote"/> Quote</button>:null}
-              {canNavigate&&post.body.trim()?<button type="button" onClick={()=>{dismissMenu(true);void copyPost();}}>Copy post</button>:null}
+              {me&&canNavigate?<button type="button" onClick={()=>{dismissMenu(true);void copyPostLink();}}>Copy Link</button>:null}
               <button type="button" aria-label="Report" aria-expanded={reporting} aria-controls={reporting?reportId:undefined}
                 onClick={()=>{dismissMenu(true);setReporting(v=>!v);}}><PostActionIcon name="report"/> Report</button>
               {post.canSuggestNote&&canNavigate&&!noteSent?<button type="button" aria-label="Suggest a Context Note"
@@ -645,6 +651,7 @@ export function PostCard({
           </div>
         ) : null}
         {deleteError ? <p className="small error" role="alert">{deleteError}</p> : null}
+        {copyLinkError ? <p className="small error" role="alert">{copyLinkError}</p> : null}
         {message ? <p className="small ok" role="status">{message}</p> : null}
         {composeStatus ? <p className="small ok" role="status">{composeStatus}{quoteLink ? <> <Link href={`/p/${quoteLink}`}>Open your quote</Link></> : null}</p> : null}
       </div>
