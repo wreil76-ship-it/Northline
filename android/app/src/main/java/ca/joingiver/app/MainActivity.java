@@ -26,6 +26,8 @@ import android.os.Bundle;
 import android.text.InputType;
 import android.view.Gravity;
 import android.view.View;
+import android.view.MotionEvent;
+import android.view.ViewConfiguration;
 import android.view.ViewGroup;
 import android.view.WindowInsets;
 import android.view.WindowManager;
@@ -35,7 +37,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 public final class MainActivity extends ComponentActivity {
-    private static final int BG=0xff10141b, CARD=0xff181f28, TEXT=0xfff3f5f8, MUTED=0xffaab6c4, RED=0xffb84150, ACCENT=0xffff7c88, LINE=0xff303945, GOLD=0xffffd675, GOLD_INK=0xff30200a;
+    private int BG=0xff10141b, CARD=0xff181f28, TEXT=0xfff3f5f8, MUTED=0xffaab6c4, RED=0xffb84150, ACCENT=0xffff7c88, LINE=0xff303945, GOLD=0xffffd675, GOLD_INK=0xff30200a;
     private final ExecutorService executor=Executors.newSingleThreadExecutor();
     private final java.util.concurrent.ThreadPoolExecutor avatarExecutor=new java.util.concurrent.ThreadPoolExecutor(2,2,30,java.util.concurrent.TimeUnit.SECONDS,new java.util.concurrent.ArrayBlockingQueue<>(24),new java.util.concurrent.ThreadPoolExecutor.DiscardPolicy());
     private static java.util.function.Function<android.content.Context,GiverApi> apiFactory=GiverApi::new;
@@ -46,6 +48,146 @@ public final class MainActivity extends ComponentActivity {
     private ScrollView scroll;
     private boolean busy, destroyed, canada;
     private String tab="latest", currentTitle="";
+    private boolean lightTheme;
+    private Button alertButton;
+    private FrameLayout homeViewport;
+    private LinearLayout homeFeed;
+    private final java.util.ArrayList<HomePostRow> homeRows=new java.util.ArrayList<>();
+    private LinearLayout homeSheet;
+    private View homeScrim;
+    private EditText homeEditor;
+    private boolean homeComposerOpen;
+    private PhotoDraftSnapshot homeDraft;
+    private final java.util.LinkedHashMap<String,Long> campfireSeen=new java.util.LinkedHashMap<>();
+    private String campfireOwner="";
+    private long touchEpoch;
+    private float touchDownX,touchDownY;
+    private boolean touchMoved;
+    @Override public boolean dispatchTouchEvent(MotionEvent event){
+        switch(event.getActionMasked()){
+            case MotionEvent.ACTION_DOWN:touchDownX=event.getX();touchDownY=event.getY();touchMoved=false;break;
+            case MotionEvent.ACTION_MOVE:if(!touchMoved&&(Math.abs(event.getX()-touchDownX)>ViewConfiguration.get(this).getScaledTouchSlop()||Math.abs(event.getY()-touchDownY)>ViewConfiguration.get(this).getScaledTouchSlop())){touchMoved=true;touchEpoch++;}break;
+        }
+        return super.dispatchTouchEvent(event);
+    }
+    private void applyAppearance(){
+        lightTheme=getSharedPreferences("giver-appearance",MODE_PRIVATE).getBoolean("light",false);
+        BG=lightTheme?0xfff4f5f7:0xff10141b; CARD=lightTheme?0xffffffff:0xff181f28;
+        TEXT=lightTheme?0xff18212d:0xfff3f5f8; MUTED=lightTheme?0xff53606e:0xffaab6c4;
+        LINE=lightTheme?0xffd4d8de:0xff303945; ACCENT=lightTheme?0xffa92939:0xffff7c88;
+        getWindow().setStatusBarColor(CARD);getWindow().setNavigationBarColor(CARD);
+        getWindow().getDecorView().setSystemUiVisibility(lightTheme?(View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR|View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR):0);
+    }
+    private AlertDialog.Builder dialog(){return new AlertDialog.Builder(this,lightTheme?android.R.style.Theme_Material_Light_Dialog_Alert:android.R.style.Theme_Material_Dialog_Alert);}
+    private void changeAppearance(){
+        if(busy)return;
+        if(!routeKey.startsWith("home:")){
+            dialog().setTitle("Change appearance?").setMessage("This returns Home. Cancel to keep working on your current screen.").setNegativeButton("Cancel",null).setPositiveButton("Change",(d,i)->{if(!busy){getSharedPreferences("giver-appearance",MODE_PRIVATE).edit().putBoolean("light",!lightTheme).apply();applyAppearance();home();}}).show();return;
+        }
+        getSharedPreferences("giver-appearance",MODE_PRIVATE).edit().putBoolean("light",!lightTheme).apply();
+        applyAppearance();refreshPreservingPostScroll(this::home);
+    }
+    private void accountMenu(){
+        if(viewer==null||!Contract.normalAccess(viewer))return;
+        final String member=owner(); final LinearLayout expected=root;
+        java.util.ArrayList<String> names=new java.util.ArrayList<>();
+        java.util.ArrayList<Runnable> actions=new java.util.ArrayList<>();
+        names.add("My profile");actions.add(()->profile(viewer.optString("handle"),null));
+        names.add("Privacy");actions.add(this::privacy);
+        names.add("Safety");actions.add(this::privacy);
+        names.add("Cabins");actions.add(this::cabins);
+        names.add("Jukebox");actions.add(this::jukebox);
+        names.add("Charter");actions.add(()->site("/charter"));names.add("Support");actions.add(()->site("/support"));
+        names.add("Local Alerts");actions.add(()->site("/local-alerts"));
+        if(viewer.optBoolean("podcastPilot")){names.add("Podcast Hub");actions.add(()->site("/podcasts"));}
+        if("moderator".equals(viewer.optString("role"))||viewer.optBoolean("isAdmin")){names.add("Mod tools");actions.add(()->site("/moderation"));names.add("Context reviews");actions.add(()->site("/context-review"));}
+        if(viewer.optBoolean("isAdmin")){names.add("Admin");actions.add(()->site("/admin"));}
+        names.add(lightTheme?"Dark theme":"Light theme");actions.add(this::changeAppearance);
+        if(routeKey.startsWith("home:")){names.add("Refresh");actions.add(()->refreshPreservingPostScroll(this::home));}
+        names.add("Sign out");actions.add(this::logout);
+        dialog().setTitle("Account menu").setItems(names.toArray(new String[0]),(d,i)->{if(!busy&&expected==root&&member.equals(owner()))actions.get(i).run();}).setNegativeButton("Close",null).show();
+    }
+    private void saveHomeDraft(){
+        if(viewer==null||!Contract.normalAccess(viewer)){homeDraft=null;homeComposerOpen=false;campfireSeen.clear();campfireOrder.clear();campfireOwner="";return;}
+        if(homeDraft!=null&&!owner().equals(homeDraft.owner)){homeDraft=null;homeComposerOpen=false;}
+        if(homeEditor==null)return;
+        for(PhotoDraft d:photoDrafts)if(d.draft==homeEditor&&owner().equals(d.owner)){
+            homeDraft=new PhotoDraftSnapshot(owner(),"home",d.draft.getText().toString(),d.snapshot(),d.video);break;
+        }
+    }
+    private void toggleHomeComposer(boolean open){
+        if(homeSheet==null||busy)return;
+        homeComposerOpen=open;
+        homeSheet.setVisibility(open?View.VISIBLE:View.GONE);if(homeOverlay!=null)homeOverlay.setVisibility(open?View.VISIBLE:View.GONE);homeScrim.setVisibility(open?View.VISIBLE:View.GONE);
+        scroll.setImportantForAccessibility(open?View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS:View.IMPORTANT_FOR_ACCESSIBILITY_AUTO);
+        if(!open){
+            if(homeEditor!=null){((android.view.inputmethod.InputMethodManager)getSystemService(INPUT_METHOD_SERVICE)).hideSoftInputFromWindow(homeEditor.getWindowToken(),0);homeEditor.clearFocus();}
+            root.requestFocus();
+        }else if(homeEditor!=null){homeEditor.requestFocus();}
+    }
+    private void attachHomeComposer(){
+        if(homeViewport==null)return;
+        homeScrim=new View(this);homeScrim.setBackgroundColor(0x88000000);homeScrim.setContentDescription("Close composer");
+        homeScrim.setOnClickListener(v->toggleHomeComposer(false));
+        homeViewport.addView(homeScrim,new FrameLayout.LayoutParams(-1,-1));homeScrim.setVisibility(View.GONE);
+        ScrollView editorScroll=new ScrollView(this); editorScroll.setFillViewport(false);
+        homeSheet=column();homeSheet.setBackgroundColor(CARD);homeSheet.setPadding(dp(8),dp(4),dp(8),dp(8));
+        LinearLayout head=horizontal();TextView title=heading("New post");head.addView(title,new LinearLayout.LayoutParams(0,-2,1));head.addView(flatButton("Close composer",MUTED,()->toggleHomeComposer(false)));add(homeSheet,head);
+        homeEditor=composer(homeSheet,"What’s the word, eh?",null,null,()->{homeComposerOpen=false;homeDraft=null;toggleHomeComposer(false);refreshHomePosts(capturePostScroll());});
+        editorScroll.addView(homeSheet,new ScrollView.LayoutParams(-1,-2));
+        FrameLayout.LayoutParams lp=new FrameLayout.LayoutParams(-1,-1,Gravity.BOTTOM);homeViewport.addView(editorScroll,lp);
+        // Hide the entire overlay (including its touch surface) while closed.
+        editorScroll.setVisibility(View.GONE);
+        homeSheet.setVisibility(View.GONE);
+        if(homeDraft!=null&&owner().equals(homeDraft.owner)){
+            homeEditor.setText(homeDraft.text);
+            for(PhotoDraft d:photoDrafts)if(d.draft==homeEditor){d.items.addAll(homeDraft.photos);d.video=homeDraft.video;d.update();break;}
+        }
+        final View overlay=editorScroll;
+        homeOverlay=overlay;
+        toggleHomeComposer(homeComposerOpen);
+    }
+    private View homeOverlay;
+    private final java.util.ArrayList<String> campfireOrder=new java.util.ArrayList<>();
+    private boolean stableCampfire;
+    private void regionChip(LinearLayout row,String title,boolean selected,Runnable click){Button b=button(title,click,false);b.setSelected(selected);b.setTextColor(selected?ACCENT:MUTED);LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-2,-2);lp.setMarginEnd(dp(6));row.addView(b,lp);}
+    private void feedTab(LinearLayout bar,String title,String value){
+        LinearLayout slot=column();Button b=flatButton(title,tab.equals(value)?ACCENT:MUTED,()->{tab=value;home();});
+        b.setSelected(tab.equals(value));b.setTypeface(null,tab.equals(value)?Typeface.BOLD:Typeface.NORMAL);add(slot,b);
+        View line=new View(this);line.setBackgroundColor(tab.equals(value)?ACCENT:Color.TRANSPARENT);slot.addView(line,new LinearLayout.LayoutParams(-1,dp(2)));bar.addView(slot,new LinearLayout.LayoutParams(0,-2,1));
+    }
+    private void recordCampfireVisible(){
+        if(!"campfire".equals(tab)||!routeKey.startsWith("home:")||scroll==null||!scroll.isLaidOut()||busy||pendingAnchor!=null||homeComposerOpen||!foreground||!owner().equals(campfireOwner))return;
+        int[] viewport=new int[2],point=new int[2];scroll.getLocationOnScreen(viewport);int top=viewport[1],bottom=top+scroll.getHeight();long now=System.currentTimeMillis();
+        for(PostMarker item:postMarkers){View v=item.view;if(!v.isShown()||!v.isAttachedToWindow()||v.getHeight()==0)continue;v.getLocationOnScreen(point);
+            int visible=Math.min(bottom,point[1]+v.getHeight())-Math.max(top,point[1]);
+            if(visible>0&&visible>=Math.min(v.getHeight(),scroll.getHeight())/2){campfireSeen.remove(item.id);campfireSeen.put(item.id,now);}
+        }
+        while(campfireSeen.size()>250)campfireSeen.remove(campfireSeen.keySet().iterator().next());
+    }
+    private JSONArray campfire(JSONArray rows){
+        if(rows==null)return rows;
+        String member=owner();if(!member.equals(campfireOwner)){campfireSeen.clear();campfireOrder.clear();campfireOwner=member;}
+        long now=System.currentTimeMillis();campfireSeen.entrySet().removeIf(e->now-e.getValue()>7L*24*60*60*1000);
+        java.util.ArrayList<JSONObject> fresh=new java.util.ArrayList<>(),rest=new java.util.ArrayList<>();
+        for(int i=0;i<rows.length();i++){JSONObject p=rows.optJSONObject(i);if(!Contract.visiblePost(p))continue;
+            if(HomeParity.fresh(p.optString("createdAt"),now)&&!campfireSeen.containsKey(p.optString("id")))fresh.add(p);else rest.add(p);}
+        JSONArray result=new JSONArray();String author="";
+        if(stableCampfire){
+            java.util.LinkedHashMap<String,JSONObject> current=new java.util.LinkedHashMap<>();
+            for(int i=0;i<rows.length();i++){JSONObject p=rows.optJSONObject(i);if(Contract.visiblePost(p))current.put(p.optString("id"),p);}
+            for(String id:campfireOrder){JSONObject p=current.remove(id);if(p!=null)result.put(p);}
+            for(JSONObject p:current.values())result.put(p);
+            campfireOrder.clear();for(int i=0;i<result.length();i++)campfireOrder.add(result.optJSONObject(i).optString("id"));
+            return result;
+        }
+        while(!fresh.isEmpty()){int pick=0;for(int i=0;i<Math.min(4,fresh.size());i++)if(!author.equals(fresh.get(i).optJSONObject("author").optString("id"))){pick=i;break;}
+            JSONObject p=fresh.remove(pick);author=p.optJSONObject("author").optString("id");result.put(p);}
+        for(JSONObject p:rest)result.put(p);
+        campfireOrder.clear();for(int i=0;i<result.length();i++)campfireOrder.add(result.optJSONObject(i).optString("id"));
+        while(campfireSeen.size()>250)campfireSeen.remove(campfireSeen.keySet().iterator().next());
+        return result;
+    }
     private Runnable refresh=()->{};
     private String newsRegion="canada";
     private final android.os.Handler sectionHandler=new android.os.Handler(android.os.Looper.getMainLooper());
@@ -127,9 +269,9 @@ public final class MainActivity extends ComponentActivity {
     private LinearLayout pendingAnchorRoot;
     private boolean preservingScreen;
     private android.view.ViewTreeObserver anchorObserver;
-    private android.view.ViewTreeObserver.OnGlobalLayoutListener anchorLayout;
+    private android.view.ViewTreeObserver.OnPreDrawListener anchorLayout;
     private void removeAnchorListener(){
-        if(anchorObserver!=null&&anchorLayout!=null&&anchorObserver.isAlive())anchorObserver.removeOnGlobalLayoutListener(anchorLayout);
+        if(anchorObserver!=null&&anchorLayout!=null&&anchorObserver.isAlive())anchorObserver.removeOnPreDrawListener(anchorLayout);
         anchorObserver=null;anchorLayout=null;
     }
     private void cancelAnchor(){
@@ -154,8 +296,8 @@ public final class MainActivity extends ComponentActivity {
         return anchor!=null&&viewer!=null&&Contract.normalAccess(viewer)&&anchor.owner.equals(viewer.optString("id"))&&anchor.route.equals(routeKey);
     }
     /** Preserve only mutation-driven refreshes of the same account and logical screen. */
-    private void refreshPreservingPostScroll(Runnable refreshScreen){
-        ScrollAnchor anchor=capturePostScroll();
+    private void refreshPreservingPostScroll(Runnable refreshScreen){refreshPreservingPostScroll(capturePostScroll(),refreshScreen);}
+    private void refreshPreservingPostScroll(ScrollAnchor anchor,Runnable refreshScreen){
         if(anchor==null){preservingScreen=true;try{refreshScreen.run();}finally{preservingScreen=false;scheduleVideoScan();}return;}
         cancelAnchor();pendingAnchor=anchor;preservingScreen=true;
         try{refreshScreen.run();}finally{
@@ -171,25 +313,25 @@ public final class MainActivity extends ComponentActivity {
         final ScrollView target=scroll;final LinearLayout targetRoot=root;
         anchorObserver=target.getViewTreeObserver();
         if(!anchorObserver.isAlive()){cancelAnchor();scheduleVideoScan();return;}
+        final long epoch=touchEpoch;final int[] attempts={0};
         anchorLayout=()->{
-            removeAnchorListener();
-            if(pendingAnchor!=anchor||pendingAnchorRoot!=targetRoot||root!=targetRoot||scroll!=target||!anchorScope(anchor)){
-                cancelAnchor();scheduleVideoScan();return;
+            if(pendingAnchor!=anchor||pendingAnchorRoot!=targetRoot||root!=targetRoot||scroll!=target||!anchorScope(anchor)||epoch!=touchEpoch){
+                cancelAnchor();scheduleVideoScan();return true;
             }
             int desired=anchor.fallbackY;int[] viewport=new int[2],point=new int[2];target.getLocationOnScreen(viewport);
-            // Refetch remains authoritative. If the first visible post disappeared, use a surviving
-            // visible neighbor; never resurrect old/removed/blocked views to restore position.
+            // Never resurrect old rows: only match a surviving fresh visible ID.
             outer:for(PostOffset old:anchor.visible)for(PostMarker marker:new java.util.ArrayList<>(postMarkers)){
                 if(old.id.equals(marker.id)&&marker.view.isAttachedToWindow()&&marker.view.isShown()&&marker.view.getHeight()>0){
-                    marker.view.getLocationOnScreen(point);
-                    desired=target.getScrollY()+point[1]-viewport[1]-old.offset;
-                    break outer;
+                    marker.view.getLocationOnScreen(point);desired=target.getScrollY()+point[1]-viewport[1]-old.offset;break outer;
                 }
             }
-            target.scrollTo(0,Math.max(0,desired));
-            cancelAnchor();scheduleVideoScan();
+            int prior=target.getScrollY();target.scrollTo(0,Math.max(0,desired));
+            // If fresh layout moved the anchor, cancel this draw. Next pre-draw rechecks
+            // the actual position before it can be presented. Bound retries near a short/empty feed.
+            if(target.getScrollY()!=prior&&attempts[0]++<2){target.postInvalidateOnAnimation();return false;}
+            cancelAnchor();scheduleVideoScan();return true;
         };
-        anchorObserver.addOnGlobalLayoutListener(anchorLayout);target.requestLayout();
+        anchorObserver.addOnPreDrawListener(anchorLayout);target.requestLayout();
     }
     private void markPost(String id,View box){
         box.setTag("post:"+id);PostMarker marker=new PostMarker(id,box);postMarkers.add(marker);
@@ -602,7 +744,7 @@ public final class MainActivity extends ComponentActivity {
         scheduleVideoScan();
     }
     private boolean videoOwner(String id){return !destroyed&&foreground&&viewer!=null&&Contract.validId(id)&&id.equals(viewer.optString("id"))&&Contract.normalAccess(viewer);}
-    private void scheduleVideoScan(){schedulePhotoScan();
+    private void scheduleVideoScan(){schedulePhotoScan();recordCampfireVisible();
         videoHandler.removeCallbacks(videoScan);
         if(foreground&&!destroyed&&pendingAnchor==null&&!preservingScreen)videoHandler.post(videoScan);
     }
@@ -921,13 +1063,14 @@ public final class MainActivity extends ComponentActivity {
     private interface Render { void show(JSONObject data); }
 
     @Override public void onCreate(Bundle saved) {
-        super.onCreate(saved);api=apiFactory.apply(getApplicationContext());
+        super.onCreate(saved);applyAppearance();api=apiFactory.apply(getApplicationContext());
         photoPicker=registerForActivityResult(new ActivityResultContracts.GetContent(),this::onProfilePhotoPicked);
         postPhotoPicker=registerForActivityResult(new ActivityResultContracts.PickMultipleVisualMedia(4),this::onPostPhotosPicked);
         postVideoPicker=registerForActivityResult(new ActivityResultContracts.PickVisualMedia(),this::onPostVideoPicked);
         getOnBackPressedDispatcher().addCallback(this,new OnBackPressedCallback(true){
             @Override public void handleOnBackPressed(){
                 if(busy)return;
+                if(homeComposerOpen&&homeSheet!=null){toggleHomeComposer(false);return;}
                 if(viewer==null){ if(currentTitle.equals("Forgot password"))loginScreen();else finish();return; }
                 if(currentTitle.equals("Delete account")){leaveAccountDeletion();return;}
                 if(!Contract.normalAccess(viewer)){restrictedScreen();return;}
@@ -942,7 +1085,7 @@ public final class MainActivity extends ComponentActivity {
     @Override protected void onResume(){super.onResume();foreground=true;scheduleVideoScan();if(musicSession!=null)musicSession.startPresence();}
     @Override protected void onPause(){setLoginPasswordVisible(false);clearAccountDeletionFields();foreground=false;if(musicSession!=null)musicSession.suspend();closeNativeClip();pausePhotoUi();videoHandler.removeCallbacks(videoScan);for(VideoCard card:new java.util.ArrayList<>(videoCards))card.stop(false);super.onPause();}
     @Override protected void onDestroy() {
-        stopSectionTimer();leaveMusicRoom();musicExecutor.shutdown();cancelAnchor();clearThreadReturn();clearVideoCards();clearPhotoUi();preservedPhotoDrafts.clear();destroyed=true;clipExecutor.shutdown();photoExecutor.shutdownNow();profileEditor=null;photoPickerTarget=null; executor.shutdownNow(); avatarExecutor.shutdownNow(); super.onDestroy();
+        stopSectionTimer();leaveMusicRoom();musicExecutor.shutdown();cancelAnchor();clearThreadReturn();clearVideoCards();clearPhotoUi();preservedPhotoDrafts.clear();homeDraft=null;campfireSeen.clear();campfireOrder.clear();destroyed=true;clipExecutor.shutdown();photoExecutor.shutdownNow();profileEditor=null;photoPickerTarget=null; executor.shutdownNow(); avatarExecutor.shutdownNow(); super.onDestroy();
     }
     private int dp(float n) { return Math.round(n*getResources().getDisplayMetrics().density); }
     private LinearLayout column() { LinearLayout l=new LinearLayout(this); l.setOrientation(LinearLayout.VERTICAL); return l; }
@@ -959,7 +1102,7 @@ public final class MainActivity extends ComponentActivity {
     private Button button(String title,Runnable click,boolean emphasized) {
         Button b=new Button(this);b.setText(title);b.setAllCaps(false);b.setTextSize(14);b.setMinHeight(dp(48));b.setMinimumHeight(dp(48));
         b.setMinWidth(0);b.setMinimumWidth(0);b.setElevation(0);b.setStateListAnimator(null);
-        b.setTypeface(null,Typeface.BOLD);b.setTextColor(TEXT);b.setBackgroundTintList(null);
+        b.setTypeface(null,Typeface.BOLD);b.setTextColor(emphasized?Color.WHITE:TEXT);b.setBackgroundTintList(null);
         b.setBackground(touch(emphasized?RED:BG,24,emphasized?0:LINE));b.setPadding(dp(14),dp(9),dp(14),dp(9));
         b.setOnClickListener(v->{if(!busy)click.run();});return b;
     }
@@ -978,7 +1121,7 @@ public final class MainActivity extends ComponentActivity {
     private LinearLayout horizontal(){LinearLayout l=new LinearLayout(this);l.setOrientation(LinearLayout.HORIZONTAL);l.setGravity(Gravity.CENTER_VERTICAL);return l;}
     private void compact(LinearLayout row,String title,int color,Runnable click){
         Button b=flatButton(title,color,click);b.setTextSize(13);b.setGravity(Gravity.CENTER);
-        row.addView(b,new LinearLayout.LayoutParams(0,dp(48),1));
+        row.addView(b,new LinearLayout.LayoutParams(0,-2,1));
     }
     private void pill(LinearLayout row,String title,boolean selected,Runnable click){
         Button b=button(title,click,selected);b.setSelected(selected);LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-2,-2);p.setMarginEnd(dp(8));row.addView(b,p);
@@ -997,6 +1140,7 @@ public final class MainActivity extends ComponentActivity {
                     case "Search":canvas.drawCircle(10,10,6.5f,paint);canvas.drawLine(15,15,21,21,paint);break;
                     case "Alerts":p.moveTo(5,17);p.lineTo(7,14);p.lineTo(7,9);p.cubicTo(7,2,17,2,17,9);p.lineTo(17,14);p.lineTo(19,17);p.close();canvas.drawPath(p,paint);canvas.drawArc(new RectF(9,17,15,22),0,180,false,paint);break;
                     case "Messages":canvas.drawRoundRect(new RectF(3,5,21,19),3,3,paint);p.moveTo(4,7);p.lineTo(12,13);p.lineTo(20,7);canvas.drawPath(p,paint);break;
+                    case "Trending":p.moveTo(3,19);p.lineTo(9,12);p.lineTo(14,15);p.lineTo(21,5);p.moveTo(15,5);p.lineTo(21,5);p.lineTo(21,11);canvas.drawPath(p,paint);break;
                     case "Saved":p.moveTo(7,3);p.lineTo(17,3);p.lineTo(17,21);p.lineTo(12,17);p.lineTo(7,21);p.close();canvas.drawPath(p,paint);break;
                     default:p.moveTo(12,3);p.lineTo(20,6);p.lineTo(19,14);p.quadTo(17,19,12,21);p.quadTo(7,19,5,14);p.lineTo(4,6);p.close();canvas.drawPath(p,paint);break;
                 }
@@ -1010,9 +1154,9 @@ public final class MainActivity extends ComponentActivity {
     }
     private void navigationItem(LinearLayout nav,String name,boolean selected,Runnable click){
         int color=selected?ACCENT:MUTED;Button b=flatButton(name,color,click);b.setTypeface(null,selected?Typeface.BOLD:Typeface.NORMAL);b.setTextSize(11);
-        b.setSelected(selected);b.setGravity(Gravity.CENTER);b.setSingleLine(true);b.setEllipsize(TextUtils.TruncateAt.END);
+        b.setSelected(selected);b.setGravity(Gravity.CENTER);b.setSingleLine(false);b.setMaxLines(2);
         b.setCompoundDrawables(null,navigationIcon(name,color),null,null);b.setCompoundDrawablePadding(dp(3));
-        b.setPadding(dp(1),dp(6),dp(1),dp(4));nav.addView(b,new LinearLayout.LayoutParams(0,dp(61),1));
+        b.setPadding(dp(1),dp(6),dp(1),dp(4));nav.addView(b,new LinearLayout.LayoutParams(0,-2,1));
     }
     private EditText field(String hint,int lines,boolean password){
         EditText e=new EditText(this);e.setHint(hint);e.setTextColor(TEXT);e.setHintTextColor(MUTED);e.setTextSize(16);
@@ -1025,6 +1169,8 @@ public final class MainActivity extends ComponentActivity {
     }
     private void screen(String title,boolean nav,boolean secure){screen(title,nav,secure,"screen:"+title);}
     private void screen(String title,boolean nav,boolean secure,String key) {
+        saveHomeDraft();homeViewport=null;homeFeed=null;homeRows.clear();homeSheet=null;homeOverlay=null;homeScrim=null;homeEditor=null;alertButton=null;
+        if(!key.startsWith("home:"))homeComposerOpen=false;
         setLoginPasswordVisible(false);if(loginPasswordField!=null)loginPasswordField.setText("");loginPasswordField=null;loginPasswordEye=null;
         clearAccountDeletionFields();accountDeletionPassword=null;accountDeletionConfirmation=null;
         if(!openingPostThread&&!(preservingScreen&&routeKey.startsWith("thread:")&&key.startsWith("thread:")))clearThreadReturn();
@@ -1032,7 +1178,7 @@ public final class MainActivity extends ComponentActivity {
         clearVideoCards();profileEditor=null;photoPickerTarget=null;currentTitle=title;avatarExecutor.getQueue().clear();
         if(secure)getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);
-        root=column();root.setBackgroundColor(BG);
+        root=column();root.setBackgroundColor(BG);root.setFocusableInTouchMode(true);root.setFocusable(true);
         root.setOnApplyWindowInsetsListener((view,insets)->{
             if(android.os.Build.VERSION.SDK_INT>=30){
                 android.graphics.Insets bars=insets.getInsets(WindowInsets.Type.systemBars()|WindowInsets.Type.displayCutout());
@@ -1041,15 +1187,18 @@ public final class MainActivity extends ComponentActivity {
             }else view.setPadding(insets.getSystemWindowInsetLeft(),insets.getSystemWindowInsetTop(),insets.getSystemWindowInsetRight(),insets.getSystemWindowInsetBottom());
             return insets;
         });
-        LinearLayout header=column();header.setPadding(dp(16),dp(8),dp(16),dp(8));header.setBackgroundColor(CARD);
+        LinearLayout header=column();header.setPadding(dp(12),dp(2),dp(12),dp(2));header.setBackgroundColor(CARD);
         LinearLayout titleRow=horizontal();
-        TextView titleLabel=heading(title.isEmpty()?"Home":title);
-        if(title.isEmpty())titleLabel.setTypeface(Typeface.create("serif",Typeface.BOLD));
-        titleRow.addView(titleLabel,new LinearLayout.LayoutParams(0,-2,1));
-        if(title.isEmpty()&&nav){
-            titleRow.addView(flatButton("My profile",TEXT,()->{if(viewer!=null)profile(viewer.optString("handle"),null);}),new LinearLayout.LayoutParams(-2,-2));
-            titleRow.addView(flatButton("Refresh",MUTED,this::home),new LinearLayout.LayoutParams(-2,-2));
-        }
+        if(nav){
+            ImageView logo=new ImageView(this);logo.setImageResource(R.drawable.giver_icon);logo.setScaleType(ImageView.ScaleType.CENTER_INSIDE);logo.setContentDescription("Giv’er");
+            titleRow.addView(logo,new LinearLayout.LayoutParams(dp(38),dp(48)));
+            TextView brand=heading("Giv’er");brand.setTypeface(null,Typeface.BOLD);titleRow.addView(brand,new LinearLayout.LayoutParams(0,-2,1));
+            alertButton=flatButton("Alerts",MUTED,this::alerts);alertButton.setCompoundDrawables(navigationIcon("Alerts",MUTED),null,null,null);titleRow.addView(alertButton,new LinearLayout.LayoutParams(-2,-2));
+            String initials=viewer==null?"?":viewer.optString("displayName","?");if(initials.isEmpty())initials="?";
+            FrameLayout avatar=new FrameLayout(this);avatar.setBackground(bordered(BG,24,LINE));avatar.setClipToOutline(true);avatar.setContentDescription("Account menu");avatar.setClickable(true);avatar.setFocusable(true);avatar.setOnClickListener(v->{if(!busy)accountMenu();});
+            TextView initial=label(initials.substring(0,initials.offsetByCodePoints(0,1)).toUpperCase(java.util.Locale.ROOT),18,TEXT);initial.setGravity(Gravity.CENTER);initial.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);avatar.addView(initial,new FrameLayout.LayoutParams(-1,-1));
+            titleRow.addView(avatar,new LinearLayout.LayoutParams(dp(48),dp(48)));if(viewer!=null)loadPortrait(avatar,viewer,viewer.optString("handle"));
+        }else titleRow.addView(heading(title.isEmpty()?"Home":title),new LinearLayout.LayoutParams(0,-2,1));
         add(header,titleRow);
         status=label("",13,MUTED);status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);status.setVisibility(View.GONE);
         status.addTextChangedListener(new android.text.TextWatcher(){
@@ -1064,19 +1213,25 @@ public final class MainActivity extends ComponentActivity {
             return false;
         });
         scroll.addOnLayoutChangeListener((view,l,t,r,b,ol,ot,or,ob)->scheduleVideoScan());
-        content=column();content.setPadding(dp(12),dp(6),dp(12),dp(16));scroll.addView(content,new ScrollView.LayoutParams(-1,-2));
-        root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
+        content=column();content.setPadding(dp(10),dp(4),dp(10),dp(12));scroll.addView(content,new ScrollView.LayoutParams(-1,-2));
+        if(nav&&!title.isEmpty())add(content,heading(title));
+        if(key.startsWith("home:")){
+            homeViewport=new FrameLayout(this);homeViewport.addView(scroll,new FrameLayout.LayoutParams(-1,-1));root.addView(homeViewport,new LinearLayout.LayoutParams(-1,0,1));
+            LinearLayout composeRow=horizontal();composeRow.setGravity(Gravity.END);composeRow.setPadding(dp(8),0,dp(8),0);
+            Button plus=button("+",()->toggleHomeComposer(!homeComposerOpen),true);plus.setContentDescription("New post");plus.setTextSize(24);composeRow.addView(plus,new LinearLayout.LayoutParams(dp(52),dp(48)));add(root,composeRow);
+        }else root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
         if(nav){
             divider(root);LinearLayout bottom=horizontal();bottom.setBackgroundColor(CARD);
-            navigationItem(bottom,"Home",title.isEmpty(),this::returnFromThreadOrHome);navigationItem(bottom,"Search",title.equals("Search")||title.startsWith("Trending"),this::searchScreen);
-            navigationItem(bottom,"Alerts",title.equals("Notifications"),this::alerts);navigationItem(bottom,"Messages",title.equals("Messages")||title.startsWith("Conversation •"),this::messages);
-            navigationItem(bottom,"Saved",title.equals("Saved"),this::saved);navigationItem(bottom,"Privacy",title.equals("Privacy and Safety"),this::privacy);add(root,bottom);
+            navigationItem(bottom,"Home",title.isEmpty(),this::returnFromThreadOrHome);navigationItem(bottom,"Search",title.equals("Search")||title.equals("Trending in Canada"),this::searchScreen);
+            navigationItem(bottom,"Messages",title.equals("Messages")||title.startsWith("Conversation •"),this::messages);
+            navigationItem(bottom,"Trending",title.equals("Trending News"),()->{newsRegion="canada";news();});navigationItem(bottom,"Saved",title.equals("Saved"),this::saved);add(root,bottom);
         }
-        setContentView(root);root.requestApplyInsets();
+        setContentView(root);root.requestApplyInsets();root.requestFocus();
     }
-    private void load(Task work,Render render) {
+    private void load(Task work,Render render) {load(work,render,false);}
+    private void load(Task work,Render render,boolean quiet) {
         if(busy||destroyed)return;
-        busy=true; status.setText("Loading…");
+        busy=true;if(!quiet)status.setText("Loading…");
         executor.execute(()->{
             try {
                 JSONObject result=work.run();
@@ -1102,7 +1257,98 @@ public final class MainActivity extends ComponentActivity {
             return GiverApi.json("viewer",member,"result",work.run());},envelope->{
             JSONObject restricted=envelope.optJSONObject("restricted");
             if(restricted!=null){viewer=restricted;restrictedScreen();return;}
-            viewer=envelope.optJSONObject("viewer");JSONObject result=envelope.optJSONObject("result");if(result!=null)render.show(result);restoreAfterRender();
+            viewer=envelope.optJSONObject("viewer");JSONObject result=envelope.optJSONObject("result");if(result!=null)render.show(result);restoreAfterRender();refreshAlertBadge();
+        });
+    }
+    private void refreshAlertBadge(){
+        final Button badge=alertButton;final LinearLayout expected=root;final String member=owner();
+        if(badge==null||!Contract.validId(member))return;
+        executor.execute(()->{try{int n=Math.max(0,api.get("/api/notifications?unread=1&followers=1&radar=1").optInt("unread"));
+            runOnUiThread(()->{if(!destroyed&&root==expected&&badge==alertButton&&member.equals(owner())){badge.setText(n==0?"Alerts":"Alerts "+(n>99?"99+":n));badge.setContentDescription(n==0?"Alerts":"Alerts, "+n+" unread");}});
+        }catch(Exception ignored){}});
+    }
+    private void reactPreserving(String id,String action,String reaction,Runnable after){
+        final ScrollAnchor initial=capturePostScroll();final ScrollView source=scroll;final LinearLayout expected=root;
+        final long initiatingTouchEpoch=touchEpoch;
+        if(routeKey.startsWith("home:")&&homeFeed!=null){
+            final LinearLayout feed=homeFeed;final String member=owner(),route=routeKey,requestTab=tab;final boolean requestCanada=canada;
+            final Object priorMember=jsonTree(viewer);
+            load(()->{
+                JSONObject current=api.me();
+                if(!Contract.normalAccess(current)||!member.equals(current.optString("id")))return GiverApi.json("member",current,"changed",true);
+                api.react(id,action,reaction);
+                try{
+                    JSONObject fresh=api.me();
+                    if(!Contract.normalAccess(fresh)||!member.equals(fresh.optString("id")))return GiverApi.json("member",fresh,"changed",true);
+                    return GiverApi.json("member",fresh,"feed",api.feed("campfire".equals(requestTab)?"latest":requestTab,requestCanada));
+                }catch(GiverApi.Failure failure){
+                    if(failure.status==401||failure.status==403)throw failure;
+                    throw new GiverApi.Failure(503,"Action saved, but the feed could not refresh. Refresh before trying again.");
+                }catch(Exception failure){throw new GiverApi.Failure(503,"Action saved, but the feed could not refresh. Refresh before trying again.");}
+            },result->{
+                if(root!=expected||scroll!=source||homeFeed!=feed||!route.equals(routeKey))return;
+                JSONObject fresh=result.optJSONObject("member");
+                if(fresh==null){viewer=null;loginScreen();return;}if(!Contract.normalAccess(fresh)){viewer=fresh;restrictedScreen();return;}
+                viewer=fresh;
+                if(result.optBoolean("changed")||!member.equals(owner())){homeDraft=null;home();return;}
+                JSONObject freshFeed=result.optJSONObject("feed");if(freshFeed==null)return;
+                ScrollAnchor chosen=touchEpoch==initiatingTouchEpoch?initial:capturePostScroll();
+                reconcileHomePosts(freshFeed.optJSONArray("posts"),chosen,java.util.Objects.equals(priorMember,jsonTree(fresh)));
+                refreshAlertBadge();
+            },true);
+            return;
+        }
+        mutate(()->api.react(id,action,reaction),()->{
+            if(root!=expected||scroll!=source)return;
+            refreshPreservingPostScroll(touchEpoch==initiatingTouchEpoch?initial:capturePostScroll(),after);
+        });
+    }
+    /** Compare complete fresh guarded JSON except the narrow action row projection.
+     * Unknown fields, content, membership and media changes intentionally force a fresh row render. */
+    private static Object jsonTree(Object value){
+        if(value==null||value==JSONObject.NULL)return null;
+        if(value instanceof JSONObject){JSONObject source=(JSONObject)value;java.util.Map<String,Object> out=new java.util.LinkedHashMap<>();java.util.Iterator<String> keys=source.keys();while(keys.hasNext()){String k=keys.next();out.put(k,jsonTree(source.opt(k)));}return out;}
+        if(value instanceof JSONArray){JSONArray source=(JSONArray)value;java.util.List<Object> out=new java.util.ArrayList<>();for(int i=0;i<source.length();i++)out.add(jsonTree(source.opt(i)));return out;}
+        return value;
+    }
+    @SuppressWarnings("unchecked") private static java.util.Map<String,Object> postTree(JSONObject p){return (java.util.Map<String,Object>)jsonTree(p);}
+    private boolean reconcileActionsOnly(JSONArray rows,boolean sameMember){
+        if(!sameMember||rows==null)return false;
+        java.util.ArrayList<JSONObject> fresh=new java.util.ArrayList<>();
+        for(int i=0;i<rows.length();i++){JSONObject p=rows.optJSONObject(i);if(Contract.visiblePost(p))fresh.add(p);}
+        if(fresh.size()!=homeRows.size())return false;
+        java.util.HashSet<String> ids=new java.util.HashSet<>();
+        for(int i=0;i<fresh.size();i++){JSONObject p=fresh.get(i);HomePostRow old=homeRows.get(i);
+            if(!old.view.isAttachedToWindow()||!ids.add(p.optString("id"))||!HomeParity.samePostContent(postTree(old.post),postTree(p)))return false;
+        }
+        for(int i=0;i<fresh.size();i++){HomePostRow row=homeRows.get(i);JSONObject p=fresh.get(i);if(!java.util.Objects.equals(postTree(row.post),postTree(p)))row.update(p);}
+        return true;
+    }
+    /** Existing Home stays mounted during fetch and draw. If the fresh server response changes
+     * only engagement counters/state, update the actual four controls and leave media/views intact. */
+    private void reconcileHomePosts(JSONArray rows,ScrollAnchor anchor,boolean sameMember){
+        final LinearLayout feed=homeFeed;if(feed==null)return;
+        cancelAnchor();pendingAnchor=anchor;pendingAnchorRoot=root;preservingScreen=true;
+        try{
+            stableCampfire=true;
+            JSONArray fresh="campfire".equals(tab)?campfire(rows):rows;
+            if(!reconcileActionsOnly(fresh,sameMember)){
+                preservePhotosForScreen(routeKey);preservedPhotoDrafts.remove("root:"+routeKey);
+                dismissGallery();photoHandler.removeCallbacks(photoScan);
+                for(PhotoCell cell:new java.util.ArrayList<>(photoCells))cell.release();photoCells.clear();
+                clearVideoCards();postMarkers.clear();homeRows.clear();feed.removeAllViews();
+                renderPosts(feed,fresh,this::home);
+            }
+        }finally{preservingScreen=false;}
+        if(anchorScope(anchor))restoreAfterRender();else{cancelAnchor();scheduleVideoScan();}
+    }
+    private void refreshHomePosts(ScrollAnchor before){
+        final LinearLayout expected=root,feed=homeFeed;final String member=owner(),route=routeKey;
+        final String requestTab=tab;final boolean requestCanada=canada;final long epoch=touchEpoch;final Object priorMember=jsonTree(viewer);
+        authenticated(()->api.feed("campfire".equals(requestTab)?"latest":requestTab,requestCanada),r->{
+            if(root!=expected||homeFeed!=feed||!route.equals(routeKey))return;
+            if(!member.equals(owner())){homeDraft=null;home();return;}
+            reconcileHomePosts(r.optJSONArray("posts"),epoch==touchEpoch?before:capturePostScroll(),java.util.Objects.equals(priorMember,jsonTree(viewer)));
         });
     }
     private void mutate(Task work,Runnable success) { authenticated(work,ignored->success.run()); }
@@ -1182,16 +1428,12 @@ public final class MainActivity extends ComponentActivity {
         add(content,button("Support",()->site("/support"),false));add(content,button("Delete account",this::deleteAccount,false));add(content,button("Sign out",this::logout,false));
     }
     private void home(){
-        screen("",true,false,"home:"+tab+":"+canada); refresh=this::home;
-        LinearLayout filters=row(content);pill(filters,"Latest",tab.equals("latest"),()->{tab="latest";home();});
-        pill(filters,"Following",tab.equals("following"),()->{tab="following";home();});pill(filters,"Trending",false,this::trending);
-        space(content,5);LinearLayout region=row(content);pill(region,"Anywhere",!canada,()->{canada=false;home();});
-        pill(region,"🇨🇦 Canada only",canada,()->{canada=true;home();});space(content,6);divider(content);space(content,6);
-        LinearLayout destinations=horizontal();add(content,destinations);
-        compact(destinations,"Cabins",ACCENT,this::cabins);compact(destinations,"Trending News",ACCENT,()->{newsRegion="canada";news();});compact(destinations,"Jukebox",ACCENT,this::jukebox);
-        composer(content,"What’s the word, eh?",null,null,this::home);
-        LinearLayout feed=column();add(content,feed);
-        authenticated(()->api.feed(tab,canada),r->renderPosts(feed,r.optJSONArray("posts"),this::home));
+        stableCampfire=preservingScreen&&routeKey.equals("home:"+tab+":"+canada);screen("",true,false,"home:"+tab+":"+canada); refresh=this::home;
+        LinearLayout filters=horizontal();add(content,filters);feedTab(filters,"Latest","latest");feedTab(filters,"Following","following");feedTab(filters,"Campfire","campfire");
+        LinearLayout region=row(content);regionChip(region,"Anywhere",!canada,()->{canada=false;home();});regionChip(region,"🇨🇦 Canada only",canada,()->{canada=true;home();});
+        pill(region,"Cabins",false,this::cabins);pill(region,"Trending News",false,()->{newsRegion="canada";news();});pill(region,"Jukebox",false,this::jukebox);
+        LinearLayout feed=column();homeFeed=feed;add(content,feed);attachHomeComposer();
+        authenticated(()->api.feed("campfire".equals(tab)?"latest":tab,canada),r->renderPosts(feed,"campfire".equals(tab)?campfire(r.optJSONArray("posts")):r.optJSONArray("posts"),this::home));
     }
     private LinearLayout card(LinearLayout parent){LinearLayout box=column();box.setPadding(dp(12),dp(12),dp(12),dp(12));box.setBackground(bg(CARD,12));
         LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-1,-2);p.setMargins(0,dp(6),0,dp(6));parent.addView(box,p);return box;}
@@ -1264,21 +1506,55 @@ public final class MainActivity extends ComponentActivity {
             options[i]=REACTION_EMOJI[i]+" "+REACTION_NAMES[i]+count+(selected==i?" (selected)":"");
         }
         final LinearLayout expected=root;final String member=owner();
-        new AlertDialog.Builder(this).setTitle("Choose a reaction").setItems(options,(dialog,which)->{
+        dialog().setTitle("Choose a reaction").setItems(options,(dialog,which)->{
             if(busy||root!=expected||!member.equals(owner()))return;
-            mutate(()->api.react(id,"reaction",selected==which?null:REACTION_VALUES[which]),()->refreshPreservingPostScroll(after));
+            reactPreserving(id,"reaction",selected==which?null:REACTION_VALUES[which],after);
         }).setNegativeButton("Cancel",null).show();
     }
     private void renderPosts(LinearLayout parent,JSONArray posts,Runnable after){
         if(posts==null||posts.length()==0){add(parent,label("No posts here yet.",16,MUTED));return;}
         for(int i=0;i<posts.length();i++){JSONObject p=posts.optJSONObject(i);if(Contract.visiblePost(p))post(parent,p,after);}
     }
+    private final class HomePostRow {
+        final LinearLayout view;final JSONObject post;final Button react,boost,reply,save;
+        final Runnable after;final String id;
+        HomePostRow(LinearLayout box,JSONObject p,Runnable after){
+            this.view=box;this.post=p;this.after=after;id=p.optString("id");
+            LinearLayout actions=horizontal();
+            react=flatButton("",MUTED,()->reactPreserving(id,"reaction",post.isNull("reaction")?"like":null,after));
+            react.setOnLongClickListener(v->{if(!busy)chooseReaction(post,after);return true;});
+            boost=flatButton("",MUTED,()->reactPreserving(id,"boost",null,after));
+            reply=flatButton("",MUTED,()->inlineComposer(box,"Write a reply",id,null,after));
+            save=flatButton("",MUTED,()->reactPreserving(id,"bookmark",null,after));
+            for(Button control:new Button[]{react,boost,reply,save}){control.setTextSize(13);control.setGravity(Gravity.CENTER);actions.addView(control,new LinearLayout.LayoutParams(0,-2,1));}
+            add(box,actions);bind();
+        }
+        void update(JSONObject fresh){
+            // Only the exact mutable interaction fields may be copied after complete equality
+            // of all other post content. Existing callbacks (including overflow picker) see fresh values.
+            for(String k:HomeParity.ACTION_FIELDS){
+                if(!fresh.has(k)){post.remove(k);continue;}
+                try{post.put(k,fresh.get(k));}catch(org.json.JSONException invalid){throw new IllegalStateException(invalid);}
+            }bind();
+        }
+        void bind(){
+            int reaction=reactionIndex(post.optString("reaction"));boolean selected=!post.isNull("reaction");int total=Math.max(0,post.optInt("likeCount"));
+            JSONObject counts=post.optJSONObject("reactionCounts");
+            if(!post.has("likeCount")&&counts!=null){long sum=0;java.util.Iterator<String> keys=counts.keys();while(keys.hasNext())sum+=Math.max(0,counts.optInt(keys.next()));total=(int)Math.min(sum,Integer.MAX_VALUE);}
+            String name=reaction>=0?REACTION_NAMES[reaction]:selected?"Other reaction":"Like";
+            react.setText((reaction>=0?REACTION_EMOJI[reaction]:selected?"•":"👍")+" "+total);react.setTextColor(selected?ACCENT:MUTED);
+            react.setContentDescription(name+", "+total+" total reactions"+(selected?", selected":"")+". Tap to "+(selected?"remove":"like")+", touch and hold to choose a reaction.");
+            boolean boosted=post.optBoolean("boosted"),bookmarked=post.optBoolean("bookmarked");
+            boost.setText(boosted?"↻ Undo":"↻ Repost");boost.setTextColor(boosted?ACCENT:MUTED);reply.setText("Reply "+post.optInt("replyCount"));
+            save.setText(bookmarked?"Saved":"Save");save.setTextColor(bookmarked?ACCENT:MUTED);
+        }
+    }
     private void post(LinearLayout parent,JSONObject p,Runnable after){
         JSONObject author=p.optJSONObject("author");String id=p.optString("id"), handle=author.optString("handle");
-        LinearLayout box=card(parent);markPost(id,box);
+        LinearLayout box=card(parent);box.setPadding(dp(10),dp(7),dp(10),dp(7));((LinearLayout.LayoutParams)box.getLayoutParams()).setMargins(0,dp(3),0,dp(3));markPost(id,box);
         LinearLayout header=horizontal();header.setGravity(Gravity.TOP);
         String name=Contract.validHandle(handle)?author.optString("displayName","A member"):"A member";
-        TextView avatar=label(name.isEmpty()?"?":name.substring(0,name.offsetByCodePoints(0,1)).toUpperCase(java.util.Locale.ROOT),20,TEXT);
+        TextView avatar=label(name.isEmpty()?"?":name.substring(0,name.offsetByCodePoints(0,1)).toUpperCase(java.util.Locale.ROOT),20,Color.WHITE);
         avatar.setGravity(Gravity.CENTER);avatar.setTypeface(null,Typeface.BOLD);avatar.setBackground(bg(0xff394653,28));
         FrameLayout portrait=new FrameLayout(this);portrait.setBackground(bg(0xff394653,28));portrait.setClipToOutline(true);portrait.addView(avatar,new FrameLayout.LayoutParams(-1,-1));
         LinearLayout.LayoutParams avatarParams=new LinearLayout.LayoutParams(dp(44),dp(44));avatarParams.setMarginEnd(dp(10));header.addView(portrait,avatarParams);
@@ -1296,13 +1572,29 @@ public final class MainActivity extends ComponentActivity {
         TextView username=label(Contract.validHandle(handle)?"@"+handle+(province.isEmpty()?"":" · "+province):"",13,MUTED);
         username.setSingleLine(true);username.setEllipsize(TextUtils.TruncateAt.END);add(identity,username);
         if(Contract.validHandle(handle)){View.OnClickListener openProfile=v->{if(!busy)profile(handle,null);};identity.setOnClickListener(openProfile);portrait.setOnClickListener(openProfile);identity.setContentDescription("View profile of "+name+" @"+handle);portrait.setContentDescription("View profile of "+name);}
-        header.addView(flatButton("Open",MUTED,()->openPostThread(id)),new LinearLayout.LayoutParams(-2,-2));add(box,header);space(box,6);
+        LinearLayout extra=column();extra.setVisibility(View.GONE);Button more=flatButton("⋯",MUTED,()->extra.setVisibility(extra.getVisibility()==View.VISIBLE?View.GONE:View.VISIBLE));more.setContentDescription("More post actions");more.setMinimumWidth(dp(48));
+        header.addView(more,new LinearLayout.LayoutParams(dp(48),-2));add(box,header);space(box,2);
         String posted="";
-        try{long created=java.time.Instant.parse(p.optString("createdAt")).toEpochMilli();posted=android.text.format.DateUtils.getRelativeTimeSpanString(created,System.currentTimeMillis(),android.text.format.DateUtils.MINUTE_IN_MILLIS).toString();}catch(Exception ignored){}
+        try{long created=java.time.Instant.parse(p.optString("createdAt")).toEpochMilli();posted=HomeParity.timestamp(created,System.currentTimeMillis());}catch(Exception ignored){}
         if(!p.isNull("editedAt"))posted+=(posted.isEmpty()?"":" · ")+"Edited";
-        if(!posted.isEmpty())add(box,label(posted,13,MUTED));
+        if(!posted.isEmpty()){TextView time=label(posted,13,MUTED);
+            try{long created=java.time.Instant.parse(p.optString("createdAt")).toEpochMilli();time.setContentDescription(android.text.format.DateUtils.getRelativeTimeSpanString(created,System.currentTimeMillis(),android.text.format.DateUtils.MINUTE_IN_MILLIS)+(p.isNull("editedAt")?"":" · Edited"));}catch(Exception ignored){}
+            add(box,time);
+        }
         String protectedBody=ComposeShareLinks.inspect(p.optString("body")).text;
         TextView body=label(protectedBody,17,TEXT);body.setLineSpacing(dp(2),1.04f);body.setTextIsSelectable(true);add(box,body);
+        if(HomeParity.plainBody(protectedBody)&&!protectedBody.contains(ComposeShareLinks.PLACEHOLDER)){
+            final LinearLayout owning=root;
+            android.view.GestureDetector tap=new android.view.GestureDetector(this,new android.view.GestureDetector.SimpleOnGestureListener(){
+                @Override public boolean onDown(MotionEvent event){return true;}
+                @Override public boolean onSingleTapConfirmed(MotionEvent event){
+                    if(root==owning&&!busy&&body.isAttachedToWindow()&&body.getSelectionStart()==body.getSelectionEnd())openPostThread(id);
+                    return true;
+                }
+            });
+            // Let the TextView and parent keep ordinary double-tap/long-press selection and swipe.
+            body.setOnTouchListener((v,event)->{tap.onTouchEvent(event);return false;});
+        }
         if(!routeKey.equals("jukebox"))addVideoCard(box,protectedBody);
         String postCabin=p.optString("cabinId"),postCabinName=p.optString("cabinName");
         if(DiscoveryLinks.cabinId(postCabin)&&!postCabinName.isEmpty()&&!"null".equals(postCabinName)&&!routeKey.equals("cabin:"+postCabin))
@@ -1320,32 +1612,24 @@ public final class MainActivity extends ComponentActivity {
             LinearLayout quoteActions=horizontal();quoteActions.setGravity(Gravity.END);quoteActions.addView(flatButton("Open original",MUTED,()->openPostThread(q.optString("id"))),new LinearLayout.LayoutParams(-2,-2));add(quoted,quoteActions);
         }else add(quoted,label("Original post unavailable.",14,MUTED));}
         JSONObject note=p.optJSONObject("contextNote");if(note!=null)add(box,label("Context note: "+ComposeShareLinks.inspect(note.optString("body")).text,14,MUTED));
-        space(box,4);LinearLayout actions=horizontal();
-        int reaction=reactionIndex(p.optString("reaction"));boolean selected=!p.isNull("reaction");int total=Math.max(0,p.optInt("likeCount"));
-        JSONObject reactionCounts=p.optJSONObject("reactionCounts");
-        if(!p.has("likeCount")&&reactionCounts!=null){long sum=0;java.util.Iterator<String> keys=reactionCounts.keys();while(keys.hasNext())sum+=Math.max(0,reactionCounts.optInt(keys.next()));total=(int)Math.min(sum,Integer.MAX_VALUE);}
-        String reactionName=reaction>=0?REACTION_NAMES[reaction]:selected?"Other reaction":"Like";
-        Button react=flatButton((reaction>=0?REACTION_EMOJI[reaction]:selected?"•":"👍")+" "+total,selected?ACCENT:MUTED,
-            ()->mutate(()->api.react(id,"reaction",selected?null:"like"),()->refreshPreservingPostScroll(after)));
-        react.setContentDescription(reactionName+", "+total+" total reactions"+(selected?", selected":"")+". Tap to "+(selected?"remove":"like")+", touch and hold to choose a reaction.");
-        react.setTextSize(13);react.setOnLongClickListener(v->{if(!busy)chooseReaction(p,after);return true;});
-        actions.addView(react,new LinearLayout.LayoutParams(0,dp(48),1));
-        compact(actions,p.optBoolean("boosted")?"↻ Undo":"↻ Boost",p.optBoolean("boosted")?ACCENT:MUTED,()->mutate(()->api.react(id,"boost",null),()->refreshPreservingPostScroll(after)));
-        compact(actions,"Reply "+p.optInt("replyCount"),MUTED,()->inlineComposer(box,"Write a reply",id,null,after));
-        compact(actions,p.optBoolean("bookmarked")?"Saved":"Save",p.optBoolean("bookmarked")?ACCENT:MUTED,()->mutate(()->api.react(id,"bookmark",null),()->refreshPreservingPostScroll(after)));add(box,actions);
-        divider(box);
-        LinearLayout extra=horizontal();
-        compact(extra,"Quote",MUTED,()->inlineComposer(box,"Quote post",null,id,after));
-        compact(extra,"Reactions ▾",MUTED,()->chooseReaction(p,after));
+        space(box,4);
+        HomePostRow postRow=new HomePostRow(box,p,after);
+        if(parent==homeFeed)homeRows.add(postRow);
+        add(extra,flatButton("Open",MUTED,()->{extra.setVisibility(View.GONE);openPostThread(id);}));
+        add(extra,flatButton("Quote",MUTED,()->{extra.setVisibility(View.GONE);inlineComposer(box,"Quote post",null,id,after);}));
+        add(extra,flatButton("Reactions ▾",MUTED,()->{extra.setVisibility(View.GONE);chooseReaction(p,after);}));
+        add(extra,flatButton("Copy Link",MUTED,()->{extra.setVisibility(View.GONE);if(Contract.validId(id)){android.content.ClipboardManager clipboard=(android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE);clipboard.setPrimaryClip(android.content.ClipData.newPlainText("Giv’er post",GiverApi.ORIGIN+"/p/"+id));status.setText("Post link copied.");}}));
+        add(extra,flatButton("Context Note",MUTED,()->{extra.setVisibility(View.GONE);if(Contract.validId(id))site("/p/"+id);}));
+
         long remaining=Contract.editRemaining(p,viewer);
         if(remaining>0){
-            Button edit=flatButton("Edit post",ACCENT,()->inlineEdit(box,p,after));edit.setTextSize(13);
-            extra.addView(edit,new LinearLayout.LayoutParams(0,dp(48),1));
+            Button edit=flatButton("Edit post",ACCENT,()->{extra.setVisibility(View.GONE);inlineEdit(box,p,after);});edit.setTextSize(13);
+            add(extra,edit);
             edit.postDelayed(()->edit.setVisibility(View.GONE),remaining);
         }
-        if(viewer!=null && author.optString("id").equals(viewer.optString("id")))compact(extra,"Delete",ACCENT,()->confirm("Delete post?","This removes the post from Giv’er.",()->mutate(()->{api.deletePost(id);return new JSONObject();},()->refreshPreservingPostScroll(after))));
-        else compact(extra,"Report",MUTED,()->report("post",id));
-        if(Contract.validHandle(handle) && viewer!=null && !handle.equals(viewer.optString("handle")))compact(extra,"Block",MUTED,()->confirm("Block @"+handle+"?","This will restrict interactions with this account.",()->mutate(()->{api.relate(handle,"block");return new JSONObject();},()->refreshPreservingPostScroll(this::home))));add(box,extra);
+        if(viewer!=null && author.optString("id").equals(viewer.optString("id")))add(extra,flatButton("Delete",ACCENT,()->confirm("Delete post?","This removes the post from Giv’er.",()->mutate(()->{api.deletePost(id);return new JSONObject();},()->refreshPreservingPostScroll(after)))));
+        else add(extra,flatButton("Report",MUTED,()->report("post",id)));
+        if(Contract.validHandle(handle) && viewer!=null && !handle.equals(viewer.optString("handle")))add(extra,flatButton("Block",MUTED,()->confirm("Block @"+handle+"?","This will restrict interactions with this account.",()->mutate(()->{api.relate(handle,"block");return new JSONObject();},()->refreshPreservingPostScroll(this::home)))));add(box,extra);
     }
     private void loadPortrait(FrameLayout target,JSONObject author,String handle){
         String avatarId=author.optString("avatarId","");if(!Contract.validHandle(handle)||!Contract.validId(avatarId)||viewer==null)return;
@@ -1709,7 +1993,7 @@ public final class MainActivity extends ComponentActivity {
     private FrameLayout profilePortrait(JSONObject member,int size){
         FrameLayout portrait=new FrameLayout(this);portrait.setBackground(bg(0xff394653,size/2));portrait.setClipToOutline(true);
         String name=profileText(member,"displayName");
-        TextView initials=label(name.isEmpty()?"?":name.substring(0,name.offsetByCodePoints(0,1)).toUpperCase(java.util.Locale.ROOT),size/2,TEXT);
+        TextView initials=label(name.isEmpty()?"?":name.substring(0,name.offsetByCodePoints(0,1)).toUpperCase(java.util.Locale.ROOT),size/2,Color.WHITE);
         initials.setGravity(Gravity.CENTER);initials.setTypeface(null,Typeface.BOLD);portrait.addView(initials,new FrameLayout.LayoutParams(-1,-1));return portrait;
     }
     private boolean activeEditor(EditProfileSession edit){
@@ -1829,7 +2113,7 @@ public final class MainActivity extends ComponentActivity {
             String h=person.optString("handle");if(Contract.validHandle(h))add(parent,button(person.optString("displayName")+" @"+h,()->profile(h,null),false));}
     }
     private void searchScreen(){
-        screen("Search",true,false,"search");EditText input=field("Search people and posts",1,false);add(content,input);LinearLayout results=column();
+        screen("Search",true,false,"search");add(content,flatButton("Trending topics",MUTED,this::trending));EditText input=field("Search people and posts",1,false);add(content,input);LinearLayout results=column();
         add(content,button("Search",()->{String q=input.getText().toString().trim();if(q.isEmpty())return;
             cancelAnchor();routeKey="search:"+q;scroll.scrollTo(0,0);loadSearchResults(results,q);
         },true));add(content,results);
@@ -1859,7 +2143,7 @@ public final class MainActivity extends ComponentActivity {
                 if(kind.equals("reaction")){int index=reactionIndex(n.optString("reaction"));if(index>=6)action+=" "+REACTION_EMOJI[index];}
                 LinearLayout item=horizontal();item.setGravity(Gravity.TOP);String name=actor==null?"A member":actor.optString("displayName","A member"),handle=actor==null?"":actor.optString("handle");
                 FrameLayout portrait=new FrameLayout(this);portrait.setBackground(bg(0xff394653,28));portrait.setClipToOutline(true);
-                TextView initials=label(name.isEmpty()?"?":name.substring(0,name.offsetByCodePoints(0,1)).toUpperCase(java.util.Locale.ROOT),19,TEXT);initials.setGravity(Gravity.CENTER);initials.setTypeface(null,Typeface.BOLD);
+                TextView initials=label(name.isEmpty()?"?":name.substring(0,name.offsetByCodePoints(0,1)).toUpperCase(java.util.Locale.ROOT),19,Color.WHITE);initials.setGravity(Gravity.CENTER);initials.setTypeface(null,Typeface.BOLD);
                 portrait.addView(initials,new FrameLayout.LayoutParams(-1,-1));
                 LinearLayout.LayoutParams portraitParams=new LinearLayout.LayoutParams(dp(44),dp(44));portraitParams.setMarginEnd(dp(10));item.addView(portrait,portraitParams);
                 LinearLayout textColumn=column();item.addView(textColumn,new LinearLayout.LayoutParams(0,-2,1));
@@ -1902,9 +2186,9 @@ public final class MainActivity extends ComponentActivity {
     private void report(String target,String id){
         String[] titles={"Doxxing","Harassment","Threats","Hate speech","Impersonation","Spam / bots","Explicit sexual content","Nonconsensual intimate imagery","Graphic violence"};
         String[] values={"doxxing","harassment","threats","hate","impersonation","spam","sexual_content","nonconsensual_intimate_imagery","graphic_violence"};
-        new AlertDialog.Builder(this).setTitle("Report").setItems(titles,(dialog,which)->{
+        dialog().setTitle("Report").setItems(titles,(dialog,which)->{
             EditText details=field("Optional details for moderators",3,false);
-            new AlertDialog.Builder(this).setTitle(titles[which]).setView(details).setNegativeButton("Cancel",null)
+            dialog().setTitle(titles[which]).setView(details).setNegativeButton("Cancel",null)
                 .setPositiveButton("Submit report",(d,w)->mutate(()->{api.report(target,id,values[which],details.getText().toString());return new JSONObject();},()->status.setText("Report submitted."))).show();
         }).setNegativeButton("Cancel",null).show();
     }
@@ -2038,6 +2322,6 @@ public final class MainActivity extends ComponentActivity {
         add(content,button("Account deletion support",()->site("/support"),false));
     }
     private void confirm(String title,String msg,Runnable action){
-        new AlertDialog.Builder(this).setTitle(title).setMessage(msg).setNegativeButton("Cancel",null).setPositiveButton("Confirm",(d,w)->{if(!busy)action.run();}).show();
+        dialog().setTitle(title).setMessage(msg).setNegativeButton("Cancel",null).setPositiveButton("Confirm",(d,w)->{if(!busy)action.run();}).show();
     }
 }
