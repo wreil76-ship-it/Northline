@@ -34,3 +34,6 @@ jobs:
 
       - name: Verify partial provider response recovery and safe diagnostics
         run: NEWS_PARTIAL_FIXTURE=1 PLAYWRIGHT_DRIVER_PATH="$RUNNER_TEMP/giver-news-browser" node scripts/verify-trending-news.mjs
+
+      - name: Verify bounded cold loading, stale fallback and mobile progress
+        run: NEWS_RESPONSIVE_FIXTURE=1 PLAYWRIGHT_DRIVER_PATH="$RUNNER_TEMP/giver-news-browser" node scripts/verify-trending-news.mjs
