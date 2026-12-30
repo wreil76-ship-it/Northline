@@ -100,6 +100,7 @@ try{
     const c=await browser.newContext({viewport:{width:390,height:844},isMobile:true,hasTouch:true});
     await c.addCookies([{name:"nl_session",value:tokens.author,url:base},{name:"nl_csrf",value:csrf,url:base}]);
     const p=await c.newPage();await p.goto(base+"/p/"+ui);
+    const editMenu=p.getByRole("button",{name:"More post actions",exact:true}).first();if(await editMenu.count())await editMenu.click();
     await p.getByRole("button",{name:"Edit post",exact:true}).click();
     await p.getByLabel("Edit post text").fill("UI corrected");
     await p.getByRole("button",{name:"Save changes"}).click();
@@ -108,7 +109,7 @@ try{
     await p.reload();await p.getByText("UI corrected",{exact:true}).waitFor();
     await p.goto(base+"/p/"+old);
     await p.getByText("Expired original",{exact:true}).waitFor();
-    assert.equal(await p.getByRole("button",{name:"Edit post",exact:true}).count(),0);
+    assert.equal(await p.getByRole("button",{name:"Edit post",exact:true,includeHidden:true}).count(),0);
     await c.close();
   }
   console.log("Post editing checks passed: ownership, deadline, CSRF, safety, PII, version conflicts, existing reactions/replies, quote label, export and restricted history.");

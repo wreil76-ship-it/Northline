@@ -1,0 +1,97 @@
+/* A compact Home hierarchy only. Other composer and cabin screens keep their existing layout. */
+.tabsBar:global(.topbar) {
+  padding: 0 10px;
+  gap: 0;
+}
+.tabsBar .tabs {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  width: 100%;
+  gap: 0;
+}
+.tabsBar .tabs button {
+  border: 0;
+  border-bottom: 3px solid transparent;
+  border-radius: 0;
+  background: transparent;
+  min-height: 44px;
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  color: var(--muted);
+  font-weight: 600;
+  padding: 6px 4px 4px;
+}
+.tabsBar .tabs button:global(.active) {
+  color: var(--text);
+  background: transparent;
+  border-color: var(--crimson);
+}
+.tabsBar .tabs button:hover:not(:global(.active)) { border-color: var(--line); color: var(--text); }
+.tabs button:focus-visible, .chips button:focus-visible { outline: 2px solid var(--text); outline-offset: -3px; }
+.filters {
+  border-bottom: 1px solid var(--line);
+  min-width: 0;
+}
+.filters .chips {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  overflow-x: auto;
+  gap: 6px;
+  padding: 4px 12px;
+  scrollbar-width: thin;
+  overscroll-behavior-inline: contain;
+  scroll-padding-inline: 12px;
+}
+.filters .chips button {
+  flex: 0 0 auto;
+  white-space: nowrap;
+  min-height: 44px;
+  padding: 5px 11px;
+  font-size: .875rem;
+}
+.filters .chips button:global(.active) { background: var(--bg-soft); color: var(--text); border-color: var(--muted); font-weight: 600; }
+.locationFilter:not([hidden]) {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 6px 12px 12px;
+}
+.locationFilter[hidden] { display: none !important; }
+.filterInfo { margin: 0; padding: 4px 12px 8px; }
+.filterInfo p { margin: 0; flex: 1 1 12rem; }
+.composer:global(.composer) { padding: 8px 12px; }
+.composerDetails[hidden] { display: none; }
+.composerDetails { min-width: 0; }
+.collapsed {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 44px;
+  align-items: center;
+  gap: 6px;
+}
+.composer.collapsed textarea {
+  display: block;
+  min-height: 44px;
+  height: 44px;
+  resize: none;
+  overflow: hidden;
+  line-height: 1.25;
+  padding: 10px 12px;
+}
+.collapsed .composerDetails { display: none; }
+.expandComposer {
+  min-height: 44px;
+  min-width: 44px;
+  display: grid;
+  place-items: center;
+  border: 1px solid var(--line);
+  border-radius: 50%;
+  color: var(--text);
+  background: var(--bg-soft);
+}
+.expandComposer:focus-visible { outline: 2px solid var(--text); outline-offset: -3px; }
+@media (min-width: 761px) {
+  .tabsBar:global(.topbar), .filters .chips { padding-inline: 18px; }
+  .composer:global(.composer) { padding: 10px 18px; }
+}

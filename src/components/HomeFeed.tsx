@@ -3,6 +3,7 @@
 import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useRef, useState } from "react";
 import { Composer } from "@/components/Composer";
+import styles from "./HomeFeed.module.css";
 import { PostCard, addReplyCount, updatePostList, type Post } from "@/components/PostCard";
 import { useMe, type Me } from "@/components/AppFrame";
 import { api } from "@/lib/client";
@@ -43,6 +44,8 @@ function HomeInner({ me }: { me: Me }) {
   }
   const location = params?.get("location") || params?.get("province") || "";
   const canadaOnly = params?.get("scope") === "canada";
+  const [locationOpen, setLocationOpen] = useState(false);
+  const locationToggle = useRef<HTMLButtonElement>(null);
   const [loading, setLoading] = useState(true);
   const [feedRevision, setFeedRevision] = useState(0);
   const [posts, setPosts] = useState<Post[]>([]);
@@ -215,30 +218,33 @@ function HomeInner({ me }: { me: Me }) {
 
   return (
     <>
-      <div className="topbar">
-        <h1>Home</h1>
-        <div className="tabs">
+      <div className={`topbar ${styles.tabsBar}`}>
+        <h1 className="sr-only">Home</h1>
+        <div className={`tabs ${styles.tabs}`} role="group" aria-label="Home feeds">
           {FEED_TABS.map(([value, label]) => (
             <button key={value} type="button" className={tab === value ? "active" : ""}
               aria-pressed={tab === value} onClick={() => selectTab(value)}>{label}</button>
           ))}
         </div>
       </div>
-      <div className="panel">
-        <div className="chips">
+      <section className={styles.filters} aria-label="Feed filters">
+        <div className={`chips ${styles.chips}`} role="group" aria-label="Swipe for more feed filters">
           <button type="button" className={!location && !canadaOnly ? "active" : ""}
             aria-pressed={!location && !canadaOnly} onClick={() => setScope(false)}>Anywhere</button>
           <button type="button" className={canadaOnly ? "active" : ""}
             aria-pressed={canadaOnly} onClick={() => setScope(true)}>🇨🇦 Canada only</button>
-          <button type="button" onClick={() => router.push("/search")}>Trending</button>
-          <button type="button" onClick={() => router.push("/news")}>Trending News</button>
           <button type="button" onClick={() => router.push("/cabins")}>🛖 Cabins</button>
-          {location ? <span className="badge">{location}</span> : null}
+          <button type="button" onClick={() => router.push("/news")}>Trending News</button>
+          <button type="button" onClick={() => router.push("/search")}>Trending</button>
+          <button ref={locationToggle} type="button" aria-expanded={locationOpen} aria-controls="home-location-options"
+            className={location ? "active" : ""} onClick={() => setLocationOpen(open => !open)}>{location ? `Location: ${location}` : "Location"}</button>
         </div>
-        <form key={location || "anywhere"} className="home-location-filter" onSubmit={(event) => {
+        <form id="home-location-options" key={location || "anywhere"} className={`home-location-filter ${styles.locationFilter}`} hidden={!locationOpen} onSubmit={(event) => {
           event.preventDefault();
           const value = new FormData(event.currentTarget).get("location");
           setLocation(typeof value === "string" ? value : "");
+          setLocationOpen(false);
+          requestAnimationFrame(() => locationToggle.current?.focus({ preventScroll: true }));
         }}>
           <label htmlFor="home-location">Filter by city, region or country (optional)</label>
           <div className="row">
@@ -248,14 +254,15 @@ function HomeInner({ me }: { me: Me }) {
           </div>
         </form>
         {tab === "campfire" ? (
-          <div className="row">
+          <div className={`row ${styles.filterInfo}`}>
             <p className="small muted">Within each batch, recent posts you haven’t seen come first. What you’ve seen stays in this browser.</p>
             <button className="ghost" type="button" disabled={loading} onClick={() => setFeedRevision((value) => value + 1)}>Refresh</button>
           </div>
         ) : null}
-        {canadaOnly ? <p className="small muted">Shows posts with a Canadian location shared by the author. No GPS used.</p> : null}
-      </div>
+        {canadaOnly ? <p className={`small muted ${styles.filterInfo}`}>Shows posts with a Canadian location shared by the author. No GPS used.</p> : null}
+      </section>
       <Composer
+        compact
         defaultReplyControl={me.replyPolicy}
         onPosted={() => {
           setFeedRevision((value) => value + 1);
