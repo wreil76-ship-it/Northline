@@ -30,7 +30,13 @@ public class NativeFlowTest {
         volatile boolean lifecycleFixture,rememberedSession,sessionOutage,sessionRevoked,logoutOutage;volatile int lifecycleLogins,sessionReads,logoutAttempts;
         volatile String postBody="Synthetic Canadian post",resolveUrl;
         volatile int resolveRequests,legacyRequests,repairPreviews,repairConfirms,feedRequests;
-        volatile boolean multiFeed,dropEarlier,failNextReaction,repairConflictOnce,reactionFixture,dropThreadEarlier;
+        final String mediaCreatedAt=java.time.Instant.now().minusSeconds(22*60).toString();
+        final AtomicBoolean delayReaction=new AtomicBoolean(),delayFeed=new AtomicBoolean();
+        final java.util.concurrent.CountDownLatch reactionEntered=new java.util.concurrent.CountDownLatch(1),releaseReaction=new java.util.concurrent.CountDownLatch(1),feedEntered=new java.util.concurrent.CountDownLatch(1),releaseFeed=new java.util.concurrent.CountDownLatch(1);
+        void hold(java.util.concurrent.CountDownLatch entered,java.util.concurrent.CountDownLatch release)throws Exception{
+            entered.countDown();if(!release.await(20,java.util.concurrent.TimeUnit.SECONDS))throw new java.io.IOException("Synthetic fixture wait timed out");
+        }
+        volatile boolean mediaScrollFixture;volatile boolean multiFeed,dropEarlier,failNextReaction,repairConflictOnce,reactionFixture,dropThreadEarlier;
         volatile String lastFeedTab;
         volatile String repairUrl,repairTicket="AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
         final java.util.concurrent.ConcurrentHashMap<String,Integer> likes=new java.util.concurrent.ConcurrentHashMap<>(),replies=new java.util.concurrent.ConcurrentHashMap<>();
@@ -80,6 +86,8 @@ public class NativeFlowTest {
                 JSONObject row=GiverApi.json("id",id,"body","Synthetic feed card "+i,"hidden",dropEarlier&&i==2,"removed",dropEarlier&&i==3,
                     "author",author,"reaction",kinds.get(id)==null?JSONObject.NULL:kinds.get(id),"likeCount",likes.getOrDefault(id,0),"reactionCounts",GiverApi.json("like","like".equals(kinds.get(id))?1:0,"love","love".equals(kinds.get(id))?1:0,"laugh","laugh".equals(kinds.get(id))?1:0,"wow","wow".equals(kinds.get(id))?1:0,"sad","sad".equals(kinds.get(id))?1:0,"cheer","cheer".equals(kinds.get(id))?1:0,"angry","angry".equals(kinds.get(id))?1:0,"skull","skull".equals(kinds.get(id))?1:0),
                     "replyCount",replies.getOrDefault(id,0),"boosted",boosts.contains(id),"bookmarked",bookmarks.contains(id));
+                if(mediaScrollFixture&&i==1)row.put("author",actor());
+                if(mediaScrollFixture&&i==6){row.put("mediaKind","video");row.put("mediaId",multiId(61));row.put("createdAt",mediaCreatedAt);}
                 if(reactionFixture&&i==6){row.put("likeCount",10+likes.getOrDefault(id,0));row.getJSONObject("reactionCounts").put("future",10);}
                 if(reactionFixture&&i==7){row.put("reaction","future");row.put("likeCount",4);if(!kinds.containsKey(id)&&likes.containsKey(id))row.put("reaction",JSONObject.NULL);}
                 if(reactionFixture&&i==8){row.remove("reactionCounts");row.put("likeCount",3);}
@@ -203,7 +211,7 @@ public class NativeFlowTest {
                 assertEquals("fixture-token",token);avatarId=null;return GiverApi.json("ok",true,"avatarId",JSONObject.NULL);
             }
             if(path.equals("/api/feed?tab=latest")||path.equals("/api/feed?tab=following")){
-                feedRequests++;lastFeedTab=path.substring(path.indexOf("tab=")+4);return GiverApi.json("posts",feedPosts());
+                feedRequests++;lastFeedTab=path.substring(path.indexOf("tab=")+4);if(delayFeed.getAndSet(false))hold(feedEntered,releaseFeed);return GiverApi.json("posts",feedPosts());
             }
             if(multiFeed&&path.equals("/api/posts/"+multiId(6))&&method.equals("GET")){
                 JSONArray rows=feedPosts();
@@ -236,6 +244,7 @@ public class NativeFlowTest {
             }
             if(path.startsWith("/api/posts/")&&path.endsWith("/react")&&method.equals("POST")){
                 assertEquals("fixture-token",token);
+                if(delayReaction.getAndSet(false))hold(reactionEntered,releaseReaction);
                 if(failNextReaction){failNextReaction=false;throw new GiverApi.Failure(429,"Synthetic retry");}
                 String id=path.substring("/api/posts/".length(),path.length()-"/react".length());assertTrue(Contract.validId(id));
                 switch(payload.getString("action")){
@@ -254,6 +263,7 @@ public class NativeFlowTest {
                 if(multiFeed&&payload.has("replyToId"))replies.merge(payload.getString("replyToId"),1,Integer::sum);
                 return GiverApi.json("ok",true);
             }
+            if(path.equals("/api/notifications?unread=1&followers=1&radar=1")){assertEquals("GET",method);return GiverApi.json("unread",2);}
             if(path.equals("/api/notifications?followers=1&radar=1"))return GiverApi.json("items",new JSONArray().put(GiverApi.json("kind",radar?"radar":"reaction","handle","testactor","actorProfile",actor().put("followStatus",followed?"accepted":JSONObject.NULL),"postId",POST,"unread",true)));
             if(path.equals("/api/users/testactor/relate")&&method.equals("POST")){
                 assertEquals("fixture-token",token);String action=payload.getString("action");if(action.equals("mute")||action.equals("unmute")){muted=action.equals("mute");radar=false;return GiverApi.json("muted",muted);}if(action.equals("block")){blocked=true;return GiverApi.json("blocked",true);}if(action.equals("follow")){assertEquals(ACTOR,payload.getString("notificationActorId"));assertFalse(followed);followed=true;return GiverApi.json("status","accepted");}assertTrue(action.equals("radar-on")||action.equals("radar-off"));radar=action.equals("radar-on");return GiverApi.json("radar",radar);
@@ -337,7 +347,9 @@ public class NativeFlowTest {
         fail("Native view never displayed: "+text);
     }
     private void edit(ActivityScenario<MainActivity> scenario,String hint,String text){
-        scenario.onActivity(a->{View v=find(a.getWindow().getDecorView(),hint,true);assertTrue(v instanceof EditText);((EditText)v).setText(text);});
+        scenario.onActivity(a->{View decor=a.getWindow().getDecorView();
+            if("What’s the word, eh?".equals(hint)&&find(decor,hint,true)==null){View plus=findClickable(decor,"New post");assertNotNull(plus);assertTrue(plus.performClick());}
+            View v=find(decor,hint,true);assertTrue(v instanceof EditText);((EditText)v).setText(text);});
     }
     private View findClickable(View root,String text){
         if(root.getVisibility()!=View.VISIBLE)return null;
@@ -346,14 +358,132 @@ public class NativeFlowTest {
         return null;
     }
     private void click(ActivityScenario<MainActivity> scenario,String title){
+        AtomicBoolean account=new AtomicBoolean();
         scenario.onActivity(a->{
-            View v=findClickable(a.getWindow().getDecorView(),title);assertNotNull("Visible clickable control missing: "+title,v);
+            View decor=a.getWindow().getDecorView();View v=findClickable(decor,title);
+            if(v==null&&java.util.Arrays.asList("Privacy","My profile","Refresh").contains(title)){
+                View menu=findClickable(decor,"Account menu");assertNotNull(menu);account.set(true);return;
+            }
+            if(v==null&&"Alerts".equals(title))v=findClickable(decor,"Alerts, 2 unread");
+            if(v==null&&java.util.Arrays.asList("Quote","Edit post","Reactions ▾").contains(title)){
+                View more=findClickable(decor,"More post actions");assertNotNull(more);assertTrue(more.performClick());v=findClickable(decor,title);
+            }
+            assertNotNull("Visible clickable control missing: "+title,v);
             if(v instanceof android.widget.CompoundButton){
                 android.widget.CompoundButton toggle=(android.widget.CompoundButton)v;boolean before=toggle.isChecked();
                 // CompoundButton.performClick toggles state but can return false without an OnClickListener.
                 toggle.performClick();assertNotEquals("Checkbox did not toggle: "+title,before,toggle.isChecked());
             }else assertTrue("Control did not handle click: "+title,v.performClick());
         });
+        if(account.get())try{tapAccountMenu(scenario);clickDialogText(title);}catch(Exception e){throw new AssertionError(e);}
+    }
+    private static final String APP_PACKAGE="ca.joingiver.app";
+    private android.app.UiAutomation ui(){
+        android.app.UiAutomation automation=InstrumentationRegistry.getInstrumentation().getUiAutomation();
+        // Isolated instrumentation accessibility observation only, not an app permission
+        // or a change to Android's input-injection security. Needed for active/focused window metadata.
+        android.accessibilityservice.AccessibilityServiceInfo info=automation.getServiceInfo();
+        int observe=android.accessibilityservice.AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS;
+        if(info!=null&&(info.flags&observe)==0){info.flags|=observe;automation.setServiceInfo(info);}
+        return automation;
+    }
+    private boolean appOwned(android.view.accessibility.AccessibilityNodeInfo node){
+        return node!=null&&APP_PACKAGE.contentEquals(node.getPackageName()==null?"":node.getPackageName());
+    }
+    /** Diagnostics contain only window/package/class/focus/geometry, never node text, account or password data. */
+    private String safeWindowState(android.view.accessibility.AccessibilityNodeInfo root){
+        if(root==null)return "activeRoot=none";
+        android.graphics.Rect bounds=new android.graphics.Rect();root.getBoundsInScreen(bounds);
+        android.view.accessibility.AccessibilityWindowInfo window=root.getWindow();
+        return "package="+root.getPackageName()+" class="+root.getClassName()+" windowId="+root.getWindowId()+" bounds="+bounds.toShortString()+
+            " visible="+root.isVisibleToUser()+(window==null?" windowInfo=unavailable":
+            " type="+window.getType()+" active="+window.isActive()+" focused="+window.isFocused());
+    }
+    private boolean foregroundAppRoot(android.view.accessibility.AccessibilityNodeInfo root){
+        if(!appOwned(root)||!root.isVisibleToUser())return false;
+        android.graphics.Rect bounds=new android.graphics.Rect();root.getBoundsInScreen(bounds);
+        if(bounds.isEmpty())return false;
+        // Active root alone is insufficient if an external dialog/overlay has focus.
+        // Require actual focused application-window metadata; unavailable means no input.
+        android.view.accessibility.AccessibilityWindowInfo window=root.getWindow();
+        return window!=null&&window.getType()==android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION&&window.isActive()&&window.isFocused();
+    }
+    private android.view.accessibility.AccessibilityNodeInfo awaitForegroundApp(String operation)throws Exception{
+        assertEquals("Instrumentation target package",APP_PACKAGE,InstrumentationRegistry.getInstrumentation().getTargetContext().getPackageName());
+        String last="activeRoot=none";
+        for(int i=0;i<60;i++){
+            android.view.accessibility.AccessibilityNodeInfo root=ui().getRootInActiveWindow();
+            if(foregroundAppRoot(root))return root;
+            last=safeWindowState(root);Thread.sleep(100);
+        }
+        throw new AssertionError(operation+" refused: no verified foreground Giv’er window; "+last);
+    }
+    private android.view.accessibility.AccessibilityNodeInfo visibleAvatar(android.view.accessibility.AccessibilityNodeInfo root){
+        java.util.ArrayDeque<android.view.accessibility.AccessibilityNodeInfo> queue=new java.util.ArrayDeque<>();queue.add(root);int remaining=1024;
+        while(!queue.isEmpty()&&remaining-->0){
+            android.view.accessibility.AccessibilityNodeInfo node=queue.remove();
+            if(appOwned(node)&&node.getWindowId()==root.getWindowId()&&node.isVisibleToUser()&&node.isClickable()&&
+                "Account menu".contentEquals(node.getContentDescription()==null?"":node.getContentDescription()))return node;
+            for(int i=0;i<node.getChildCount();i++){android.view.accessibility.AccessibilityNodeInfo child=node.getChild(i);if(child!=null)queue.add(child);}
+        }
+        return null;
+    }
+    /** Wait for the real account avatar in the focused app-owned activity, then use its
+     * exposed accessibility action (not a raw screen-coordinate injection near system bars). */
+    private void tapAccountMenu(ActivityScenario<MainActivity> scenario)throws Exception{
+        String last="not laid out";
+        for(int attempt=0;attempt<60;attempt++){
+            AtomicBoolean focused=new AtomicBoolean();final android.graphics.Rect actual=new android.graphics.Rect();
+            scenario.onActivity(a->{
+                View menu=findClickable(a.getWindow().getDecorView(),"Account menu");
+                if(!a.hasWindowFocus()||menu==null||!idle(a)||!menu.isShown()||!menu.isAttachedToWindow()||!menu.isLaidOut()||!menu.hasWindowFocus())return;
+                int min=Math.round(48*a.getResources().getDisplayMetrics().density)-1;android.graphics.Rect local=new android.graphics.Rect();
+                if(!menu.getLocalVisibleRect(local)||local.width()<min||local.height()<min)return;
+                int[] xy=new int[2];menu.getLocationOnScreen(xy);actual.set(xy[0]+local.left,xy[1]+local.top,xy[0]+local.right,xy[1]+local.bottom);
+                focused.set(true);
+            });
+            android.view.accessibility.AccessibilityNodeInfo root=ui().getRootInActiveWindow();
+            last="activityFocus="+focused.get()+" "+safeWindowState(root);
+            if(focused.get()&&foregroundAppRoot(root)){
+                android.view.accessibility.AccessibilityNodeInfo avatar=visibleAvatar(root);
+                if(avatar!=null){android.graphics.Rect accessible=new android.graphics.Rect();avatar.getBoundsInScreen(accessible);
+                    android.graphics.Rect windowBounds=new android.graphics.Rect();root.getBoundsInScreen(windowBounds);
+                    if(!accessible.isEmpty()&&actual.contains(accessible.centerX(),accessible.centerY())&&windowBounds.contains(accessible.centerX(),accessible.centerY())){
+                        assertTrue("Real app-owned account avatar accessibility action",avatar.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK));
+                        // Do not substitute a direct route; prove the actual dialog appeared.
+                        String dialogState="activeRoot=none";
+                        for(int i=0;i<60;i++){
+                            android.view.accessibility.AccessibilityNodeInfo dialog=ui().getRootInActiveWindow();dialogState=safeWindowState(dialog);
+                            if(foregroundAppRoot(dialog))for(android.view.accessibility.AccessibilityNodeInfo title:dialog.findAccessibilityNodeInfosByText("Account menu")){
+                                if(appOwned(title)&&title.getWindowId()==dialog.getWindowId()&&title.isVisibleToUser()&&title.getText()!=null&&"Account menu".contentEquals(title.getText()))return;
+                            }Thread.sleep(100);
+                        }
+                        throw new AssertionError("Real account menu title did not appear; "+dialogState);
+                    }
+                }
+            }
+            Thread.sleep(100);
+        }
+        throw new AssertionError("Account avatar was never a visible 48dp app-owned focused target; "+last);
+    }
+    /** Keep Android's own UID-targeted input guard. Prove active app window and coordinates
+     * immediately before injection; never retry by switching to unrestricted shell/automation. */
+    private void sendTargetedTap(int x,int y,int expectedWindowId,String operation)throws Exception{
+        android.view.accessibility.AccessibilityNodeInfo root=ui().getRootInActiveWindow();
+        assertTrue(operation+" active app window lost focus before injection; "+safeWindowState(root),foregroundAppRoot(root));
+        android.graphics.Rect bounds=new android.graphics.Rect();root.getBoundsInScreen(bounds);
+        assertEquals(operation+" expected app window",expectedWindowId,root.getWindowId());
+        assertTrue(operation+" point inside active app window; "+safeWindowState(root),bounds.contains(x,y));
+        long down=android.os.SystemClock.uptimeMillis();
+        android.view.MotionEvent press=android.view.MotionEvent.obtain(down,down,android.view.MotionEvent.ACTION_DOWN,x,y,0);
+        android.view.MotionEvent release=android.view.MotionEvent.obtain(down,down+40,android.view.MotionEvent.ACTION_UP,x,y,0);
+        press.setSource(android.view.InputDevice.SOURCE_TOUCHSCREEN);release.setSource(android.view.InputDevice.SOURCE_TOUCHSCREEN);
+        try{
+            InstrumentationRegistry.getInstrumentation().sendPointerSync(press);
+            InstrumentationRegistry.getInstrumentation().sendPointerSync(release);
+        }catch(IllegalArgumentException rejected){
+            throw new AssertionError(operation+" targeted input rejected (not bypassed); "+safeWindowState(ui().getRootInActiveWindow()),rejected);
+        }finally{press.recycle();release.recycle();}
     }
     private boolean hasPortrait(View root){
         if(root instanceof android.widget.ImageView&&((android.widget.ImageView)root).getDrawable()!=null&&root.getParent() instanceof android.widget.FrameLayout)return true;
@@ -363,13 +493,16 @@ public class NativeFlowTest {
     private void checkFeedLayout(ActivityScenario<MainActivity> scenario,Fixture fixture)throws Exception{
         awaitText(scenario,"1st 100");
         scenario.onActivity(a->{
-            for(String title:new String[]{"Home","Search","Alerts","Messages","Saved","Privacy"}){
+            for(String title:new String[]{"Home","Search","Messages","Trending","Saved"}){
                 View button=findClickable(a.getWindow().getDecorView(),title);assertNotNull(title,button);
                 android.graphics.Rect bounds=new android.graphics.Rect();assertTrue(title,button.getGlobalVisibleRect(bounds));
                 assertTrue(title+" is clipped",bounds.width()>=button.getWidth()-2&&bounds.height()>=button.getHeight()-2);
                 assertTrue(((TextView)button).getCompoundDrawables()[1]!=null);
             }
             assertTrue(findClickable(a.getWindow().getDecorView(),"Home").isSelected());
+            assertNotNull(findClickable(a.getWindow().getDecorView(),"Account menu"));
+            assertNotNull(findClickable(a.getWindow().getDecorView(),"New post"));
+            assertNull(find(a.getWindow().getDecorView(),"What’s the word, eh?",true));
         });
         for(int i=0;i<60;i++){AtomicBoolean visible=new AtomicBoolean();scenario.onActivity(a->visible.set(hasPortrait(a.getWindow().getDecorView())));if(visible.get()){assertTrue(fixture.portraitRequested);return;}Thread.sleep(100);}
         fail("Synthetic profile portrait never rendered");
@@ -519,7 +652,7 @@ public class NativeFlowTest {
             clickInDraft(scenario,"Quote post","Full Send");awaitText(scenario,"Synthetic Canadian post");
             assertEquals(POST,fixture.submitted.getString("quoteOfId"));assertEquals("https://facebook.com/some-page/posts/public?id=42",fixture.submitted.getString("body"));
             // Editing follows the same explicit author-only contract, retaining the original five-minute limit.
-            click(scenario,"My profile");awaitText(scenario,"Edit post");click(scenario,"Edit post");
+            click(scenario,"My profile");click(scenario,"More post actions");awaitText(scenario,"Edit post");click(scenario,"Edit post");
             edit(scenario,"Edit post text","https://fb.watch/Synthetic123/?rdid=discard");
             awaitText(scenario,ComposeShareLinks.CONSENT);assertDraftSubmit(scenario,"Edit post text","Save changes",false);
             fixture.resolveUrl="https://www.facebook.com/reel/987654321012345/";
@@ -540,7 +673,7 @@ public class NativeFlowTest {
             awaitText(scenario,fixture.postBody);
             scenario.onActivity(a->assertNull(findClickable(a.getWindow().getDecorView(),"Repair hidden link privately")));
             assertEquals(0,fixture.repairPreviews);assertEquals(0,fixture.repairConfirms);
-            click(scenario,"My profile");awaitText(scenario,"Repair hidden link privately");
+            click(scenario,"My profile");awaitText(scenario,"Repair hidden link privately");click(scenario,"More post actions");
             scenario.onActivity(a->assertNull("Normal five-minute edit remains expired",findClickable(a.getWindow().getDecorView(),"Edit post")));
             assertEquals(0,fixture.repairPreviews);
             fixture.repairUrl="https://www.facebook.com/reel/12345/?rdid=private";
@@ -550,7 +683,7 @@ public class NativeFlowTest {
             fixture.repairUrl="https://www.facebook.com/reel/12345/";
             click(scenario,"Repair hidden link privately");awaitText(scenario,"Verified public address: "+fixture.repairUrl);
             assertEquals("Older post "+ComposeShareLinks.PLACEHOLDER,fixture.ownBody);assertEquals(0,fixture.repairConfirms);
-            click(scenario,"Cancel repair");awaitText(scenario,"Repair hidden link privately");
+            click(scenario,"Cancel repair");awaitText(scenario,"Repair hidden link privately");click(scenario,"More post actions");
             scenario.onActivity(a->assertNull(findClickable(a.getWindow().getDecorView(),"Confirm link repair")));
             assertEquals(0,fixture.repairConfirms);
             click(scenario,"Repair hidden link privately");awaitText(scenario,"Verified public address: "+fixture.repairUrl);
@@ -594,7 +727,9 @@ public class NativeFlowTest {
         fail("Post control never displayed: "+title);
     }
     private void clickPostControl(ActivityScenario<MainActivity> scenario,String id,String title){
-        scenario.onActivity(a->{View post=postView(a,id);assertNotNull(id,post);View action=findClickable(post,title);assertNotNull(title,action);assertTrue(title,action.performClick());});
+        scenario.onActivity(a->{View post=postView(a,id);assertNotNull(id,post);View action=findClickable(post,title);
+            if(action==null){View more=findClickable(post,"More post actions");assertNotNull(more);assertTrue(more.performClick());action=findClickable(post,title);}
+            assertNotNull(title,action);assertTrue(title,action.performClick());});
     }
     private void awaitStableAnchor(ActivityScenario<MainActivity> scenario,String id,int expectedOffset)throws Exception{
         java.util.concurrent.atomic.AtomicReference<String> diagnostic=new java.util.concurrent.atomic.AtomicReference<>("");
@@ -629,7 +764,7 @@ public class NativeFlowTest {
             scenario.onActivity(a->{
                 for(int i:new int[]{2,3,4})assertNull("Must not keep an unauthorized or removed card "+i,postView(a,multiId(i)));
             });
-            clickPostControl(scenario,anchor,"↻ Boost");awaitPostControl(scenario,anchor,"↻ Undo");awaitStableAnchor(scenario,anchor,expected.get());
+            clickPostControl(scenario,anchor,"↻ Repost");awaitPostControl(scenario,anchor,"↻ Undo");awaitStableAnchor(scenario,anchor,expected.get());
             clickPostControl(scenario,anchor,"Save");awaitPostControl(scenario,anchor,"Saved");awaitStableAnchor(scenario,anchor,expected.get());
             clickPostControl(scenario,anchor,"Reply 0");edit(scenario,"Write a reply","A synthetic reply");
             scenario.onActivity(a->{assertEquals(anchor,firstVisiblePost(a));expected.set(postOffset(a,anchor));});
@@ -662,24 +797,20 @@ public class NativeFlowTest {
         }
     }
     private android.view.accessibility.AccessibilityNodeInfo reactionOption(String text)throws Exception{
+        String last="activeRoot=none";
         for(int i=0;i<60;i++){
-            android.view.accessibility.AccessibilityNodeInfo root=InstrumentationRegistry.getInstrumentation().getUiAutomation().getRootInActiveWindow();
-            if(root!=null)for(android.view.accessibility.AccessibilityNodeInfo node:root.findAccessibilityNodeInfosByText(text))
-                if(text.contentEquals(node.getText()==null?"":node.getText()))return node;
+            android.view.accessibility.AccessibilityNodeInfo root=ui().getRootInActiveWindow();last=safeWindowState(root);
+            if(foregroundAppRoot(root))for(android.view.accessibility.AccessibilityNodeInfo node:root.findAccessibilityNodeInfosByText(text))
+                if(appOwned(node)&&node.getWindowId()==root.getWindowId()&&node.isVisibleToUser()&&text.contentEquals(node.getText()==null?"":node.getText()))return node;
             Thread.sleep(100);
         }
-        throw new AssertionError("Missing accessible reaction menu option: "+text);
+        throw new AssertionError("Missing accessible reaction menu option: "+text+"; "+last);
     }
     private void chooseReactionOption(String name)throws Exception{
         android.view.accessibility.AccessibilityNodeInfo node=reactionOption(name);
         android.graphics.Rect bounds=new android.graphics.Rect();node.getBoundsInScreen(bounds);
-        assertTrue("Reaction item must be visible and tappable: "+name,node.isVisibleToUser()&&!bounds.isEmpty());
-        android.app.UiAutomation automation=InstrumentationRegistry.getInstrumentation().getUiAutomation();
-        long down=android.os.SystemClock.uptimeMillis();
-        android.view.MotionEvent start=android.view.MotionEvent.obtain(down,down,android.view.MotionEvent.ACTION_DOWN,bounds.centerX(),bounds.centerY(),0);
-        android.view.MotionEvent end=android.view.MotionEvent.obtain(down,down+40,android.view.MotionEvent.ACTION_UP,bounds.centerX(),bounds.centerY(),0);
-        start.setSource(android.view.InputDevice.SOURCE_TOUCHSCREEN);end.setSource(android.view.InputDevice.SOURCE_TOUCHSCREEN);
-        try{assertTrue(automation.injectInputEvent(start,true));assertTrue(automation.injectInputEvent(end,true));}finally{start.recycle();end.recycle();}
+        assertTrue("Reaction item must be visible and tappable: "+name,appOwned(node)&&node.isVisibleToUser()&&!bounds.isEmpty());
+        sendTargetedTap(bounds.centerX(),bounds.centerY(),node.getWindowId(),"Reaction picker");
         InstrumentationRegistry.getInstrumentation().waitForIdleSync();
     }
     private void longPressReaction(ActivityScenario<MainActivity> scenario,String id,String title){
@@ -759,11 +890,11 @@ public class NativeFlowTest {
         try(ActivityScenario<MainActivity> scenario=ActivityScenario.launch(MainActivity.class)){
             scenario.onActivity(a->{try{Field f=MainActivity.class.getDeclaredField("api");f.setAccessible(true);f.set(a,new GiverApi(fixture));}catch(Exception e){throw new AssertionError(e);}});
             edit(scenario,"Handle or email","testviewer");edit(scenario,"Password","synthetic password");click(scenario,"Sign in");awaitText(scenario,"Synthetic Canadian post");
-            scenario.onActivity(a->{for(String title:new String[]{"Cabins","Trending News","Jukebox"}){
+            for(String title:new String[]{"Cabins","Trending News","Jukebox"}){scrollTo(scenario,title);InstrumentationRegistry.getInstrumentation().waitForIdleSync();scenario.onActivity(a->{
                 View v=findClickable(a.getWindow().getDecorView(),title);assertNotNull(title,v);
                 android.graphics.Rect bounds=new android.graphics.Rect();assertTrue(title+" is hidden",v.getGlobalVisibleRect(bounds));assertTrue(title+" is clipped",bounds.width()>=v.getWidth()-2&&bounds.height()>=v.getHeight()-2);
-            }});screenshot("giver-discovery-home");
-            click(scenario,"Cabins");awaitText(scenario,"🛖 Books");
+            });}scrollTo(scenario,"Anywhere");screenshot("giver-discovery-home");
+            scrollTo(scenario,"Cabins");click(scenario,"Cabins");awaitText(scenario,"🛖 Books");
             scenario.onActivity(a->{
                 for(String name:new String[]{"Hockey","Canadian Politics","Gaming","Cooking","Local News","Music","Cinema","Books"})assertNotNull(findClickable(a.getWindow().getDecorView(),"🛖 "+name));
                 assertNull(findClickable(a.getWindow().getDecorView(),"🛖 Unsafe Cabin"));
@@ -800,19 +931,19 @@ public class NativeFlowTest {
     }
 
     private void clickDialogText(String text)throws Exception{
-        android.app.UiAutomation ui=InstrumentationRegistry.getInstrumentation().getUiAutomation();
-        for(int i=0;i<40;i++){
-            android.view.accessibility.AccessibilityNodeInfo root=ui.getRootInActiveWindow();
-            if(root!=null)for(android.view.accessibility.AccessibilityNodeInfo node:root.findAccessibilityNodeInfosByText(text)){
-                if(node.getText()!=null&&text.equalsIgnoreCase(node.getText().toString())){
+        String last="activeRoot=none";
+        for(int i=0;i<60;i++){
+            android.view.accessibility.AccessibilityNodeInfo root=ui().getRootInActiveWindow();last=safeWindowState(root);
+            if(foregroundAppRoot(root))for(android.view.accessibility.AccessibilityNodeInfo node:root.findAccessibilityNodeInfosByText(text)){
+                if(appOwned(node)&&node.getWindowId()==root.getWindowId()&&node.isVisibleToUser()&&node.getText()!=null&&text.equalsIgnoreCase(node.getText().toString())){
                     android.view.accessibility.AccessibilityNodeInfo target=node;
-                    while(target!=null&&!target.isClickable())target=target.getParent();
-                    if(target!=null&&target.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK))return;
+                    while(target!=null&&appOwned(target)&&target.getWindowId()==root.getWindowId()&&!target.isClickable())target=target.getParent();
+                    if(target!=null&&appOwned(target)&&target.getWindowId()==root.getWindowId()&&target.isVisibleToUser()&&target.isClickable()&&target.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK))return;
                 }
             }
             Thread.sleep(100);
         }
-        fail("Dialog option unavailable: "+text);
+        fail("Dialog option unavailable in foreground Giv’er window: "+text+"; "+last);
     }
     @Test public void accountPrivacyFollowRequestsKeywordsAndProfileSafetyStayServerScoped()throws Exception{
         Fixture fixture=new Fixture();
@@ -889,6 +1020,7 @@ public class NativeFlowTest {
 
     private void deliverPostPickerResult(ActivityScenario<MainActivity> scenario,java.util.List<android.net.Uri> uris){
         scenario.onActivity(a->{try{
+            if(find(a.getWindow().getDecorView(),"What’s the word, eh?",true)==null){View plus=findClickable(a.getWindow().getDecorView(),"New post");assertNotNull(plus);assertTrue(plus.performClick());}
             Field drafts=MainActivity.class.getDeclaredField("photoDrafts");drafts.setAccessible(true);
             java.util.List<?> all=(java.util.List<?>)drafts.get(a);assertFalse(all.isEmpty());
             Field f=MainActivity.class.getDeclaredField("postPhotoPickerTarget");f.setAccessible(true);f.set(a,all.get(0));
@@ -932,7 +1064,7 @@ public class NativeFlowTest {
             deliverPostPickerResult(scenario,tooMany);awaitText(scenario,"Choose up to 4 more photos.");assertEquals(0,fixture.photoUploadCalls);
             deliverPostPickerResult(scenario,selected);awaitText(scenario,"4 of 4 photos selected");assertEquals(0,fixture.photoUploadCalls);screenshot("giver-photo-draft");
             click(scenario,"Remove photo 2");awaitText(scenario,"3 of 4 photos selected");assertEquals(0,fixture.photoUploadCalls);
-            scrollPostIntoView(scenario,POST);int priorReads=fixture.feedRequests;clickPostControl(scenario,POST,"👍 2");awaitText(scenario,"3 of 4 photos selected");assertTrue(fixture.feedRequests>priorReads);assertEquals(0,fixture.photoUploadCalls);
+            click(scenario,"Close composer");scrollPostIntoView(scenario,POST);int priorReads=fixture.feedRequests;clickPostControl(scenario,POST,"👍 2");awaitPostControl(scenario,POST,"👍 2");assertTrue(fixture.feedRequests>priorReads);click(scenario,"New post");awaitText(scenario,"3 of 4 photos selected");assertEquals(0,fixture.photoUploadCalls);
             clickInDraft(scenario,"What’s the word, eh?","Full Send");awaitText(scenario,"Synthetic second photo retry");assertNull(fixture.submitted);assertEquals(1,fixture.photoSuccesses);
             clickInDraft(scenario,"What’s the word, eh?","Full Send");awaitText(scenario,"Synthetic Canadian post");assertNotNull(fixture.submitted);assertEquals("",fixture.submitted.getString("body"));
             JSONArray ids=fixture.submitted.getJSONArray("photoIds");assertEquals(3,ids.length());assertEquals(3,fixture.photoSuccesses);assertEquals(4,fixture.photoUploadCalls);
@@ -963,9 +1095,10 @@ public class NativeFlowTest {
             }});if(ready.get())return;Thread.sleep(100);
         }fail("Full screen photo did not render: "+position);
     }
-    private void swipeGallery(ActivityScenario<MainActivity> scenario,boolean left){
+    private void swipeGallery(ActivityScenario<MainActivity> scenario,boolean left)throws Exception{
+        awaitForegroundApp("Gallery swipe");
         scenario.onActivity(a->{Object current=gallery(a);assertNotNull(current);
-            View area=(View)((View)galleryField(current,"fullPhoto")).getParent();float aX=area.getWidth()*(left?0.8f:0.2f),bX=area.getWidth()*(left?0.2f:0.8f),y=area.getHeight()*0.5f;
+            View area=(View)((View)galleryField(current,"fullPhoto")).getParent();assertTrue("Visible focused gallery",area.isShown()&&area.isAttachedToWindow()&&area.hasWindowFocus());float aX=area.getWidth()*(left?0.8f:0.2f),bX=area.getWidth()*(left?0.2f:0.8f),y=area.getHeight()*0.5f;
             long t=android.os.SystemClock.uptimeMillis();android.view.MotionEvent down=android.view.MotionEvent.obtain(t,t,android.view.MotionEvent.ACTION_DOWN,aX,y,0);
             android.view.MotionEvent up=android.view.MotionEvent.obtain(t,t+150,android.view.MotionEvent.ACTION_UP,bX,y,0);
             assertTrue(area.dispatchTouchEvent(down));assertTrue(area.dispatchTouchEvent(up));down.recycle();up.recycle();
@@ -1000,6 +1133,7 @@ public class NativeFlowTest {
     private static byte[] silentVideo(){return android.util.Base64.decode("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",android.util.Base64.DEFAULT);}
     private void deliverVideoResult(ActivityScenario<MainActivity> scenario,android.net.Uri uri){
         scenario.onActivity(a->{try{
+            if(find(a.getWindow().getDecorView(),"What’s the word, eh?",true)==null){View plus=findClickable(a.getWindow().getDecorView(),"New post");assertNotNull(plus);assertTrue(plus.performClick());}
             Field drafts=MainActivity.class.getDeclaredField("photoDrafts");drafts.setAccessible(true);java.util.List<?> all=(java.util.List<?>)drafts.get(a);assertFalse(all.isEmpty());
             Field f=MainActivity.class.getDeclaredField("videoPickerTarget");f.setAccessible(true);f.set(a,all.get(0));
             java.lang.reflect.Method callback=MainActivity.class.getDeclaredMethod("onPostVideoPicked",android.net.Uri.class);callback.setAccessible(true);callback.invoke(a,uri);
@@ -1144,7 +1278,112 @@ public class NativeFlowTest {
             awaitText(scenario,"◎ Radar");click(scenario,"◎ Radar");awaitText(scenario,"◎ On my radar");assertTrue(fixture.radar);
             click(scenario,"Alerts");awaitText(scenario,"● posted · On my radar");click(scenario,"View profile of Test actor @testactor");awaitText(scenario,"◎ On my radar");click(scenario,"◎ On my radar");awaitText(scenario,"◎ Radar");assertFalse(fixture.radar);
             click(scenario,"Home");awaitText(scenario,"Synthetic Canadian post");click(scenario,"Privacy");awaitText(scenario,"My profile");click(scenario,"My profile");awaitText(scenario,"Pin to profile");click(scenario,"Pin to profile");awaitText(scenario,"📌 Pinned post");assertTrue(fixture.pinned);click(scenario,"Unpin from profile");awaitText(scenario,"Pin to profile");assertFalse(fixture.pinned);
-            awaitText(scenario,"Edit post");click(scenario,"Edit post");edit(scenario,"Edit post text","My corrected post");click(scenario,"Save changes");awaitText(scenario,"My corrected post");awaitText(scenario,"Edited");assertEquals("My corrected post",fixture.ownBody);
+            click(scenario,"More post actions");awaitText(scenario,"Edit post");click(scenario,"Edit post");edit(scenario,"Edit post text","My corrected post");click(scenario,"Save changes");awaitText(scenario,"My corrected post");awaitText(scenario,"Edited");assertEquals("My corrected post",fixture.ownBody);
         }
     }
+    private void touchPostControl(ActivityScenario<MainActivity> scenario,String id,String title)throws Exception{touchPostView(scenario,id,title,true);}
+    private void touchPostView(ActivityScenario<MainActivity> scenario,String id,String title,boolean control)throws Exception{
+        final int[] point={0,0};
+        awaitForegroundApp("Post tap before layout");
+        scenario.onActivity(a->{View action=control?findClickable(postView(a,id),title):find(postView(a,id),title,false);assertNotNull(title,action);
+            assertTrue("App activity has window focus before post tap",a.hasWindowFocus()&&action.hasWindowFocus());
+            action.requestRectangleOnScreen(new android.graphics.Rect(0,0,action.getWidth(),action.getHeight()),true);});
+        InstrumentationRegistry.getInstrumentation().waitForIdleSync();
+        android.view.accessibility.AccessibilityNodeInfo root=awaitForegroundApp("Post tap after layout");
+        scenario.onActivity(a->{View action=control?findClickable(postView(a,id),title):find(postView(a,id),title,false);assertNotNull(title,action);android.graphics.Rect rect=new android.graphics.Rect();
+            assertTrue("Visible focused post control",a.hasWindowFocus()&&action.hasWindowFocus()&&action.isAttachedToWindow()&&action.isShown()&&action.getGlobalVisibleRect(rect));
+            if(control)assertTrue("Touchable control",rect.height()>=Math.round(45*a.getResources().getDisplayMetrics().density));
+            int[] location=new int[2];action.getLocationOnScreen(location);android.graphics.Rect local=new android.graphics.Rect();assertTrue(action.getLocalVisibleRect(local));point[0]=location[0]+local.centerX();point[1]=location[1]+local.centerY();});
+        sendTargetedTap(point[0],point[1],root.getWindowId(),"Post control");
+    }
+    /** A frame that actually reaches onDraw must not show loading, the top of the feed,
+     * an open composer, a missing/reattached media row, or a different visible anchor. */
+    private void requireNoReactionFlash(MainActivity a,View viewport,View row,String media,String anchor,int offset,java.util.concurrent.atomic.AtomicReference<String> error){
+        if(error.get()!=null)return;
+        String reason=null;View decor=a.getWindow().getDecorView();
+        if(!a.hasWindowFocus())reason="Giv’er activity lost foreground window focus during a reaction frame";
+        else if(scrollOf(a)!=viewport||!viewport.isAttachedToWindow())reason="Home viewport detached";
+        else if(row!=null&&(postView(a,media)!=row||!row.isAttachedToWindow()))reason="Unchanged media row was remounted";
+        else if(find(decor,"Loading…",false)!=null||find(decor,"Loading...",false)!=null)reason="Page Loading appeared";
+        else if(find(decor,"What’s the word, eh?",true)!=null)reason="Composer flashed open";
+        else if(scrollOf(a).getScrollY()<=0||!anchor.equals(firstVisiblePost(a)))reason="Feed jumped to top or other row";
+        else if(Math.abs((long)postOffset(a,anchor)-offset)>2)reason="A drawn frame changed visible offset";
+        if(reason!=null)error.compareAndSet(null,reason);
+    }
+    private void awaitDraw(java.util.concurrent.atomic.AtomicInteger frames,int before)throws Exception{
+        for(int i=0;i<40&&frames.get()<=before;i++)Thread.sleep(75);
+        assertTrue("Actual draw observed",frames.get()>before);
+    }
+    @Test public void realTouchMediaFeedReactionsAndComposerPreserveVisibleAnchorAndCopyCanonicalLink()throws Exception{
+        Fixture fixture=new Fixture();fixture.multiFeed=true;fixture.mediaScrollFixture=true;
+        String media=multiId(6);
+        try(ActivityScenario<MainActivity> scenario=ActivityScenario.launch(MainActivity.class)){
+            scenario.onActivity(a->{try{Field f=MainActivity.class.getDeclaredField("api");f.setAccessible(true);f.set(a,new GiverApi(fixture));}catch(Exception e){throw new AssertionError(e);}});
+            edit(scenario,"Handle or email","testviewer");edit(scenario,"Password","synthetic password");click(scenario,"Sign in");
+            awaitText(scenario,"Synthetic feed card 10");awaitText(scenario,"22m");checkFeedLayout(scenario,fixture);
+            scenario.onActivity(a->{int offset=postOffset(a,multiId(1));float density=a.getResources().getDisplayMetrics().density;
+                System.out.println("Giver compact Home first card offset = "+offset+"px / "+(offset/density)+"dp");
+                assertTrue(offset<Math.round(170*density));});
+            scrollPostIntoView(scenario,media);
+            scenario.onActivity(a->{View action=findClickable(postView(a,media),"👍 0");assertNotNull(action);action.requestRectangleOnScreen(new android.graphics.Rect(0,0,action.getWidth(),action.getHeight()),true);});
+            InstrumentationRegistry.getInstrumentation().waitForIdleSync();
+            final String[] anchor={null};final int[] y={0};final View[] originalViewport={null};scenario.onActivity(a->{originalViewport[0]=scrollOf(a);anchor[0]=firstVisiblePost(a);assertNotNull(anchor[0]);y[0]=postOffset(a,anchor[0]);assertTrue(scrollOf(a).getScrollY()>0);});
+            final View[] originalRow={null};final android.view.ViewTreeObserver.OnDrawListener[] watch={null};
+            java.util.concurrent.atomic.AtomicReference<String> flash=new java.util.concurrent.atomic.AtomicReference<>();
+            java.util.concurrent.atomic.AtomicInteger frames=new java.util.concurrent.atomic.AtomicInteger();
+            scenario.onActivity(a->{
+                originalRow[0]=postView(a,media);assertNotNull(originalRow[0]);
+                watch[0]=()->{frames.incrementAndGet();requireNoReactionFlash(a,originalViewport[0],originalRow[0],media,anchor[0],y[0],flash);};
+                a.getWindow().getDecorView().getViewTreeObserver().addOnDrawListener(watch[0]);
+            });
+            fixture.delayReaction.set(true);fixture.delayFeed.set(true);
+            try{
+                touchPostControl(scenario,media,"👍 0");
+                assertTrue("Reaction request reaches held synthetic server",fixture.reactionEntered.await(5,java.util.concurrent.TimeUnit.SECONDS));
+                int beforeDraw=frames.get();
+                scenario.onActivity(a->{requireNoReactionFlash(a,originalViewport[0],originalRow[0],media,anchor[0],y[0],flash);a.getWindow().getDecorView().invalidate();assertNotNull(findClickable(originalRow[0],"👍 0"));});
+                awaitDraw(frames,beforeDraw);assertNull(flash.get());
+                fixture.releaseReaction.countDown();
+                assertTrue("Fresh feed request reaches held synthetic server",fixture.feedEntered.await(5,java.util.concurrent.TimeUnit.SECONDS));
+                beforeDraw=frames.get();
+                scenario.onActivity(a->{requireNoReactionFlash(a,originalViewport[0],originalRow[0],media,anchor[0],y[0],flash);a.getWindow().getDecorView().invalidate();assertNotNull(findClickable(originalRow[0],"👍 0"));});
+                awaitDraw(frames,beforeDraw);assertNull(flash.get());
+                fixture.releaseFeed.countDown();
+                awaitPostControl(scenario,media,"👍 1");awaitStableAnchor(scenario,anchor[0],y[0]);
+                beforeDraw=frames.get();scenario.onActivity(a->{assertSame(originalRow[0],postView(a,media));a.getWindow().getDecorView().invalidate();});awaitDraw(frames,beforeDraw);assertNull(flash.get());
+                for(String value:new String[]{"👍 1","👍 0"}){
+                    touchPostControl(scenario,media,value);awaitPostControl(scenario,media,"👍 0".equals(value)?"👍 1":"👍 0");awaitStableAnchor(scenario,anchor[0],y[0]);scenario.onActivity(a->{assertSame(originalViewport[0],scrollOf(a));assertSame(originalRow[0],postView(a,media));});
+                }
+                assertNull("No displayed reaction flicker",flash.get());
+            }finally{
+                fixture.releaseReaction.countDown();fixture.releaseFeed.countDown();
+                scenario.onActivity(a->{if(watch[0]!=null)a.getWindow().getDecorView().getViewTreeObserver().removeOnDrawListener(watch[0]);});
+            }
+            fixture.failNextReaction=true;int prior=fixture.feedRequests;
+            touchPostControl(scenario,media,"👍 1");awaitText(scenario,"Synthetic retry");awaitPostControl(scenario,media,"👍 1");awaitStableAnchor(scenario,anchor[0],y[0]);assertEquals(prior,fixture.feedRequests);scenario.onActivity(a->assertSame(originalViewport[0],scrollOf(a)));
+            // A genuine changed feed must remove newly unauthorized/removed earlier rows,
+            // not blindly retain old content just to preserve the viewport. Monitor actual draws.
+            scenario.onActivity(a->{View control=findClickable(postView(a,media),"👍 1");assertNotNull(control);control.requestRectangleOnScreen(new android.graphics.Rect(0,0,control.getWidth(),control.getHeight()),true);});
+            InstrumentationRegistry.getInstrumentation().waitForIdleSync();
+            flash.set(null);
+            scenario.onActivity(a->{anchor[0]=firstVisiblePost(a);assertNotNull(anchor[0]);y[0]=postOffset(a,anchor[0]);
+                watch[0]=()->{frames.incrementAndGet();requireNoReactionFlash(a,originalViewport[0],null,media,anchor[0],y[0],flash);};
+                a.getWindow().getDecorView().getViewTreeObserver().addOnDrawListener(watch[0]);});
+            fixture.dropEarlier=true;
+            try{
+                touchPostControl(scenario,media,"👍 1");awaitPostControl(scenario,media,"👍 0");awaitStableAnchor(scenario,anchor[0],y[0]);
+                int beforeDraw=frames.get();scenario.onActivity(a->{assertSame(originalViewport[0],scrollOf(a));assertNotSame("Changed feed rebuilt guarded rows",originalRow[0],postView(a,media));
+                    for(int index:new int[]{2,3,4})assertNull("Unauthorized earlier row removed",postView(a,multiId(index)));a.getWindow().getDecorView().invalidate();});
+                awaitDraw(frames,beforeDraw);assertNull("Changed fresh feed must not draw an intermediate top frame",flash.get());
+            }finally{scenario.onActivity(a->a.getWindow().getDecorView().getViewTreeObserver().removeOnDrawListener(watch[0]));}
+            click(scenario,"New post");edit(scenario,"What’s the word, eh?","A synthetic preserved draft");
+            click(scenario,"Close composer");awaitStableAnchor(scenario,anchor[0],y[0]);assertNull(fixture.submitted);
+            click(scenario,"New post");scenario.onActivity(a->{View editor=find(a.getWindow().getDecorView(),"What’s the word, eh?",true);assertEquals("A synthetic preserved draft",((EditText)editor).getText().toString());});
+            clickInDraft(scenario,"What’s the word, eh?","Full Send");awaitText(scenario,"Synthetic feed card 10");awaitStableAnchor(scenario,anchor[0],y[0]);assertEquals("A synthetic preserved draft",fixture.submitted.getString("body"));
+            touchPostControl(scenario,media,"More post actions");touchPostControl(scenario,media,"Copy Link");awaitText(scenario,"Post link copied.");
+            scenario.onActivity(a->{android.content.ClipboardManager clipboard=(android.content.ClipboardManager)a.getSystemService(android.content.Context.CLIPBOARD_SERVICE);assertEquals("https://joingiver.ca/p/"+media,clipboard.getPrimaryClip().getItemAt(0).getText().toString());});
+            touchPostView(scenario,media,"Synthetic feed card 6",false);awaitText(scenario,"Replies");
+        }
+    }
+
 }
