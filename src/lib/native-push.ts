@@ -5,6 +5,7 @@ import { sql, sqlOne, withTransaction } from "./db";
 import { SESSION_IDLE_MS, SESSION_MAX_AGE_MS } from "./limits";
 import { allowedToReceive } from "./direct-messages";
 import { adultContactSql } from "./age-policy";
+import { cabinRootReplyOwnerSql } from "./reply-notification";
 
 export type PushKind = "dm" | "reply" | "follower" | "radar";
 type Environment = "production" | "sandbox";
@@ -85,7 +86,7 @@ export async function setPushPreferences(sessionId: string, memberId: string, to
   }).catch(() => false);
 }
 
-type Event = { kind: "dm" | "reply"; id: string } | { kind: "follower"; actorId: string; recipientId: string; alert: string } | { kind: "radar"; id: string; recipientId: string };
+type Event = { kind: "dm"; id: string } | { kind: "reply"; id: string; recipientId: string } | { kind: "follower"; actorId: string; recipientId: string; alert: string } | { kind: "radar"; id: string; recipientId: string };
 type Device = { session_id: string; token: string };
 const notBlockedOrMuted = (viewer: string, actor: string) => `
   not exists (select 1 from blocks b where (b.blocker_id = ${viewer} and b.blocked_id = ${actor}) or (b.blocked_id = ${viewer} and b.blocker_id = ${actor}))
@@ -96,6 +97,32 @@ const visible = (viewer: string, author: string, post: string) => `
     select 1 from follows f where f.follower_id = ${viewer} and f.followee_id = ${author}.id and f.status = 'accepted'))
   and ${notBlockedOrMuted(viewer, `${author}.id`)}
   and not exists (select 1 from muted_keywords k where k.user_id = ${viewer} and position(lower(k.phrase) in lower(${post}.body)) > 0)`;
+
+// At most the immediate comment author and (for a nested Cabin reply) the
+// original thread author. The UNION de-duplicates them before delivery.
+export async function eligibleReplyRecipients(replyId: string): Promise<string[]> {
+  const recipients = await sql<{ recipient: string }>(`select distinct recipient.id as recipient
+      from posts reply join posts parent on parent.id = reply.reply_to_id
+      join users actor on actor.id = reply.author_id
+      join lateral (
+        select parent.author_id as id
+        union select ${cabinRootReplyOwnerSql("reply", "parent")}
+      ) candidate on true
+      join users recipient on recipient.id = candidate.id
+      where reply.id = $1 and recipient.id <> actor.id and not recipient.suspended and ${adultContactSql("recipient")}
+      and reply.created_at > now() - interval '1 minute'
+      and reply.created_at > recipient.notifications_seen_at
+      and ${visible("recipient.id", "actor", "reply")}
+      and (with recursive ancestors(id, reply_to_id, depth) as (
+        select parent.id, parent.reply_to_id, 1
+        union all
+        select p.id, p.reply_to_id, ancestors.depth + 1 from ancestors join posts p on p.id = ancestors.reply_to_id
+          where ancestors.depth < 64
+      ) select bool_or(x.reply_to_id is null) and bool_and(${visible("recipient.id", "au", "ap")})
+        from ancestors x join posts ap on ap.id = x.id join users au on au.id = ap.author_id)
+      limit 2`, [replyId]);
+  return recipients.map(r => r.recipient);
+}
 
 // Event IDs are minted by successful server-side actions, not supplied by a
 // client. Resolve eligibility again at delivery time, including mute, block,
@@ -127,20 +154,8 @@ export async function eligibleRecipient(event: Event): Promise<string | null> {
         and p.created_at > now() - interval '1 minute' and p.created_at > recipient.radar_notifications_seen_at
         and not recipient.suspended and ${adultContactSql("recipient")} and ${visible("recipient.id", "actor", "p")}`, [event.id, event.recipientId]);
   } else {
-    result = await sqlOne<{ recipient: string }>(`select parent.author_id as recipient
-      from posts reply join posts parent on parent.id = reply.reply_to_id
-      join users actor on actor.id = reply.author_id join users recipient on recipient.id = parent.author_id
-      where reply.id = $1 and recipient.id <> actor.id and not recipient.suspended
-      and reply.created_at > now() - interval '1 minute'
-      and reply.created_at > recipient.notifications_seen_at
-      and ${visible("recipient.id", "actor", "reply")}
-      and (with recursive ancestors(id, reply_to_id, depth) as (
-        select parent.id, parent.reply_to_id, 1
-        union all
-        select p.id, p.reply_to_id, ancestors.depth + 1 from ancestors join posts p on p.id = ancestors.reply_to_id
-          where ancestors.depth < 64
-      ) select bool_or(x.reply_to_id is null) and bool_and(${visible("recipient.id", "au", "ap")})
-        from ancestors x join posts ap on ap.id = x.id join users au on au.id = ap.author_id)`, [event.id]);
+    const eligible = await eligibleReplyRecipients(event.id);
+    return eligible.includes(event.recipientId) ? event.recipientId : null;
   }
   return result?.recipient ?? null;
 }
@@ -229,10 +244,19 @@ async function dispatch(event: Event, config: Configuration): Promise<void> {
   }
 }
 // Best-effort delivery never delays or changes the result of the social action.
-export function scheduleNativePush(event: Event): void {
+export function scheduleNativePush(event: Exclude<Event, { kind: "reply" }> | { kind: "reply"; id: string }): void {
   const config = pushConfiguration();
   if (!config) return;
-  after(async () => { try { await dispatch(event, config); } catch { /* no tokens/PII in logs */ } });
+  after(async () => {
+    try {
+      if (event.kind === "reply") {
+        const recipients = await eligibleReplyRecipients(event.id);
+        // At most two authors; per-device consent, throttle, current access
+        // and the generic payload are still enforced by dispatch.
+        await Promise.all(recipients.map(recipientId => dispatch({ ...event, recipientId }, config).catch(() => {})));
+      } else await dispatch(event, config);
+    } catch { /* no tokens/PII in logs */ }
+  });
 }
 
 // Per-account Radar preferences are independent of per-device push consent.

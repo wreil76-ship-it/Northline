@@ -3,6 +3,7 @@ on:
   pull_request:
     paths:
       - 'src/lib/notifications.ts'
+      - 'src/lib/reply-notification.ts'
       - 'src/lib/notification-types.ts'
       - 'src/lib/native-push.ts'
       - 'src/app/api/notifications/**'
@@ -18,6 +19,7 @@ on:
       - 'scripts/verify-radar-alerts.mjs'
       - 'scripts/verify-follower-alerts.mjs'
       - 'scripts/verify-native-push.mjs'
+      - 'scripts/verify-cabin-reply-notifications.mjs'
       - '.github/workflows/follower-alerts.yml'
 permissions:
   contents: read
@@ -42,3 +44,5 @@ jobs:
         run: PLAYWRIGHT_DRIVER_PATH="$RUNNER_TEMP/giver-follower-browser" node scripts/verify-profile-pin.mjs
       - name: Verify existing opt-in mock push and follower spam prevention
         run: node scripts/verify-native-push.mjs
+      - name: Verify Cabin reply alerts, live inbox refresh and conversation navigation
+        run: PLAYWRIGHT_DRIVER_PATH="$RUNNER_TEMP/giver-follower-browser" node scripts/verify-cabin-reply-notifications.mjs
