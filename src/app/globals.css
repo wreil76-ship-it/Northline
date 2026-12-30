@@ -207,23 +207,64 @@ img { max-width: 100%; display: block; }
   background: var(--bg-soft);
 }
 .avatar-lg { font-size: 1.45rem; }
-.post { display: grid; grid-template-columns: 42px 1fr; gap: 12px; }
+.post { display: grid; grid-template-columns: 42px minmax(0, 1fr); column-gap: 12px; row-gap: 4px; }
 .post:hover { background: color-mix(in srgb, var(--bg-soft) 55%, transparent); }
 .post h2 { margin: 0; font-size: 0.98rem; }
 .post p { margin: 8px 0 10px; white-space: pre-wrap; line-height: 1.5; }
 .post-external-link { text-decoration: underline; text-underline-offset: 0.15em; overflow-wrap: anywhere; }
 .quote-body { white-space: pre-wrap; }
-.actions { display: flex; gap: 6px; flex-wrap: wrap; }
-.post-view-count { align-self: center; padding-inline: 8px; white-space: nowrap; }
-.actions button {
+/* Full card width for actions avoids wrapping around the avatar gutter.
+   Keep save, reporting and context visible; no extra menu or buried safety tools. */
+.post-content { min-width: 0; }
+.post-action-controls { grid-column: 1 / -1; min-width: 0; }
+.actions { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 0 8px; min-width: 0; }
+.post-action-primary, .post-action-secondary {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 0 2px;
+  flex: 1 1 max-content; min-width: 0; max-width: 100%;
+}
+.post-action-primary { font-weight: 500; justify-content: space-between; }
+.post-action-secondary { font-weight: 400; }
+.post-view-count { align-self: center; padding-inline: 3px; white-space: nowrap; font-size: .8rem; margin-inline-start: auto; }
+.actions :is(.post-action-primary, .post-action-secondary) > button,
+.actions .post-reactions button {
   background: transparent;
   border: 0;
   color: var(--muted);
-  padding: 4px 8px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  min-width: 44px;
+  min-height: 44px;
+  max-width: 100%;
+  padding: 3px 5px;
+  font-size: .88rem;
+  line-height: 1.2;
   border-radius: 8px;
+  white-space: nowrap;
 }
-.actions button.post-delete { color: var(--crimson); }
-.actions button.on, .actions button:hover { color: var(--crimson); background: var(--crimson-soft); }
+.actions .post-action-icon { width: 16px; height: 16px; flex: none; }
+.actions .post-action-secondary > .post-delete { color: var(--crimson); }
+.actions :is(.post-action-primary, .post-action-secondary) > button:hover,
+.actions .post-reactions button:hover { color: var(--text); background: var(--bg-soft); }
+.actions :is(.post-action-primary, .post-action-secondary) > button:is(.on, [aria-expanded="true"]),
+.actions .post-reactions button.on {
+  color: var(--text); background: var(--crimson-soft);
+  box-shadow: inset 0 0 0 1px var(--crimson);
+}
+.actions :is(.post-action-primary, .post-action-secondary) > button:focus-visible {
+  outline: 2px solid var(--text); outline-offset: -2px;
+}
+.actions button:disabled { opacity: .6; cursor: not-allowed; }
+.post-action-secondary > .context-note { flex: 1 0 100%; min-width: 0; }
+.post-action-secondary > [role="status"] { flex-basis: 100%; }
+@media (max-width: 350px) {
+  .post-action-primary, .post-action-secondary { gap: 0; }
+  .actions :is(.post-action-primary, .post-action-secondary) > button,
+  .actions .post-reactions > button { padding-inline: 3px; font-size: .82rem; }
+  /* Label is always visible; remove decorative secondary icons on the smallest screens. */
+  .post-action-secondary .post-action-icon { display: none; }
+}
 .badge {
   display: inline-flex;
   align-items: center;
@@ -653,7 +694,7 @@ html:has(.post-photo-viewer[open]) { overflow: hidden; }
   user-select: none;
   -webkit-touch-callout: none;
 }
-.post-reactions .reaction-toggle { min-width: 32px; }
+.post-reactions .reaction-toggle { min-width: 44px; }
 .reaction-picker {
   position: absolute;
   inset-inline-start: 0;
@@ -837,7 +878,7 @@ a.notification-actor:focus-visible, a.notification-description:focus-visible { o
 }
 
 /* Inline replies stay within the selected card, including narrow phones. */
-.post > div:last-of-type { min-width: 0; }
+.post > div { min-width: 0; }
 .inline-reply {
   grid-column: 1 / -1;
   min-width: 0;

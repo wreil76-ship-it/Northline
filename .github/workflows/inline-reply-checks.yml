@@ -3,6 +3,8 @@ on:
   pull_request:
     paths:
       - 'src/components/PostCard.tsx'
+      - 'src/components/ContextNote.tsx'
+      - 'src/components/ReactionButton.tsx'
       - 'src/components/Composer.tsx'
       - 'src/components/MentionTextarea.tsx'
       - 'src/app/api/mentions/**'
@@ -15,6 +17,7 @@ on:
       - 'src/app/u/**'
       - 'src/app/globals.css'
       - 'scripts/verify-inline-replies.mjs'
+      - 'scripts/verify-compact-post-actions.mjs'
       - '.github/workflows/inline-reply-checks.yml'
 permissions:
   contents: read
@@ -39,3 +42,18 @@ jobs:
         run: PLAYWRIGHT_DRIVER_PATH="$RUNNER_TEMP/giver-reply-browser" node scripts/verify-inline-replies.mjs
       - name: Exercise mention suggestions, privacy and mobile composer
         run: PLAYWRIGHT_DRIVER_PATH="$RUNNER_TEMP/giver-reply-browser" node --experimental-strip-types scripts/verify-mention-autocomplete.mjs
+      - name: Verify compact actions on Home and thread at three widths
+        run: PLAYWRIGHT_DRIVER_PATH="$RUNNER_TEMP/giver-reply-browser" node scripts/verify-compact-post-actions.mjs
+      - name: Check out exact v84 baseline for layout comparison
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 8c9353165f45c9dc1ba412bdaceb007a00bd8bdd
+          path: compact-actions-baseline
+          persist-credentials: false
+      - name: Measure v84 Home and thread at the same three widths
+        run: |
+          cp scripts/verify-compact-post-actions.mjs compact-actions-baseline/scripts/
+          cd compact-actions-baseline
+          npm ci
+          npm run build
+          COMPACT_ACTIONS_MODE=baseline PLAYWRIGHT_DRIVER_PATH="$RUNNER_TEMP/giver-reply-browser" node scripts/verify-compact-post-actions.mjs

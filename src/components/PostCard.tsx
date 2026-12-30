@@ -110,6 +110,20 @@ export function addReplyCount(post: Post, parentId: string): Post {
   return post.id === parentId && !post.removed ? { ...post, replyCount: post.replyCount + 1 } : post;
 }
 
+// Small, consistent outlines keep the common social actions easy to scan.
+// Text and accessible names remain present; the glyphs are decorative.
+function PostActionIcon({ name }: {name: "boost" | "reply" | "quote" | "bookmark" | "report"}) {
+  const paths = {
+    boost: "M4 7h12l-3-3m3 3-3 3M16 13H4l3 3m-3-3 3-3",
+    reply: "M17 9.5a6.5 6.5 0 0 1-6.5 6.5H4l1.6-3.5A6.5 6.5 0 1 1 17 9.5Z",
+    quote: "M4 6h5v4H6v4H3v-4c0-2 1-4 1-4Zm9 0h5v4h-3v4h-3v-4c0-2 1-4 1-4Z",
+    bookmark: "M5 3h10v14l-5-3-5 3V3Z",
+    report: "M5 17V3m0 1h10l-2 3 2 3H5",
+  };
+  return <svg className="post-action-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor"
+    strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false"><path d={paths[name]} /></svg>;
+}
+
 export function PostCard({
   post,
   onChange,
@@ -137,6 +151,7 @@ export function PostCard({
   const { header, count } = usePostView(post.id, post.viewCount ?? 0, me?.id ?? null,
     Boolean(me && me.handle !== post.author.handle && !post.hidden && !post.removed));
   const [reporting, setReporting] = useState(false);
+  const reportId = useId();
   const [composeMode, setComposeMode] = useState<"reply" | "quote" | null>(replyInitiallyOpen ? "reply" : null);
   const [focusComposer, setFocusComposer] = useState(false);
   const [composeStatus, setComposeStatus] = useState("");
@@ -350,7 +365,7 @@ export function PostCard({
         color={post.author.avatarColor}
         src={post.author.avatarUrl}
       />
-      <div>
+      <div className="post-content">
         {post.boostedBy ? <div className="small muted">Boosted by @{post.boostedBy}</div> : null}
         <div className="spread" ref={header}>
           <div data-campfire-post={trackCampfire ? post.id : undefined}>
@@ -451,41 +466,51 @@ export function PostCard({
           )
         ) : null}
         {post.contextNote && !post.hidden && !post.removed ? <ContextNoteCard note={post.contextNote} /> : null}
-        <div className="actions">
-          {!post.removed ? (
-            <ReactionButton
-              current={post.reaction}
-              total={post.likeCount}
-              counts={post.reactionCounts}
-              onReact={(reaction) => react("reaction", reaction)}
-            />
-          ) : null}
-          <button className={post.boosted ? "on" : ""} onClick={() => react("boost")}>
-            Boost {post.boostCount}
-          </button>
-          {canComposeInline ? <>
-            <button type="button" ref={replyButton} aria-expanded={composeMode === "reply"} disabled={composerBusy}
-              aria-controls={composeMode === "reply" ? composeId : undefined} onClick={() => startCompose("reply")}>
-              Reply {post.replyCount}
+      </div>
+      <div className="post-action-controls">
+        <div className="actions" role="group" aria-label="Post actions">
+          <div className="post-action-primary" role="group" aria-label="Interact with this post">
+            {!post.removed ? (
+              <ReactionButton
+                current={post.reaction}
+                total={post.likeCount}
+                counts={post.reactionCounts}
+                onReact={(reaction) => react("reaction", reaction)}
+              />
+            ) : null}
+            <button type="button" className={post.boosted ? "on" : ""} aria-pressed={post.boosted} onClick={() => react("boost")}>
+              <PostActionIcon name="boost" /> <span>Boost {post.boostCount}</span>
             </button>
-            <button type="button" ref={quoteButton} aria-expanded={composeMode === "quote"} disabled={composerBusy}
-              aria-controls={composeMode === "quote" ? composeId : undefined} onClick={() => startCompose("quote")}>Quote</button>
-          </> : null}
-          <button className={post.bookmarked ? "on" : ""} onClick={() => react("bookmark")}>
-            Bookmark
-          </button>
-          <button onClick={() => setReporting((v) => !v)}>Report</button>
-          {canEdit && !editing ? <button type="button" disabled={composerBusy} onClick={openEditor}>Edit post</button> : null}
-          {canDelete ? <button type="button" className="post-delete" disabled={deleting || composerBusy || editing}
-            onClick={() => void deletePost()}>{deleting ? "Deleting…" : "Delete post"}</button> : null}
-          {!post.removed && !post.hidden ? <span className="small muted post-view-count" title="One view per signed-in account, excluding the author">
-            {count.toLocaleString()} {count === 1 ? "view" : "views"}
-          </span> : null}
+            {canComposeInline ? <>
+              <button type="button" ref={replyButton} aria-expanded={composeMode === "reply"} disabled={composerBusy}
+                aria-controls={composeMode === "reply" ? composeId : undefined} onClick={() => startCompose("reply")}>
+                <PostActionIcon name="reply" /> <span>Reply {post.replyCount}</span>
+              </button>
+              <button type="button" ref={quoteButton} aria-expanded={composeMode === "quote"} disabled={composerBusy}
+                aria-controls={composeMode === "quote" ? composeId : undefined} onClick={() => startCompose("quote")}>
+                <PostActionIcon name="quote" /> <span>Quote</span>
+              </button>
+            </> : null}
+          </div>
+          <div className="post-action-secondary" role="group" aria-label="Save and safety actions">
+            <button type="button" className={post.bookmarked ? "on" : ""} aria-pressed={post.bookmarked} onClick={() => react("bookmark")}>
+              <PostActionIcon name="bookmark" /> <span>Bookmark</span>
+            </button>
+            <button type="button" onClick={() => setReporting((v) => !v)} aria-expanded={reporting} aria-controls={reporting ? reportId : undefined}>
+              <PostActionIcon name="report" /> <span>Report</span>
+            </button>
+            {post.canSuggestNote && !post.hidden && !post.removed ? <SuggestContextNote key={post.id} postId={post.id} /> : null}
+            {!post.removed && !post.hidden ? <span className="small muted post-view-count" title="One view per signed-in account, excluding the author">
+              {count.toLocaleString()} {count === 1 ? "view" : "views"}
+            </span> : null}
+            {canEdit && !editing ? <button type="button" disabled={composerBusy} onClick={openEditor}>Edit post</button> : null}
+            {canDelete ? <button type="button" className="post-delete" disabled={deleting || composerBusy || editing}
+              onClick={() => void deletePost()}>{deleting ? "Deleting…" : "Delete post"}</button> : null}
+          </div>
         </div>
-        {post.canSuggestNote && !post.hidden && !post.removed ? <SuggestContextNote key={post.id} postId={post.id} /> : null}
         {reporting ? (
-          <div className="stack" style={{ marginTop: 10 }}>
-            <select className="field" value={category} onChange={(e) => setCategory(e.target.value)}>
+          <div id={reportId} className="stack post-report-form" style={{ marginTop: 6 }} role="group" aria-label="Report post">
+            <select className="field" aria-label="Report category" value={category} onChange={(e) => setCategory(e.target.value)}>
               {REPORT_CATEGORIES.map(([value, label]) => (
                 <option key={value} value={value}>
                   {label}
