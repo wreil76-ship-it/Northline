@@ -51,6 +51,16 @@ final class ProfileEditorUITests: XCTestCase {
         }
         guard keyboard.exists && name.isHittable else { XCTFail("Display name keyboard did not receive focus."); return }
         name.typeText("Renamed Member")
+        // The keyboard event may finish before the accessibility snapshot and
+        // the SwiftUI form's enabled state have both caught up. Never retype.
+        let draftReady=NSPredicate { _,_ in
+            name.exists && (name.value as? String) == "Renamed Member"
+                && clear.isEnabled && save.isEnabled
+        }
+        guard XCTWaiter.wait(for:[XCTNSPredicateExpectation(predicate:draftReady,object:nil)],timeout:20) == .completed else {
+            XCTFail("Typed display name did not become the exact editable draft; value=\(name.value ?? "<nil>"), clearEnabled=\(clear.isEnabled), saveEnabled=\(save.isEnabled)")
+            return
+        }
         XCTAssertEqual(name.value as? String,"Renamed Member")
         XCTAssertTrue(clear.isEnabled)
         XCTAssertTrue(save.isEnabled)
@@ -361,6 +371,24 @@ final class ProfileEditorUITests: XCTestCase {
         }
         guard focusVisibleInput(login) else { XCTFail("The actual username keyboard did not become ready."); return }
         login.typeText("testviewer")
+        // Observe the typed field, never type or tap again to satisfy a stale
+        // accessibility snapshot. The real software keyboard must stay visible.
+        let loginDraftDeadline = Date().addingTimeInterval(30)
+        var exactLoginDraft = false
+        repeat {
+            guard keyboard.exists, keyboard.frame.height >= 100,
+                  keyboard.frame.intersects(app.frame) else {
+                XCTFail("The username keyboard disappeared while observing the typed draft."); return
+            }
+            if login.exists, (login.value as? String) == "testviewer" {
+                exactLoginDraft = true
+                break
+            }
+            RunLoop.current.run(until:Date().addingTimeInterval(0.5))
+        } while Date() < loginDraftDeadline
+        guard exactLoginDraft else {
+            XCTFail("The actual username field did not expose the exact typed synthetic username."); return
+        }
         XCTAssertEqual(login.value as? String,"testviewer")
         // A real keyboard Return ends the username edit. Sign in is disabled
         // because the password is still empty, so this cannot authenticate.
@@ -745,6 +773,28 @@ final class ProfileEditorUITests: XCTestCase {
               close.frame.maxY <= keyboard.frame.minY + 1,
               sameVisiblePlayer("keyboard shown") else { XCTFail("Pinned player was removed, reloaded, covered, or smaller than its original 150pt surface during keyboard presentation."); return }
         reply.typeText("A synthetic Jukebox reply")
+        // Poll only the delivered accessibility value; do not retap or retype.
+        // Every observation must retain the focused keyboard and pinned player.
+        let replyDraftDeadline = Date().addingTimeInterval(20)
+        var exactReplyDraft = false
+        repeat {
+            guard keyboardOnscreen(), samePlayerDuringFocus(),
+                  !profileChrome.exists, !bottomChrome.exists,
+                  web.frame.maxY <= keyboard.frame.minY + 1,
+                  close.frame.maxY <= keyboard.frame.minY + 1 else {
+                layoutEvidence("keyboard or player lost awaiting reply draft")
+                XCTFail("The keyboard and original pinned player must remain visible while observing the typed draft."); return
+            }
+            if reply.exists, (reply.value as? String) == "A synthetic Jukebox reply" {
+                exactReplyDraft = true
+                break
+            }
+            RunLoop.current.run(until:Date().addingTimeInterval(0.5))
+        } while Date() < replyDraftDeadline
+        guard exactReplyDraft else {
+            layoutEvidence("exact reply draft never observed")
+            XCTFail("The actual focused song editor did not expose the exact typed reply; observed value=\(reply.value ?? "<nil>")"); return
+        }
         XCTAssertEqual(reply.value as? String,"A synthetic Jukebox reply","The actual focused song editor received the draft.")
         guard keyboardOnscreen(),web.frame.maxY <= keyboard.frame.minY + 1,
               close.frame.maxY <= keyboard.frame.minY + 1,
