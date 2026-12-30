@@ -41,6 +41,7 @@ export type FeedPost = {
   mediaReviewStatus?: "pending" | "rejected";
   giphyId: string | null;
     communityGif?:PostCommunityGif|null;
+    communityMeme?:PostCommunityGif|null;
   metadataStripped: boolean;
   author: {
     id: string;
@@ -84,6 +85,7 @@ export type FeedPost = {
     mediaReviewStatus?: "pending" | "rejected";
     giphyId: string | null;
     communityGif?:PostCommunityGif|null;
+    communityMeme?:PostCommunityGif|null;
   };
 };
 
@@ -331,8 +333,17 @@ export async function presentPost(
       ...row.quote_extra_photos.filter(photo => viewer.id === row.quote_author_id || !mediaHeld(photo.review_status)).map(photo => photo.id),
     ];
   }
-  if(!post.hidden&&!post.removed&&row.community_gif_id)post.communityGif=await postCommunityGif(viewer.id,row.community_gif_id,post.id);
-  if(post.quote&&!post.quote.unavailable&&!post.quote.hidden&&!post.quote.removed&&row.quote_community_gif_id)post.quote.communityGif=await postCommunityGif(viewer.id,row.quote_community_gif_id,post.quote.id);
+  // Preserve the legacy animated GIF field exactly. Older native clients
+  // ignore the separate static field and cannot request its protected bytes.
+  async function attachment(target:FeedPost|NonNullable<FeedPost["quote"]>,id:string){
+    const asset=await postCommunityGif(viewer.id,id,target.id);
+    if(!asset){target.communityGif=null;return;}
+    const {assetKind,...view}=asset;
+    if(assetKind==="meme"){target.communityGif=null;target.communityMeme={...view,kind:"meme"};}
+    else target.communityGif=view;
+  }
+  if(!post.hidden&&!post.removed&&row.community_gif_id)await attachment(post,row.community_gif_id);
+  if(post.quote&&!post.quote.unavailable&&!post.quote.hidden&&!post.quote.removed&&row.quote_community_gif_id)await attachment(post.quote,row.quote_community_gif_id);
   return post;
 }
 
@@ -612,6 +623,7 @@ export async function createPost(opts: {
   jukebox?: JukeboxSubmission;
   giphyId?: unknown;
   communityGifId?:unknown;
+  communityMemeId?:unknown;
   confirmPii?: boolean;
 }): Promise<{ post?: FeedPost; error?: string; piiFlags?: string[]; status: number }> {
   const protectedBody=protectPublicLinks(opts.body);
@@ -637,11 +649,12 @@ export async function createPost(opts: {
   if (opts.giphyId != null && (!isGiphyId(opts.giphyId) || opts.mediaId)) {
     return { error: "Choose one GIF or upload one photo or video.", status: 400 };
   }
-  if(opts.communityGifId!=null&&(!communityGifsEnabled()||!validCommunityGif(opts.communityGifId)||primaryId||opts.giphyId!=null||opts.jukebox))return {error:"Choose one available GIF, photo or video.",status:400};
+  const communityId=opts.communityMemeId??opts.communityGifId,communityKind=opts.communityMemeId!=null?"meme":"gif";
+  if((opts.communityMemeId!=null&&opts.communityGifId!=null)||(communityId!=null&&(!communityGifsEnabled()||!validCommunityGif(communityId)||primaryId||opts.giphyId!=null||opts.jukebox)))return {error:"Choose one available GIF, photo or video.",status:400};
   if (opts.giphyId && !process.env.GIPHY_WEB_KEY?.trim()) {
     return { error: "GIF search is unavailable right now.", status: 503 };
   }
-  if (!body && !primaryId && !opts.giphyId && !opts.communityGifId && !opts.quoteOfId) {
+  if (!body && !primaryId && !opts.giphyId && !communityId && !opts.quoteOfId) {
     return { error: "Write something before posting.", status: 400 };
   }
   if (body.length > 2000) return { error: "Posts can be up to 2,000 characters.", status: 400 };
@@ -707,9 +720,9 @@ export async function createPost(opts: {
   const inserted = await withTransaction(async query => {
     const wordProblem=await platformPostProblem(query,body);
     if(wordProblem)return {id:null,wordProblem};
-    if(validCommunityGif(opts.communityGifId)){
+    if(validCommunityGif(communityId)){
       await lockChildSafetyHoldGate(query);
-      if(!await canAttachCommunityGif(query,opts.author.id,opts.communityGifId))return null;
+      if(!await canAttachCommunityGif(query,opts.author.id,communityId,communityKind))return null;
     }
     for(const ref of [...new Set([opts.replyToId,opts.quoteOfId].filter((id):id is string=>Boolean(id)))].sort()){
       const [target]=await query("select id from posts where id=$1 and not safety_quarantined and not hidden and not removed for update",[ref]);
@@ -743,7 +756,7 @@ export async function createPost(opts: {
       piiFlags,
       opts.giphyId ?? null,
       cabinId,
-      opts.communityGifId??null,
+      communityId??null,
     ],
     );
     if (!post) throw new Error("Could not save post");

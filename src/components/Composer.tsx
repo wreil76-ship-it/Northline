@@ -166,7 +166,8 @@ export function Composer({
           mediaId: selected[0]?.video ? ids[0] : null,
           ...(ids.length && !selected[0]?.video ? { photoIds: ids } : {}),
           giphyId: gif?.id ?? null,
-          communityGifId:communityGif?.id??null,
+          communityGifId:communityGif?.kind==="meme"?null:communityGif?.id??null,
+          ...(communityGif?.kind==="meme"?{communityMemeId:communityGif.id}:{}),
           confirmPii,
         }),
       });
@@ -206,7 +207,7 @@ export function Composer({
       {blockedLink?<p className="small muted" role="alert">{PUBLIC_LINK_WARNING}</p>:null}
       {convertible?<div className="small"><p>{CONVERSION_CONSENT}</p><button type="button" className="ghost" disabled={busy||converting} onClick={convertShare}>{converting?"Checking public link…":`Convert ${convertible.provider} link privately`}</button></div>:null}
       {conversionStatus?<p role="status" className="small muted">{conversionStatus}</p>:null}
-      {communityGif?<div className="media"><CommunityGifAttachment key={communityGif.id} gif={communityGif} report={false}/><button type="button" className="ghost" onClick={clearMedia} disabled={busy}>Remove GIF</button></div>:null}
+      {communityGif?<div className="media"><CommunityGifAttachment key={communityGif.id} gif={communityGif} report={false}/><button type="button" className="ghost" onClick={clearMedia} disabled={busy}>Remove {communityGif.kind==="meme"?"meme":"GIF"}</button></div>:null}
       {gif ? <div className="media">
         <GiphyMedia key={String(gif.id)} id={String(gif.id)} selected={gif} />
         <div className="small muted">GIF attachment</div>

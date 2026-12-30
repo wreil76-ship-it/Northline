@@ -206,6 +206,31 @@ try{
  assert.equal(external,0,"community library did not contact provider");
  await page.goto(base+"/community-gifs?uploader="+author.handle);await page.getByText("GIFs uploaded by @"+author.handle,{exact:false}).waitFor();
  await page.getByText("Happy dance",{exact:true}).first().waitFor();
+ const browseMedia=page.locator('[aria-label="Community GIF"]').first();await browseMedia.scrollIntoViewIfNeeded();
+ const stillImg=browseMedia.getByRole("img",{name:"Happy dance"});await stillImg.waitFor();
+ await page.waitForFunction(id=>{const img=document.querySelector('img[src="/api/community-gifs/'+id+'?browse=1&still=1"]');return img?.complete&&img.naturalWidth>0;},id);
+ assert.equal(await page.getByRole("button",{name:"Preview Happy dance",exact:true}).count(),0);
+ await browseMedia.getByRole("button",{name:"Report this GIF",exact:true}).waitFor();
+ // A normal-motion standalone browser loads only after visible foreground entry.
+ const browseCtx=await browser.newContext({viewport:{width:390,height:780},isMobile:true,hasTouch:true,reducedMotion:"no-preference",serviceWorkers:"block"});
+ let browseReads=0,browseExternal=0;
+ await browseCtx.addCookies([{name:"nl_session",value:viewer.token,url:base}]);
+ await browseCtx.addInitScript(()=>Object.defineProperty(document,"visibilityState",{configurable:true,get:()=>"hidden"}));
+ await browseCtx.route("**/*",r=>{const u=new URL(r.request().url());if(u.origin!==base){browseExternal++;return r.abort();}if(u.pathname===endpoint+"/"+id&&u.searchParams.get("browse")==="1")browseReads++;return r.continue();});
+ const bp=await browseCtx.newPage();await bp.goto(base+"/community-gifs?uploader="+author.handle);
+ await bp.getByText("Happy dance",{exact:true}).first().waitFor();const bm=bp.locator('[aria-label="Community GIF"]').first();await bm.scrollIntoViewIfNeeded();
+ await delay(200);assert.equal(browseReads,0);
+ await bp.setViewportSize({width:390,height:200});await bp.evaluate(()=>window.scrollTo(0,0));
+ await bp.waitForFunction(()=>document.querySelector('.gif-grid [aria-label="Community GIF"]')?.getBoundingClientRect().top>=window.innerHeight);
+ await bp.evaluate(()=>{delete document.visibilityState;document.dispatchEvent(new Event("visibilitychange"));});
+ await delay(200);assert.equal(browseReads,0,"standalone grid outside viewport is not fetched in foreground");
+ await bp.setViewportSize({width:390,height:780});await bm.scrollIntoViewIfNeeded();
+ await bp.waitForFunction(id=>{const img=document.querySelector('img[src="/api/community-gifs/'+id+'?browse=1"]');return img?.complete&&img.naturalWidth>0;},id);
+ assert.equal(browseReads,1);assert.equal(await bp.getByRole("button",{name:"Preview Happy dance",exact:true}).count(),0);
+ await bp.evaluate(()=>{window.scrollTo(0,document.body.scrollHeight);document.dispatchEvent(new Event("visibilitychange"));});await bm.scrollIntoViewIfNeeded();await delay(200);assert.equal(browseReads,1);
+ await bm.getByRole("button",{name:"Stop animation: Happy dance",exact:true}).click();
+ await bp.waitForFunction(id=>{const img=document.querySelector('img[src="/api/community-gifs/'+id+'?browse=1&still=1"]');return img?.complete&&img.naturalWidth>0;},id);assert.equal(browseReads,2);
+ assert.equal(browseExternal,0);await browseCtx.close();
  await call(viewer,"/api/reports","POST",{targetType:"community_gif",gifId:id,category:"spam"},201);
  const ordinaryBefore=(await call(moderator,"/api/moderation?category=spam")).reports.find(x=>x.reporter_handle===viewer.handle);assert.ok(ordinaryBefore);await bytes(moderator,id,"?report="+ordinaryBefore.id);
  await call(owner,"/api/keywords","POST",{phrase:"dance"});
@@ -215,7 +240,7 @@ try{
  assert.deepEqual((await search(viewer)).items,[]);
  const after=(await call(viewer,"/api/posts/"+reused.id)).post;assert.equal(after.communityGif??null,null);
  const ownAfter=(await call(author,"/api/posts/"+source.id)).post;assert.equal(ownAfter.communityGif.id,id);assert.equal(ownAfter.communityGif.uploadedBy,null);
- await bytes(viewer,id,"",404);await bytes(viewer,id,"?post="+source.id);
+ await bytes(viewer,id,"",404);await bytes(author,id,"?browse=1&still=1",404);await bytes(viewer,id,"?post="+source.id);
  // Fresh feed render after withdrawal must not request formerly approved reuse.
  await page.goto(base);const withdrawnPost=page.locator("article.post").filter({hasText:"Synthetic automatic playback target"});await withdrawnPost.scrollIntoViewIfNeeded();assert.equal(await withdrawnPost.locator('[aria-label="Community GIF"]').count(),0);
 
@@ -345,5 +370,13 @@ try{
  await capPage.evaluate(()=>{window.scrollTo(0,0);document.dispatchEvent(new Event("visibilitychange"));});await capMedia.scrollIntoViewIfNeeded();await delay(200);assert.equal(capReads,1,"failed automatic GIF does not retry");
  await capCtx.close();await stop();const capacityDb=new PGlite(join(dir,"db"));try{await capacityDb.query("insert into rate_events(bucket,created_at) select 'community-gif-global-daily',now() from generate_series(1,500)");}finally{await capacityDb.close();}
  await start();await bytes(blocker,blockerPending,"",429);await bytes(author,id,"",200,"HEAD");await bytes(moderator,pendingQuota,"?review=1",200);
+ await review(owner,twentyFifth);await bytes(viewer,twentyFifth,"?browse=1&still=1",429);
+ const browseCap=await browser.newContext({viewport:{width:390,height:780},serviceWorkers:"block",reducedMotion:"reduce"});let browseCapReads=0;
+ await browseCap.addCookies([{name:"nl_session",value:viewer.token,url:base}]);
+ await browseCap.route("**/*",r=>{const u=new URL(r.request().url());if(u.origin!==base)return r.abort();if(u.pathname===endpoint+"/"+twentyFifth&&u.searchParams.get("browse")==="1")browseCapReads++;return r.continue();});
+ const bcp=await browseCap.newPage();await bcp.goto(base+"/community-gifs");await bcp.getByText("Synthetic quota boundary",{exact:true}).waitFor();
+ const bc= bcp.locator('[aria-label="Community GIF"]').first();await bc.scrollIntoViewIfNeeded();await bc.getByText("GIF no longer available or could not load. Playback capacity may have been reached. Try again later.",{exact:true}).waitFor();
+ await bcp.evaluate(()=>{window.scrollTo(0,0);document.dispatchEvent(new Event("visibilitychange"));});await bc.scrollIntoViewIfNeeded();await delay(200);assert.equal(browseCapReads,1);assert.equal(await bc.locator("img").count(),0);await browseCap.close();
+ console.log("Actual standalone mobile browse: automatic approved GIF, no Preview, reduced-motion first frame, foreground/viewport gate, no duplicate scroll GET, Stop animation first frame, shared global cap placeholder and no retry.");
  console.log("Actual Chromium community GIF composer: explicit rights/listing/tag/upload, no external providers, viewport-gated autoplay/loop/stop/replay/report, reduced-motion manual mode, no retries after real member/global caps, search/preview/attach, uploader gallery, standalone reuse. API quote/reply, block, unlist source remains private-to-post, private draft review, approved follower, unauthorized reuse and child report fail closed. Member boundary 24 to 25, complete private and paused owner lists, 26th denial, global storage capacity and daily public playback cap deny further requests; separate staff review reserve still works. Reporter deletion, keyword parity, withdrawal, self-review, emergency pause management, and concurrent shared count/byte admission verified.");
 }catch(e){console.error(log.slice(-18000));throw e;}finally{await browser?.close();await stop();await rm(dir,{recursive:true,force:true});}

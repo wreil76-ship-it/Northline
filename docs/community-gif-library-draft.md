@@ -31,3 +31,23 @@ Existing GIPHY remains an explicitly available provider with its required attrib
 3. Search and uploader gallery authorization matrix, pending/rejected/held/private/block/mute/delete/unlist/old client cannot leak asset, metadata, credit, counts or byte/HEAD responses; exact existing data unaffected.
 4. Actual synthetic browser entry point: composer/community picker upload private vs explicit contribution, rights attestation, review, term search, credit/gallery, attach/reuse alongside quote/reply, unlist report and failure; GIPHY still attributed only when selected and no provider request from default community tab.
 5. Exact combined CI; fresh approval for migration/activation, backup, verification, monitoring. Native parity separate and no app upload until approved.
+
+### Static memes (website draft)
+
+The same library and composer picker expose GIFs and Memes as separate choices.
+JPEG and PNG files must be truly static, up to 4 MiB and 1600 × 1600 pixels.
+Decoded pixels are oriented and re-encoded as one WebP image at most 640 × 640
+and 256 KiB, without source metadata. No new storage allowance or provider is
+introduced: both asset types share the existing 25 per member, 200 globally,
+25 MiB combined and existing overall media and request budgets. Contributions
+require explicit rights consent, independent human review of the complete
+image including visible text, and the existing privacy/report/hold controls.
+
+GIF APIs default to animated assets as before. Meme upload, search, management,
+review and byte requests specify the separate `kind=meme` variant.
+Posts use `communityMemeId` and receive `communityMeme`, not the existing
+`communityGif` field, so an older native GIF client never receives a static
+asset as a GIF. Those older clients need a separate app update to render memes.
+The additive migration 134 preserves earlier GIF dimensions, frame and duration
+bounds, existing bytes and ownership; both types use the original single shared
+media reference and safety lifecycle.

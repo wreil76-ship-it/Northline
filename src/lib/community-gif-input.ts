@@ -39,3 +39,70 @@ export async function processCommunityGif(input:Buffer):Promise<Processed|typeof
     return {bytes,sha256:createHash("sha256").update(bytes).digest("hex"),width:w,height:h,frames,durationMs,mime:"image/webp"};
   }catch{return rejected;}
 }
+
+// Same shared compressed/input quotas as animations; a single larger still
+// frame preserves text readability without increasing per-asset storage.
+export const COMMUNITY_MEME_LIMITS=Object.freeze({inputDimension:1600,outputDimension:640,inputBytes:L.inputBytes,outputBytes:L.outputBytes});
+const M=COMMUNITY_MEME_LIMITS;
+const memeRejected={error:"Choose a static JPEG or PNG up to 4 MiB and 1600 × 1600. Giv’er converts it to WebP up to 640 × 640 and 256 KiB."} as const;
+export type CommunityAssetKind="gif"|"meme";
+export function communityAssetKind(value:unknown):CommunityAssetKind|null{return value==null||value==="gif"?"gif":value==="meme"?"meme":null;}
+// Reject animated PNG container extensions, malformed chunk bounds and
+// appended payloads rather than quietly selecting their first frame.
+function staticPng(input:Buffer){
+ if(!input.subarray(0,8).equals(Buffer.from([137,80,78,71,13,10,26,10])))return false;
+ let offset=8,first=true;
+ while(offset+12<=input.length){
+   const size=input.readUInt32BE(offset),type=input.toString("ascii",offset+4,offset+8);
+   if(size>input.length-offset-12||["acTL","fcTL","fdAT"].includes(type)||first&&type!=="IHDR")return false;
+   offset+=size+12;first=false;
+   if(type==="IEND")return size===0&&offset===input.length;
+ }
+ return false;
+}
+// JPEG marker/scan walk: reject multiple images, malformed lengths and
+// concatenated trailing payloads, while allowing bounded EXIF segments (which
+// will be discarded after the decoded pixels are oriented).
+function staticJpeg(input:Buffer){
+ if(input.length<4||input[0]!==255||input[1]!==216)return false;
+ let offset=2,scan=false;
+ while(offset<input.length){
+   if(scan){
+     if(input[offset++]!==255)continue;
+     while(offset<input.length&&input[offset]===255)offset++;
+     if(offset>=input.length)return false;
+     const marker=input[offset];
+     if(marker===0||(marker>=208&&marker<=215)){offset++;continue;}
+     offset--;scan=false;
+   }
+   if(input[offset++]!==255)return false;
+   while(offset<input.length&&input[offset]===255)offset++;
+   if(offset>=input.length)return false;
+   const marker=input[offset++];
+   if(marker===217)return offset===input.length;
+   if(marker===216||marker===0||marker>=208&&marker<=215||offset+2>input.length)return false;
+   const length=input.readUInt16BE(offset);
+   if(length<2||offset+length>input.length)return false;
+   if(marker===226&&input.subarray(offset+2,offset+6).equals(Buffer.from([77,80,70,0])))return false;
+   offset+=length;
+   if(marker===218)scan=true;
+ }
+ return false;
+}
+export async function processCommunityMeme(input:Buffer):Promise<Processed|typeof memeRejected>{
+ if(!input.length||input.length>M.inputBytes)return memeRejected;
+ const format=staticPng(input)?"png":staticJpeg(input)?"jpeg":null;
+ if(!format)return memeRejected;
+ try{
+   const image=sharp(input,{animated:true,failOn:"warning",limitInputPixels:M.inputDimension*M.inputDimension});
+   const meta=await image.metadata();
+   if(meta.format!==format||(meta.pages??1)!==1||!meta.width||!meta.height||meta.width>M.inputDimension||meta.height>M.inputDimension)return memeRejected;
+   const bytes=await image.rotate().resize({width:M.outputDimension,height:M.outputDimension,fit:"inside",withoutEnlargement:true}).webp({quality:82,effort:2}).toBuffer();
+   if(!bytes.length||bytes.length>M.outputBytes)return memeRejected;
+   const verified=await sharp(bytes,{animated:true,failOn:"warning",limitInputPixels:M.outputDimension*M.outputDimension}).metadata();
+   const width=verified.width??0,height=verified.height??0;
+   if(verified.format!=="webp"||(verified.pages??1)!==1||width<1||height<1||width>M.outputDimension||height>M.outputDimension||
+      verified.exif||verified.iptc||verified.xmp||verified.icc||verified.delay?.length)return memeRejected;
+   return {bytes,sha256:createHash("sha256").update(bytes).digest("hex"),width,height,frames:1,durationMs:0,mime:"image/webp"};
+ }catch{return memeRejected;}
+}

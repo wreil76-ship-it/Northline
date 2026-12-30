@@ -16,8 +16,8 @@ const dir=await mkdtemp(join(tmpdir(),"giver-community-gif-fixture-"));
 const db=new PGlite(join(dir,"db")),users={};
 try {
  await db.exec("create table schema_migrations (name text primary key)");
- const widened="131_community_gif_limits.sql";
- for(const f of (await readdir("migrations")).filter(x=>x.endsWith(".sql")&&x!==widened).sort()){await db.exec(await readFile(join("migrations",f),"utf8"));await db.query("insert into schema_migrations(name) values($1)",[f]);}
+ const widened="131_community_gif_limits.sql",memes="134_community_memes.sql";
+ for(const f of (await readdir("migrations")).filter(x=>x.endsWith(".sql")&&x!==widened&&x!==memes).sort()){await db.exec(await readFile(join("migrations",f),"utf8"));await db.query("insert into schema_migrations(name) values($1)",[f]);}
  for(const label of ["owner","moderator","author","viewer","blocker","private","largeowner","maxowner","caprequester","quotaone","quotatwo","quotathree","quotafour","quotafive","quotasix"]){
    const handle="gif"+label,id=randomUUID(),token=randomBytes(32).toString("base64url");
    users[label]={id,handle,token,cookies:new Map([["nl_session",token]])};
@@ -31,8 +31,10 @@ try {
  await db.query("insert into community_gifs(media_id,sha256,frames,duration_ms) values($1,$2,2,200)",[legacyId,legacyHash]);
  await db.exec(await readFile(join("migrations",widened),"utf8"));
  await db.query("insert into schema_migrations(name) values($1)",[widened]);
- const [preserved]=(await db.query("select m.bytes,g.sha256,g.frames,g.duration_ms,g.listed,m.review_status from media m join community_gifs g on g.media_id=m.id where m.id=$1",[legacyId])).rows;
- assert.deepEqual(Buffer.from(preserved.bytes),legacyPayload);assert.equal(preserved.sha256,legacyHash);assert.equal(preserved.frames,2);assert.equal(preserved.duration_ms,200);assert.equal(preserved.listed,false);assert.equal(preserved.review_status,"pending");
+ await db.exec(await readFile(join("migrations",memes),"utf8"));
+ await db.query("insert into schema_migrations(name) values($1)",[memes]);
+ const [preserved]=(await db.query("select m.bytes,g.sha256,g.frames,g.duration_ms,g.listed,m.review_status,g.kind,m.community_kind from media m join community_gifs g on g.media_id=m.id where m.id=$1",[legacyId])).rows;
+ assert.deepEqual(Buffer.from(preserved.bytes),legacyPayload);assert.equal(preserved.sha256,legacyHash);assert.equal(preserved.frames,2);assert.equal(preserved.duration_ms,200);assert.equal(preserved.listed,false);assert.equal(preserved.review_status,"pending");assert.equal(preserved.kind,"gif");assert.equal(preserved.community_kind,"gif");
  await db.query("delete from media where id=$1",[legacyId]); // synthetic fixture only
 } finally {await db.close();}
 const sock=createServer();await new Promise(r=>sock.listen(0,"127.0.0.1",r));const port=sock.address().port;await new Promise(r=>sock.close(r));
@@ -95,16 +97,21 @@ try{
  const first=(await upload(author)).id;
  await upload(author,{expect:409});
  assert.deepEqual((await search(viewer)).items,[]);
- await bytes(null,first,"",401);await bytes(viewer,first,"",404);await bytes(author,first,"",200);await bytes(author,first,"",404,"GET",true);
+ await bytes(null,first,"",401);await bytes(viewer,first,"",404);await bytes(author,first,"",200);await bytes(author,first,"?browse=1",404);await bytes(author,first,"?browse=1&still=1",404);await bytes(author,first,"",404,"GET",true);
  await bytes(viewer,first,"?review=1",403);await bytes(moderator,first,"?review=1");
  assert.equal((await call(moderator,"/api/moderation/community-gifs")).items.length,1);
  await review(moderator,first);assert.equal((await search(viewer,"dance")).items[0].id,first);
  assert.equal((await search(viewer,"happy",author.handle)).items[0].uploadedBy,author.handle);
  await bytes(viewer,first);await bytes(viewer,first,"",200,"HEAD");
+ const moving=await bytes(viewer,first,"?browse=1"),still=await bytes(viewer,first,"?browse=1&still=1");
+ assert.ok((await sharp(moving,{animated:true}).metadata()).pages>1);
+ assert.equal((await sharp(still,{animated:true}).metadata()).pages??1,1);
+ await bytes(viewer,first,"?browse=1&still=1",200,"HEAD");
+ await bytes(viewer,first,"?still=1",404);await bytes(moderator,first,"?browse=1&review=1",404);
  await call(blocker,"/api/users/"+author.handle+"/relate","POST",{action:"block"});
- assert.deepEqual((await search(blocker)).items,[]);await bytes(blocker,first,"",404);
+ assert.deepEqual((await search(blocker)).items,[]);await bytes(blocker,first,"",404);await bytes(blocker,first,"?browse=1&still=1",404);
  await call(viewer,"/api/users/"+author.handle+"/relate","POST",{action:"mute"});
- assert.deepEqual((await search(viewer)).items,[]);await bytes(viewer,first,"",404);
+ assert.deepEqual((await search(viewer)).items,[]);await bytes(viewer,first,"",404);await bytes(viewer,first,"?browse=1",404);
  await call(viewer,"/api/users/"+author.handle+"/relate","POST",{action:"unmute"});
  await call(viewer,"/api/posts","POST",{body:"Synthetic illegal cross-attachment",mediaId:first},400);
  await call(viewer,"/api/reports","POST",{targetType:"community_gif",gifId:first,category:"spam"},201);
@@ -112,7 +119,7 @@ try{
  await bytes(moderator,first,"?report="+normal.id);
  await call(viewer,"/api/reports","POST",{targetType:"community_gif",gifId:first,category:"child_safety",details:"Synthetic marker not retained"},201);
  assert.deepEqual((await search(viewer)).items,[]);
- for(const who of [owner,moderator,author,viewer]){await bytes(who,first,"",404);await bytes(who,first,"",404,"HEAD");}
+ for(const who of [owner,moderator,author,viewer]){await bytes(who,first,"",404);await bytes(who,first,"",404,"HEAD");await bytes(who,first,"?browse=1&still=1",404);}
  await bytes(moderator,first,"?report="+normal.id,404);
  assert.deepEqual((await call(moderator,"/api/moderation?category=spam")).reports,[]);
  assert.deepEqual((await call(moderator,"/api/moderation?category=child_safety")).reports,[]);
@@ -123,7 +130,7 @@ try{
  const held=await call(owner,"/api/admin/child-safety-holds","POST",decision,201);
  await bytes(owner,first,"?review=1",404);await bytes(author,first,"",404,"GET",true);
  const second=(await upload(author,{delay:12,credit:false})).id;await review(moderator,second);assert.equal((await search(viewer)).items[0].uploadedBy,null);
- await call(author,"/api/me","PATCH",{visibility:"approved"});assert.deepEqual((await search(viewer)).items,[]);await bytes(viewer,second,"",404);
+ await call(author,"/api/me","PATCH",{visibility:"approved"});assert.deepEqual((await search(viewer)).items,[]);await bytes(viewer,second,"",404);await bytes(author,second,"?browse=1&still=1",404);
  await call(author,"/api/me","PATCH",{visibility:"public"});assert.deepEqual((await search(viewer)).items,[]);await bytes(viewer,second,"",404);
  await call(author,"/api/account","DELETE",{password:fixturePassword,confirmed:true});await bytes(owner,second,"",404);
  await bytes(owner,first,"",404);
@@ -131,12 +138,12 @@ try{
  assert.equal(disposed.state,"released");
  await bytes(owner,first,"",404);
  const unlisted=(await upload(priv,{listed:false,credit:true,delay:11})).id;await review(moderator,unlisted,"approve",404);await bytes(moderator,unlisted,"?review=1",404);
- assert.deepEqual((await search(viewer)).items,[]);await bytes(viewer,unlisted,"",404);await bytes(priv,unlisted);
+ assert.deepEqual((await search(viewer)).items,[]);await bytes(viewer,unlisted,"",404);await bytes(priv,unlisted);await bytes(priv,unlisted,"?browse=1",404);
  await call(priv,endpoint+"/"+unlisted,"DELETE");await bytes(priv,unlisted,"",404);
  // Exercise actual API/storage at both the expanded output bound and the exact input/frame/time boundary.
  const source=await detailed(),large=(await upload(users.largeowner,{input:source,title:"Synthetic detailed"})).id;
  const largePayload=await bytes(users.largeowner,large);assert.ok(largePayload.length>131072&&largePayload.length<=262144);
- await bytes(viewer,large,"",404);await review(moderator,large);assert.deepEqual(await bytes(viewer,large),largePayload);
+ await bytes(viewer,large,"",404);await review(moderator,large);assert.deepEqual(await bytes(viewer,large),largePayload);const largeStill=await bytes(viewer,large,"?browse=1&still=1");const firstFrame=await sharp(largeStill,{animated:true}).metadata();assert.equal(firstFrame.pages??1,1);assert.ok(firstFrame.width<=320&&firstFrame.height<=320);
  const maximum=padded(gif(10,64,Array.from({length:64},(_,i)=>i%2?13:12)),4*1024*1024);
  const maxId=(await upload(users.maxowner,{input:maximum,listed:false,credit:false})).id;
  const maxPayload=await bytes(users.maxowner,maxId),meta=await sharp(maxPayload,{animated:true}).metadata();
@@ -162,5 +169,6 @@ try{
  await start();for(const user of [users.caprequester])await call(user,"/api/me");
  await upload(users.caprequester,{input:source,title:"Synthetic quota denial",expect:507});
  console.log("Forward migration preserved legacy bytes/metadata. Exact 4 MiB / 64 frames / eight seconds and processed output >128 KiB passed actual upload/review/read; oversize input and independent 25 MiB byte ceiling rejected.");
+ console.log("Approved public browse: animated and first-frame bytes, head, denied owner pending/private, block/mute, hold and withdrawn. Existing byte quota unchanged.");
  console.log("Community GIF backend: synthetic upload, deliberate listing, review, duplicate, private/block/mute, no generic media bypass, report and metadata-only hold, account deletion, disposition and private cleanup passed.");
 }catch(e){console.error(log.slice(-15000));throw e;}finally{await stop();await rm(dir,{recursive:true,force:true});}

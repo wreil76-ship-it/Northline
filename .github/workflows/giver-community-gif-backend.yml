@@ -3,6 +3,7 @@ on:
   pull_request:
     paths:
       - 'migrations/112_community_gifs.sql'
+      - 'migrations/134_community_memes.sql'
       - 'src/lib/community-gif*.ts'
       - 'src/lib/child-safety-holds.ts'
       - 'src/app/api/community-gifs/**'
