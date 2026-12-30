@@ -70,22 +70,56 @@ try{
    await context.addCookies([{name:'nl_session',value:reader.token,url:base}]);
    const page=await context.newPage();page.setDefaultTimeout(12000);await page.goto(base+path);
    const card=page.locator('article.post').filter({hasText:fixtureText}).first();await card.getByText(fixtureText,{exact:true}).waitFor();
-   const actions=card.locator('.actions'),suggest=card.getByRole('button',{name:'Suggest a Context Note',exact:true});
+   const actions=card.locator('.actions'),more=card.getByRole('button',{name:'More post actions',exact:true});
+   const redesigned=await more.count()>0,menuAction=async(el)=>{if(redesigned)await more.click();await el.click();};
+   const suggest=card.getByRole('button',{name:'Suggest a Context Note',exact:true,includeHidden:redesigned});
    const counts=card.getByRole('button',{name:'Like, 8 total reactions',exact:true});await counts.waitFor();
-   const boost=card.getByRole('button',{name:'Boost 1',exact:true}),reply=card.getByRole('button',{name:'Reply 2',exact:true}),quote=card.getByRole('button',{name:'Quote',exact:true}),choose=card.getByRole('button',{name:'Choose a reaction',exact:true}),bookmark=card.getByRole('button',{name:'Bookmark',exact:true}),report=card.getByRole('button',{name:'Report',exact:true});
+   const boost=card.getByRole('button',{name: redesigned?'Repost 1':'Boost 1',exact:true}),reply=card.getByRole('button',{name:'Reply 2',exact:true}),quote=card.getByRole('button',{name:'Quote',exact:true,includeHidden:redesigned}),choose=card.getByRole('button',{name:'Choose a reaction',exact:true}),bookmark=card.getByRole('button',{name:'Bookmark',exact:true}),report=card.getByRole('button',{name:'Report',exact:true,includeHidden:redesigned});
    const view=card.locator('.post-view-count');await view.waitFor();
-   assert.match(await view.innerText(),/^\d+ views$/);await card.getByRole('link',{name:'Open',exact:true}).evaluate(el=>el.scrollIntoView({block:'center'}));await pause(1600);await actions.evaluate(el=>el.scrollIntoView({block:'center'}));await pause(150);
+   assert.match(await view.innerText(),/^\d+ views$/);await card.getByRole('link',{name:/^Open(?: post thread)?$/}).evaluate(el=>el.scrollIntoView({block:'center'}));await pause(1600);await actions.evaluate(el=>el.scrollIntoView({block:'center'}));await pause(150);
    // Include the actual context-note control even when outside old .actions.
-   const ar=await actions.boundingBox(),sr=await suggest.boundingBox();assert.ok(ar&&sr);
+   const ar=await actions.boundingBox(),sr=redesigned?ar:await suggest.boundingBox();assert.ok(ar&&sr);
    const dimensions=await page.evaluate(()=>({viewport:document.documentElement.clientWidth,scrollWidth:document.documentElement.scrollWidth}));
    const measurements={mode,width,entry:label,actionHeight:Math.round(Math.max(ar.y+ar.height,sr.y+sr.height)-Math.min(ar.y,sr.y)),actionWidth:Math.round(Math.max(ar.x+ar.width,sr.x+sr.width)-Math.min(ar.x,sr.x)),...dimensions,controls:{}};
-   for(const [name,el] of Object.entries({counts,boost,reply,quote,choose,bookmark,report,suggest})){const r=await el.boundingBox();assert.ok(r,`${name} visible`);measurements.controls[name]=[Math.round(r.width),Math.round(r.height)];}
+   const visibleControls=redesigned?{counts,boost,reply,choose,bookmark,more}:{counts,boost,reply,quote,choose,bookmark,report,suggest};
+   for(const [name,el] of Object.entries(visibleControls)){const r=await el.boundingBox();assert.ok(r,`${name} visible`);measurements.controls[name]=[Math.round(r.width),Math.round(r.height)];}
    results.push(measurements);console.log('METRIC '+JSON.stringify(measurements));
    if(process.env.COMPACT_ACTIONS_SCREENSHOTS)await page.screenshot({path:join(process.env.COMPACT_ACTIONS_SCREENSHOTS,`${mode}-${label}-${width}.png`)});
    if(baseline)continue;
-   assert.equal(await card.locator('.post-action-primary').count(),1);assert.equal(await card.locator('.post-action-secondary').count(),1);assert.equal(await card.locator('.post-action-controls').count(),1);
+   assert.equal(await card.locator('.post-action-primary').count(),1);assert.equal(await card.locator('.post-action-secondary').count(),redesigned?0:1);assert.equal(await card.locator('.post-action-controls').count(),1);
    assert.ok(dimensions.scrollWidth<=dimensions.viewport+1,'no page horizontal overflow');
-   for(const [name,el] of Object.entries({counts,boost,reply,quote,choose,bookmark,report,suggest}))await target44(page,el,width,name);
+   for(const [name,el] of Object.entries(visibleControls))await target44(page,el,width,name);
+   if(redesigned){
+    assert.equal(await quote.isVisible(),false);assert.equal(await report.isVisible(),false);assert.equal(await suggest.isVisible(),false);
+    const timestamp=card.getByRole('link',{name:'Open post thread',exact:true});
+    await target44(page,timestamp,width,'timestamp');assert.match(await timestamp.innerText(),/^\d+[mhd]$/);
+    await more.click();const menu=card.getByRole('group',{name:'More post actions',exact:true});await menu.waitFor();
+    const copy=menu.getByRole('button',{name:'Copy post',exact:true});
+    for(const [name,el] of Object.entries({quote,report,suggest,copy}))await target44(page,el,width,name);
+    assert.ok(await menu.evaluate(el=>el.contains(document.activeElement)),'focus enters more actions');
+    await page.keyboard.press('ArrowDown');assert.ok(await copy.evaluate(el=>document.activeElement===el),'arrow moves focus');
+    await page.keyboard.press('Escape');assert.equal(await menu.isVisible(),false);assert.ok(await more.evaluate(el=>document.activeElement===el),'Escape restores more actions focus');
+    await more.click();const beforeUrl=page.url();
+    // The menu intentionally overlays the body on a narrow phone. Tap the
+    // exposed card gutter instead, and prove the actual point hits the card,
+    // not a menu action or another covering element.
+    const gutter=await card.evaluate(el=>{const r=el.getBoundingClientRect();
+      const x=r.left+4,y=(r.top+r.bottom)/2,hit=document.elementFromPoint(x,y);
+      return {x,y,exposed:hit===el};});
+    assert.ok(gutter.exposed,'actual outside-overlay gutter hits the post itself');
+    await page.mouse.click(gutter.x,gutter.y);
+    assert.equal(await menu.isVisible(),false);assert.equal(page.url(),beforeUrl,'outside click dismisses without navigating');
+    assert.equal(await report.getAttribute('aria-expanded'),'false','outside click did not activate the Report form');
+    // A noncollapsed text selection must not trigger card navigation.
+    const body=card.getByText(fixtureText,{exact:true});
+    await body.evaluate(el=>{const selection=window.getSelection(),range=document.createRange();range.selectNodeContents(el);selection.removeAllRanges();selection.addRange(range);});
+    await body.dispatchEvent('click',{button:0,detail:1});assert.equal(page.url(),beforeUrl,'selection does not navigate');
+    await page.evaluate(()=>window.getSelection().removeAllRanges());
+    // A real browser clipboard write receives only the publicly safe fixture.
+    await context.grantPermissions(['clipboard-read','clipboard-write'],{origin:base});
+    await more.click();await copy.click();await card.getByText('Post text copied.',{exact:true}).waitFor();
+    assert.equal(await page.evaluate(()=>navigator.clipboard.readText()),fixtureText);
+   }
    const anchor=await card.evaluate(el=>({scroll:window.scrollY,top:el.getBoundingClientRect().top}));
    const viewCount=await view.innerText();
    await choose.click();const picker=card.getByRole('group',{name:'Post reactions'});await picker.waitFor();assert.equal(await picker.getByRole('button').count(),8);await reachable(page,picker,width,'picker');
@@ -96,11 +130,11 @@ try{
    await choose.click();assert.equal(await picker.getByRole('button',{name:'Skull, 2 reactions',exact:true}).getAttribute('aria-pressed'),'true');await picker.getByRole('button',{name:'Skull, 2 reactions',exact:true}).click();await counts.waitFor();await still(page,card,anchor);
    // Real local bookmark toggle (no write to live service).
    for(const desired of [true,false]){const response=page.waitForResponse(r=>new URL(r.url()).pathname===`/api/posts/${target}/react`&&r.request().method()==='POST');await bookmark.click();const result=await response;assert.ok(result.ok());const body=await result.json();assert.equal(body.post.bookmarked,desired);await pause(120);await still(page,card,anchor);}
-   await report.click();const select=card.locator('select:has(option[value="doxxing"])');await select.waitFor();assert.deepEqual(await select.locator('option').evaluateAll(es=>es.map(e=>e.value)),categories);
-   await select.selectOption('child_safety');await card.getByText(/Do not quote, download, attach, save or forward/).waitFor();await select.selectOption('doxxing');await card.getByPlaceholder('Optional details').waitFor();await card.getByRole('button',{name:'Submit report',exact:true}).waitFor();await report.click();assert.equal(await select.isVisible(),false);
-   await suggest.click();await card.getByLabel('Your note').waitFor();await card.getByLabel('Source link').waitFor();await card.getByRole('button',{name:'Send for review',exact:true}).waitFor();await suggest.click();assert.equal(await card.getByLabel('Your note').isVisible(),false);
+   await menuAction(report);const select=card.locator('select:has(option[value="doxxing"])');await select.waitFor();assert.deepEqual(await select.locator('option').evaluateAll(es=>es.map(e=>e.value)),categories);
+   await select.selectOption('child_safety');await card.getByText(/Do not quote, download, attach, save or forward/).waitFor();await select.selectOption('doxxing');await card.getByPlaceholder('Optional details').waitFor();await card.getByRole('button',{name:'Submit report',exact:true}).waitFor();await menuAction(report);assert.equal(await select.isVisible(),false);
+   await menuAction(suggest);await card.getByLabel('Your note').waitFor();await card.getByLabel('Source link').waitFor();await card.getByRole('button',{name:'Send for review',exact:true}).waitFor();await menuAction(suggest);assert.equal(await card.getByLabel('Your note').isVisible(),false);
    for(const [trigger,composerName,placeholder] of [[reply,'Reply to @fixtureauthor','Write a reply'],[quote,'Quote @fixtureauthor','Add your comment']]){
-    await trigger.click();const composer=card.getByRole('region',{name:composerName,exact:true});await composer.waitFor();const input=composer.getByPlaceholder(placeholder);await input.waitFor();assert.equal(await trigger.getAttribute('aria-expanded'),'true');assert.ok(await input.evaluate(el=>document.activeElement===el),'composer gets focus');await composer.getByRole('button',{name:'Cancel',exact:true}).click();assert.equal(await composer.isVisible(),false);assert.equal(await trigger.getAttribute('aria-expanded'),'false');await page.waitForFunction(el=>document.activeElement===el,await trigger.elementHandle());
+    if(redesigned&&trigger===quote)await menuAction(trigger);else await trigger.click();const composer=card.getByRole('region',{name:composerName,exact:true});await composer.waitFor();const input=composer.getByPlaceholder(placeholder);await input.waitFor();assert.equal(await trigger.getAttribute('aria-expanded'),'true');assert.ok(await input.evaluate(el=>document.activeElement===el),'composer gets focus');await composer.getByRole('button',{name:'Cancel',exact:true}).click();assert.equal(await composer.isVisible(),false);assert.equal(await trigger.getAttribute('aria-expanded'),'false');await page.waitForFunction(el=>document.activeElement===el,await (redesigned&&trigger===quote?more:trigger).elementHandle());
    }
    await counts.waitFor();await boost.waitFor();await reply.waitFor();assert.equal(await view.innerText(),viewCount,'view count unchanged after actions');
    assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=document.documentElement.clientWidth+1),'no horizontal overflow after opening controls');assert.equal(externalWrites,0);assert.equal(forbiddenWrites,0,'report/context/reply/quote submissions were not performed');

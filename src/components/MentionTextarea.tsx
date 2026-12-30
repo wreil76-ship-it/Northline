@@ -4,13 +4,15 @@ import { useEffect, useId, useRef, useState, type RefObject } from "react";
 import { api } from "@/lib/client";
 import { activeMention, completeMention, MENTION_HANDLE, type MentionSuggestion } from "@/lib/mention-text";
 
-export function MentionTextarea({ input, body, onChange, label, placeholder, disabled }: {
+export function MentionTextarea({ input, body, onChange, label, placeholder, disabled, rows, onFocus }: {
   input: RefObject<HTMLTextAreaElement | null>;
   body: string;
   onChange: (body: string) => void;
   label: string;
   placeholder: string;
   disabled: boolean;
+  rows?: number;
+  onFocus?: () => void;
 }) {
   const listId = useId();
   const [caret, setCaret] = useState<[number, number] | null>(null);
@@ -81,8 +83,8 @@ export function MentionTextarea({ input, body, onChange, label, placeholder, dis
     <textarea ref={input} aria-label={label} aria-autocomplete="list"
       aria-controls={suggestions.length ? listId : undefined}
       aria-activedescendant={suggestions.length ? listId + "-" + Math.min(active, suggestions.length - 1) : undefined}
-      disabled={disabled} value={body} maxLength={2000} placeholder={placeholder}
-      onFocus={event => readCaret(event.currentTarget)}
+      rows={rows} disabled={disabled} value={body} maxLength={2000} placeholder={placeholder}
+      onFocus={event => { readCaret(event.currentTarget); onFocus?.(); }}
       onSelect={event => readCaret(event.currentTarget)}
       onClick={event => readCaret(event.currentTarget)}
       onChange={event => { readCaret(event.currentTarget); onChange(event.currentTarget.value); }}

@@ -4,7 +4,7 @@ import Link from "next/link";
 import { FounderBadge } from "@/components/FounderBadge";
 import { canReviewContext, mobileModeratorLink } from "@/lib/staff-navigation";
 import { usePathname, useRouter } from "next/navigation";
-import { createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { createContext, useContext, useEffect, useId, useMemo, useRef, useState } from "react";
 import { DM_READ_EVENT } from "@/lib/dm-notifications";
 import { NOTIFICATIONS_READ_EVENT, NOTIFICATIONS_CHANGED_EVENT } from "@/lib/notification-types";
 import type { DmPolicy } from "@/lib/dm-types";
@@ -16,6 +16,7 @@ import { RecoveryCodesPanel } from "./RecoveryCodes";
 import { AgeSafetyPanel } from "./AgeSafetyPanel";
 import { EngagementTracker } from "./EngagementTracker";
 import type { AgePolicy } from "@/lib/age-policy";
+import navigationStyles from "./AppFrameNavigation.module.css";
 
 export type Me = {
   id: string;
@@ -316,7 +317,6 @@ export function AppFrame({ children }: { children: React.ReactNode }) {
   if (canReviewContext(me)) links.push(["/moderation", "Moderation"]);
   if (canReviewContext(me)) links.push(["/context-review", "Context reviews"]);
   if (me?.isAdmin) links.push(["/admin", "Admin"]);
-  const modLink = mobileModeratorLink(me);
   const dmLabel = unreadCount ? `Messages, ${unreadCount} unread ${unreadCount === 1 ? "conversation" : "conversations"}` : undefined;
   const dmBadge = unreadCount ? <span className="dm-badge" aria-hidden="true">{unreadCount > 99 ? "99+" : unreadCount}</span> : null;
 
@@ -329,58 +329,25 @@ export function AppFrame({ children }: { children: React.ReactNode }) {
         Skip to content
       </a>
       <PwaSupport />
-      <div className={pathname === "/" ? "mobile-top home-mobile-top" : "mobile-top"}>
-        {pathname !== "/" ? (
-          <Link href="/" className="brand">
-            <Logo size={32} />
-            <strong>Giv'er</strong>
-          </Link>
-        ) : null}
-        <div className="row">
-          {me ? (
-            <Link href={`/u/${me.handle}`} className="mobile-account" aria-label={`${me.displayName} profile`}>
-              <Avatar name={me.displayName} color={me.avatarColor} src={me.avatarUrl} size={32} />
-            </Link>
-          ) : null}
-          <button className="ghost" onClick={toggleTheme}>
-            {theme === "dark" ? "Light" : "Dark"}
-          </button>
-          <button className="ghost" onClick={logout}>Sign out</button>
-        </div>
-      </div>
+      <MobileShellHeader me={me} pathname={pathname} theme={theme} alertCount={alertCount}
+        alertLabel={alertLabel} onToggleTheme={toggleTheme} onSignOut={logout} />
       <div className="shell" ref={shellRef}>
         <aside className="rail">
-          {pathname !== "/" ? (
-            <Link href="/" className="brand">
-              <Logo />
-              <div>
-                <strong>Giv'er</strong>
-                <span>A quieter town square</span>
-              </div>
-            </Link>
-          ) : null}
+          <Link href="/" className="brand">
+            <Logo />
+            <div>
+              <strong>Giv'er</strong>
+              <span>A quieter town square</span>
+            </div>
+          </Link>
           <nav className="nav">
             {links.map(([href, label]) => (
               <Link key={href} href={href} aria-label={href === "/messages" ? dmLabel : href === "/notifications" ? alertLabel : undefined} className={pathname === href || (href === "/messages" && pathname.startsWith("/messages/")) ? "active" : ""}>
                 <span>{label}{href === "/messages" ? dmBadge : href === "/notifications" ? alertBadge : null}</span>
               </Link>
             ))}
-            <button className="linkish" onClick={toggleTheme}>
-              <span>{theme === "dark" ? "Light mode" : "Dark mode"}</span>
-            </button>
-            <button className="linkish" onClick={logout}>
-              <span>Sign out</span>
-            </button>
           </nav>
-          {me ? (
-            <Link href={`/u/${me.handle}`} className="mechip" aria-label={`${me.displayName} profile`}>
-              <Avatar name={me.displayName} color={me.avatarColor} src={me.avatarUrl} />
-              <div>
-                <b>{me.displayName}</b> <FounderBadge earned={me.founderBadge} />
-                <small>@{me.handle}</small>
-              </div>
-            </Link>
-          ) : null}
+          {me ? <DesktopAccountMenu me={me} pathname={pathname} theme={theme} onToggleTheme={toggleTheme} onSignOut={logout} /> : null}
         </aside>
         <main className="main" id="main">
           {me?.warningNote ? <div className="panel error">Moderator warning: {me.warningNote}</div> : null}
@@ -430,22 +397,212 @@ export function AppFrame({ children }: { children: React.ReactNode }) {
           </div>
         </aside>
       </div>
-      <nav className="mobile-nav" ref={mobileNavRef}>
-        <Link href="/" className={pathname === "/" ? "active" : ""}>Home</Link>
-        <Link href="/search" className={pathname === "/search" ? "active" : ""}>Search</Link>
-        <Link href="/messages" aria-label={dmLabel} className={pathname.startsWith("/messages") ? "active" : ""}><span>Messages{dmBadge}</span></Link>
-        <Link href="/notifications" aria-label={alertLabel} className={pathname === "/notifications" ? "active" : ""}><span>Alerts{alertBadge}</span></Link>
-        <Link href="/bookmarks" className={pathname === "/bookmarks" ? "active" : ""}>Saved</Link>
-        <Link href="/safety" className={pathname === "/safety" ? "active" : ""}>Safety</Link>
-        <Link href="/settings" className={pathname === "/settings" ? "active" : ""}>Privacy</Link>
-        {me?.podcastPilot ? <Link href="/podcasts" className={pathname.startsWith("/podcasts") ? "active" : ""}>Podcasts</Link> : null}
-        {modLink ? <Link href={modLink} aria-label="Moderator tools"
-          aria-current={pathname === "/moderation" || pathname === "/context-review" ? "page" : undefined}
-          className={pathname === "/moderation" || pathname === "/context-review" ? "active" : ""}>Mod tools</Link> : null}
-        {me?.isAdmin ? <Link href="/admin" className={pathname === "/admin" ? "active" : ""}>Admin</Link> : null}
+      <nav className={`mobile-nav ${navigationStyles.bottomNav}`} ref={mobileNavRef} aria-label="Primary navigation">
+        {([
+          {href:"/", label:"Home", icon:"home", active:pathname === "/"},
+          {href:"/search", label:"Search", icon:"search", active:pathname === "/search"},
+          {href:"/messages", label:"Messages", icon:"messages", active:pathname === "/messages" || pathname.startsWith("/messages/"), count:unreadCount, accessibleLabel:dmLabel},
+          {href:"/news", label:"Trending", icon:"trending", active:pathname === "/news", title:"Trending News"},
+          {href:"/bookmarks", label:"Saved", icon:"saved", active:pathname === "/bookmarks"},
+        ] as const).map(tab => (
+          <Link key={tab.href} href={tab.href} className={tab.active ? "active" : ""}
+            aria-current={tab.active ? "page" : undefined}
+            aria-label={"accessibleLabel" in tab ? tab.accessibleLabel : undefined}
+            title={"title" in tab ? tab.title : undefined}>
+            <span className={navigationStyles.tabIcon}>
+              <NavigationIcon name={tab.icon} />
+              {"count" in tab && tab.count > 0 ? <span className={`dm-badge ${navigationStyles.iconBadge}`} aria-hidden="true">{tab.count > 99 ? "99+" : tab.count}</span> : null}
+            </span>
+            <span className={navigationStyles.tabLabel}>{tab.label}</span>
+          </Link>
+        ))}
       </nav>
     </MeContext.Provider>
   );
+}
+
+// Decorative, dependency-free line icons. The containing link or button always
+// supplies its accessible name; a badge is announced through that same name.
+type NavigationIconName = "home" | "search" | "messages" | "trending" | "saved" | "alerts" | "chevron" | "sun" | "moon";
+function NavigationIcon({ name }: { name: NavigationIconName }) {
+  const paths: Record<NavigationIconName, React.ReactNode> = {
+    home: <><path d="m3 10 9-7 9 7v10a1 1 0 0 1-1 1h-5v-7H9v7H4a1 1 0 0 1-1-1Z" /></>,
+    search: <><circle cx="10.5" cy="10.5" r="6.5" /><path d="m16 16 5 5" /></>,
+    messages: <><path d="M21 11.5a8.5 8.5 0 0 1-8.5 8.5 9 9 0 0 1-3.5-.7L3 21l1.7-5.4A8.5 8.5 0 1 1 21 11.5Z" /><path d="M8 11.5h8" /></>,
+    trending: <><path d="m3 17 6-6 4 4 8-9M15 6h6v6" /></>,
+    saved: <path d="M6 3h12v18l-6-4-6 4Z" />,
+    alerts: <><path d="M18 8a6 6 0 1 0-12 0c0 6-3 7-3 9h18c0-2-3-3-3-9Z" /><path d="M10 21h4" /></>,
+    chevron: <path d="m6 9 6 6 6-6" />,
+    sun: <><circle cx="12" cy="12" r="4" /><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19m0-14-1.5 1.5m-11 11L5 19" /></>,
+    moon: <path d="M20 15.5A8.5 8.5 0 0 1 8.5 4 8.5 8.5 0 1 0 20 15.5Z" />,
+  };
+  return <svg className={navigationStyles.icon} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false">{paths[name]}</svg>;
+}
+
+function DesktopAccountMenu({ me, pathname, theme, onToggleTheme, onSignOut }: {
+  me: Me; pathname: string; theme: "light" | "dark"; onToggleTheme: () => void; onSignOut: () => Promise<void>;
+}) {
+  const [open, setOpen] = useState(false);
+  const [signingOut, setSigningOut] = useState(false);
+  const [notice, setNotice] = useState("");
+  const id = useId();
+  const container = useRef<HTMLDivElement>(null), panel = useRef<HTMLDivElement>(null);
+  const button = useRef<HTMLButtonElement>(null), first = useRef<HTMLButtonElement>(null);
+  const keyboardOpen = useRef(false);
+  function close(restoreFocus = false) { setOpen(false); if (restoreFocus) button.current?.focus({preventScroll:true}); }
+  useEffect(() => { setOpen(false); }, [pathname, me.id]);
+  useEffect(() => {
+    if (!open) return;
+    const rail = container.current?.closest(".rail");
+    const panelBox = panel.current?.getBoundingClientRect(), railBox = rail?.getBoundingClientRect();
+    if (rail && panelBox && railBox && panelBox.bottom > railBox.bottom) rail.scrollTop += panelBox.bottom - railBox.bottom + 4;
+    if (keyboardOpen.current) { first.current?.focus({preventScroll:true}); keyboardOpen.current = false; }
+    const outside = (event: PointerEvent | FocusEvent) => { if (event.target instanceof Node && !container.current?.contains(event.target)) setOpen(false); };
+    const escape = (event: KeyboardEvent) => { if (event.key === "Escape") { event.preventDefault(); setOpen(false); button.current?.focus({preventScroll:true}); } };
+    const desktop = window.matchMedia("(min-width: 761px)");
+    const resized = () => { if (!desktop.matches) setOpen(false); };
+    document.addEventListener("pointerdown", outside);
+    document.addEventListener("focusin", outside);
+    document.addEventListener("keydown", escape);
+    desktop.addEventListener("change", resized);
+    return () => { document.removeEventListener("pointerdown", outside); document.removeEventListener("focusin", outside); document.removeEventListener("keydown", escape); desktop.removeEventListener("change", resized); };
+  }, [open]);
+  async function signOut() {
+    if (signingOut) return;
+    setSigningOut(true); setNotice("");
+    try { await onSignOut(); close(); }
+    catch { setNotice("Could not sign out. Please try again."); }
+    finally { setSigningOut(false); }
+  }
+  return <div className={navigationStyles.desktopAccountCard} ref={container}>
+    <div className={navigationStyles.desktopAccountRow}>
+      <button ref={button} type="button" className={navigationStyles.desktopAccountToggle}
+        aria-label={`Account menu for ${me.displayName}`} aria-expanded={open} aria-controls={id}
+        onClick={event => { if (open) close(); else { keyboardOpen.current = event.detail === 0; setOpen(true); } }}>
+        <Avatar name={me.displayName} color={me.avatarColor} src={me.avatarUrl} size={32}/>
+      </button>
+      <Link href={`/u/${me.handle}`} className="mechip" aria-label={`${me.displayName} profile`} onClick={() => close()}>
+        <div><b>{me.displayName}</b> <FounderBadge earned={me.founderBadge} /><small>@{me.handle}</small></div>
+      </Link>
+    </div>
+    <div className={navigationStyles.desktopAccountPanel} id={id} aria-label="Account options" role="group" hidden={!open} ref={panel}>
+      <button type="button" ref={first} onClick={() => { onToggleTheme(); close(true); }}><NavigationIcon name={theme === "dark" ? "sun" : "moon"}/>{theme === "dark" ? "Light mode" : "Dark mode"}</button>
+      <button type="button" onClick={() => void signOut()} disabled={signingOut}>{signingOut ? "Signing out…" : "Sign out"}</button>
+      {notice ? <p className={navigationStyles.menuNotice} role="alert">{notice}</p> : null}
+    </div>
+  </div>;
+}
+
+function MobileShellHeader({ me, pathname, theme, alertCount, alertLabel, onToggleTheme, onSignOut }: {
+  me: Me | null; pathname: string; theme: "light" | "dark"; alertCount: number; alertLabel: string;
+  onToggleTheme: () => void; onSignOut: () => Promise<void>;
+}) {
+  const [open, setOpen] = useState(false);
+  const [signingOut, setSigningOut] = useState(false);
+  const [notice, setNotice] = useState("");
+  const panelId = useId();
+  const menu = useRef<HTMLDivElement>(null);
+  const button = useRef<HTMLButtonElement>(null);
+  const firstLink = useRef<HTMLAnchorElement>(null);
+  const keyboardOpen = useRef(false);
+  const moderator = mobileModeratorLink(me);
+
+  function close(restoreFocus = false) {
+    setOpen(false);
+    if (restoreFocus) button.current?.focus({ preventScroll: true });
+  }
+
+  useEffect(() => { setOpen(false); }, [pathname, me?.id]);
+  useEffect(() => {
+    if (!open) return;
+    if (keyboardOpen.current) { firstLink.current?.focus({ preventScroll: true }); keyboardOpen.current = false; }
+    const outside = (event: PointerEvent | FocusEvent) => {
+      if (event.target instanceof Node && !menu.current?.contains(event.target)) setOpen(false);
+    };
+    const escape = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      setOpen(false);
+      button.current?.focus({ preventScroll: true });
+    };
+    const mobile = window.matchMedia("(max-width: 760px)");
+    const resized = () => { if (!mobile.matches) setOpen(false); };
+    document.addEventListener("pointerdown", outside);
+    document.addEventListener("focusin", outside);
+    document.addEventListener("keydown", escape);
+    mobile.addEventListener("change", resized);
+    return () => {
+      document.removeEventListener("pointerdown", outside);
+      document.removeEventListener("focusin", outside);
+      document.removeEventListener("keydown", escape);
+      mobile.removeEventListener("change", resized);
+    };
+  }, [open]);
+
+  async function signOut() {
+    if (signingOut) return;
+    setSigningOut(true);
+    setNotice("");
+    try { await onSignOut(); close(); }
+    catch { setNotice("Could not sign out. Please try again."); }
+    finally { setSigningOut(false); }
+  }
+
+  const menuLink = (href: string, label: string, current = pathname === href, accessibleLabel?: string) => (
+    <Link href={href} onClick={() => close()} aria-current={current ? "page" : undefined} aria-label={accessibleLabel}>{label}</Link>
+  );
+  return <header className={`mobile-top ${navigationStyles.header}`}>
+    <Link href="/" className={`brand ${navigationStyles.brand}`} aria-label="Giv'er home">
+      <Logo size={32} /><strong>Giv'er</strong>
+    </Link>
+    <div className={navigationStyles.headerActions}>
+      <Link href="/notifications" className={navigationStyles.alertLink} aria-label={alertLabel}
+        title="Alerts" aria-current={pathname === "/notifications" ? "page" : undefined}>
+        <span className={navigationStyles.tabIcon}><NavigationIcon name="alerts" />
+          {alertCount > 0 ? <span className={`dm-badge ${navigationStyles.iconBadge}`} aria-hidden="true">{alertCount > 99 ? "99+" : alertCount}</span> : null}
+        </span>
+      </Link>
+      {me ? <div className={navigationStyles.account} ref={menu}>
+        <button ref={button} type="button" className={`mobile-account ${navigationStyles.accountToggle}`}
+          aria-label={`Account menu for ${me.displayName}`} aria-expanded={open} aria-controls={panelId}
+          onClick={event => { if (open) close(); else { keyboardOpen.current = event.detail === 0; setOpen(true); } }}>
+          <Avatar name={me.displayName} color={me.avatarColor} src={me.avatarUrl} size={32} />
+          <span className={navigationStyles.chevron}><NavigationIcon name="chevron" /></span>
+        </button>
+        <nav id={panelId} className={navigationStyles.accountPanel} aria-label="Account and community" hidden={!open}>
+          <Link ref={firstLink} href={`/u/${me.handle}`} className={navigationStyles.accountProfile}
+            aria-label={`${me.displayName} profile`} onClick={() => close()}>
+            <Avatar name={me.displayName} color={me.avatarColor} src={me.avatarUrl} size={36} />
+            <span><strong>{me.displayName}</strong><small>@{me.handle}</small></span>
+          </Link>
+          <div className={navigationStyles.menuGroup}>
+            {menuLink("/settings", "Privacy")}
+            {menuLink("/safety", "Safety Center")}
+            {menuLink("/charter", "Charter")}
+            {menuLink("/support", "Support")}
+          </div>
+          <div className={navigationStyles.menuGroup}>
+            {menuLink("/cabins", "Cabins", pathname === "/cabins" || pathname.startsWith("/cabins/"))}
+            {menuLink("/jukebox", "The Jukebox")}
+            {me.podcastPilot ? menuLink("/podcasts", "Podcast Hub", pathname === "/podcasts" || pathname.startsWith("/podcasts/")) : null}
+            {menuLink("/local-alerts", "Local Alerts")}
+          </div>
+          {moderator || me.isAdmin ? <div className={navigationStyles.menuGroup}>
+            {moderator ? menuLink(moderator, "Mod tools", pathname === "/moderation" || pathname.startsWith("/moderation/"), "Moderator tools") : null}
+            {canReviewContext(me) ? menuLink("/context-review", "Context reviews") : null}
+            {me.isAdmin ? menuLink("/admin", "Admin") : null}
+          </div> : null}
+          <div className={navigationStyles.menuGroup}>
+            <button type="button" onClick={() => { onToggleTheme(); close(true); }}>
+              <NavigationIcon name={theme === "dark" ? "sun" : "moon"} />{theme === "dark" ? "Light" : "Dark"}
+            </button>
+            <button type="button" onClick={() => void signOut()} disabled={signingOut}>{signingOut ? "Signing out…" : "Sign out"}</button>
+          </div>
+          {notice ? <p className={navigationStyles.menuNotice} role="alert">{notice}</p> : null}
+        </nav>
+      </div> : null}
+    </div>
+  </header>;
 }
 
 function OpeningHelp() {

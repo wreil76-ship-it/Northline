@@ -120,6 +120,7 @@ try {
     await decliner.page.getByRole("button",{name:"No thanks",exact:true}).click();
     assert.equal(decliner.pings.length,0);
     await decliner.page.reload();
+    await decliner.page.getByRole("textbox",{name:"Write a post",exact:true}).click({timeout:15000});
     await decliner.page.getByRole("button",{name:"Full Send",exact:true}).first().waitFor({timeout:15000});
     assert.equal(decliner.pings.length,0);
     await decliner.ctx.close();

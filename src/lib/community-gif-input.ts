@@ -5,12 +5,12 @@ import sharp from "sharp";
 import { createHash } from "node:crypto";
 
 export const COMMUNITY_GIF_LIMITS=Object.freeze({
-  inputBytes:2*1024*1024,outputBytes:128*1024,inputDimension:640,outputDimension:320,
-  frames:48,durationMs:6000,minFrameMs:40,maxFrameMs:1000,
+  inputBytes:4*1024*1024,outputBytes:256*1024,inputDimension:640,outputDimension:320,
+  frames:64,durationMs:8000,minFrameMs:40,maxFrameMs:1000,
   perMember:25,globalCount:200,globalBytes:25*1024*1024,
 });
 const L=COMMUNITY_GIF_LIMITS;
-const rejected={error:"Choose an animated GIF up to 2 MB, 640 × 640, 48 frames and six seconds. The processed GIF must fit 128 KiB."} as const;
+const rejected={error:"Choose an animated GIF up to 4 MiB, 640 × 640, 64 frames and eight seconds. The processed GIF must fit 256 KiB."} as const;
 type Processed={bytes:Buffer;sha256:string;width:number;height:number;frames:number;durationMs:number;mime:"image/webp"};
 export async function processCommunityGif(input:Buffer):Promise<Processed|typeof rejected>{
   if(!input.length||input.length>L.inputBytes||!["GIF87a","GIF89a"].includes(input.subarray(0,6).toString("ascii")))return rejected;

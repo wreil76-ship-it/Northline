@@ -73,7 +73,7 @@ try{
     return {id,type:"gif",rating:"g",title,images:{fixed_width_small_still:{url,width:"32",height:"24"},
       fixed_width_still:{url,width:"32",height:"24"},fixed_width:{url,width:"32",height:"24"}}};
   }
-  browser=await chromium.launch({headless:true,args:["--no-sandbox"]});
+  browser=await chromium.launch({headless:true,args:["--no-sandbox"],executablePath:process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE??process.env.CHROMIUM_EXECUTABLE_PATH});
   const context=await browser.newContext({viewport:{width:390,height:844},isMobile:true,hasTouch:true,deviceScaleFactor:1,reducedMotion:"reduce"});
   await context.addCookies([{name:"nl_session",value:token,url:base}]);
   await context.route("**/*",async route=>{
@@ -89,11 +89,16 @@ try{
     return route.abort();
   });
   const page=await context.newPage();
-  function sourceCard(id){return page.locator("article.post").filter({has:page.locator('a[href="/p/'+id+'"]').filter({hasText:/^Open$/})});}
+  function sourceCard(id){return page.locator("article.post").filter({has:page.locator('a[href="/p/'+id+'"][aria-label="Open post thread"],a[href="/p/'+id+'"]:text-is("Open")')});}
   function quoteRegion(handle){return page.getByRole("region",{name:"Quote @"+handle,exact:true});}
-  async function openQuote(post,handle){
+  async function chooseQuote(post){
+    const menu=post.getByRole("button",{name:"More post actions",exact:true});
+    if(await menu.count())await menu.click();
     const button=post.getByRole("button",{name:"Quote",exact:true});
-    await button.scrollIntoViewIfNeeded();await button.click();
+    await button.click();return post.getByRole("button",{name:"Quote",exact:true,includeHidden:true});
+  }
+  async function openQuote(post,handle){
+    const button=await chooseQuote(post);
     const box=quoteRegion(handle);
     await box.getByRole("textbox",{name:"Write a quote",exact:true}).waitFor({timeout:30000});
     assert.equal(await button.getAttribute("aria-expanded"),"true");
@@ -125,8 +130,10 @@ try{
   await page.goto(base);
   let root=sourceCard(posts.root);await root.waitFor({timeout:30000});
   const url=page.url();
-  const quoteButton=root.getByRole("button",{name:"Quote",exact:true});await quoteButton.scrollIntoViewIfNeeded();
+  const more=root.getByRole("button",{name:"More post actions",exact:true});
+  const quoteButton=await more.count()?more:root.getByRole("button",{name:"Quote",exact:true});await quoteButton.scrollIntoViewIfNeeded();
   const y=await page.evaluate(()=>window.scrollY);
+  const beforeQuote=await root.evaluate(el=>({bottom:el.getBoundingClientRect().bottom,height:window.innerHeight}));
   assert.ok(y>500,"Fixture must scroll substantially before quoting");
   if(historical){
     await quoteButton.click();
@@ -151,7 +158,12 @@ try{
   }else{
     let box=await openQuote(root,"author");
     assert.equal(page.url(),url);
-    assert.ok(Math.abs(await page.evaluate(()=>window.scrollY)-y)<40,"Quote open jumped scroll");
+    const afterQuoteScroll=await page.evaluate(()=>window.scrollY);
+    if(await more.count()&&Math.abs(afterQuoteScroll-y)>=40){
+      const input=box.getByRole("textbox",{name:"Write a quote",exact:true});
+      assert.ok(beforeQuote.bottom>=beforeQuote.height-100,"quote must not jump if inline editor already starts within viewport");
+      assert.ok(await input.evaluate(el=>{const r=el.getBoundingClientRect();return r.bottom>0&&r.top<window.innerHeight;}),"intentional offscreen quote reveal makes editor reachable");
+    }else assert.ok(Math.abs(afterQuoteScroll-y)<40,"Quote open jumped scroll");
     await box.getByRole("textbox",{name:"Write a quote"}).fill("Inline quote fixture comment");
     const plain=await submit(box,posts.root);
     await root.getByText("Quote posted.",{exact:false}).waitFor();
@@ -191,7 +203,7 @@ try{
     await page.goto(base+"/p/"+posts.root);root=sourceCard(posts.root);await root.waitFor();
     const reply=page.getByRole("region",{name:"Reply to @author",exact:true});
     await reply.getByRole("textbox",{name:"Write a reply"}).fill("Draft to retain");
-    page.once("dialog",d=>d.dismiss());await root.getByRole("button",{name:"Quote",exact:true}).click();
+    page.once("dialog",d=>d.dismiss());await chooseQuote(root);
     assert.equal(await reply.getByRole("textbox",{name:"Write a reply"}).inputValue(),"Draft to retain");
     page.once("dialog",d=>d.accept());box=await openQuote(root,"author");
     await box.getByRole("textbox",{name:"Write a quote"}).fill("Quote safeguard 212-555-0100");

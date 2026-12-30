@@ -59,7 +59,7 @@ async function bytes(user,id,suffix="",status=200,method="GET",legacy=false){
  const r=await fetch(base+(legacy?"/api/media":endpoint)+"/"+id+suffix,{headers,method});
  assert.equal(r.status,status,"byte authorization");
  assert.match(r.headers.get("cache-control")??"",/no-store/);
- if(status===200){assert.equal(r.headers.get("content-type"),"image/webp");if(method==="GET"){const body=Buffer.from(await r.arrayBuffer());assert.ok(body.length>0&&body.length<=131072);if(r.headers.has("content-length"))assert.equal(Number(r.headers.get("content-length")),body.length);assert.equal(body.subarray(0,4).toString(),"RIFF");return body;}else assert.equal((await r.arrayBuffer()).byteLength,0);}
+ if(status===200){assert.equal(r.headers.get("content-type"),"image/webp");if(method==="GET"){const body=Buffer.from(await r.arrayBuffer());assert.ok(body.length>0&&body.length<=262144);if(r.headers.has("content-length"))assert.equal(Number(r.headers.get("content-length")),body.length);assert.equal(body.subarray(0,4).toString(),"RIFF");return body;}else assert.equal((await r.arrayBuffer()).byteLength,0);}
 }
 const search=(user,q="",uploader=null)=>call(user,endpoint,"POST",{q,uploader});
 const review=(user,id,action="approve",expected=200)=>call(user,"/api/moderation/community-gifs","POST",{id,action,confirm:true,note:action==="reject"?"Synthetic moderation reason":""},expected);
@@ -110,7 +110,7 @@ try{
  let external=0,plays=0;
  await ctx.route("**/*",r=>{const u=new URL(r.request().url());if(u.origin!==base){external++;return r.abort();}if(/^\/api\/community-gifs\/[0-9a-f-]+$/.test(u.pathname)&&r.request().method()==="GET")plays++;return r.continue();});
  await ctx.addCookies([{name:"nl_session",value:author.token,url:base}]);
- const page=await ctx.newPage();await page.goto(base);await page.getByRole("button",{name:"GIF",exact:true}).first().click();
+ const page=await ctx.newPage();await page.goto(base);await page.getByRole("textbox",{name:"Write a post",exact:true}).click();await page.getByRole("button",{name:"GIF",exact:true}).first().click();
  const dialog=page.getByRole("dialog",{name:"GIF picker"});await dialog.getByRole("heading",{name:"Giv’er community GIFs"}).waitFor();
  assert.equal(external,0);assert.equal(plays,0);assert.equal(await dialog.getByAltText("Powered by GIPHY").count(),0);
  await dialog.getByRole("button",{name:"GIPHY",exact:true}).click();await dialog.getByAltText("Powered by GIPHY").waitFor();await dialog.getByRole("button",{name:"Back to Giv’er community GIFs"}).click();await dialog.getByRole("heading",{name:"Giv’er community GIFs"}).waitFor();
@@ -193,7 +193,7 @@ try{
  const reduced=page.locator("article.post").filter({hasText:"Synthetic automatic playback target"}).locator('[aria-label="Community GIF"]');await reduced.scrollIntoViewIfNeeded();
  await reduced.getByRole("button",{name:"Play GIF: Happy dance",exact:true}).waitFor();await delay(250);assert.equal(plays,0,"reduced-motion viewer sees only manual Play, even in viewport");
  await page.evaluate(()=>window.scrollTo(0,0));
- await page.getByRole("button",{name:"GIF",exact:true}).first().click();await dialog.getByRole("heading",{name:"Giv’er community GIFs"}).waitFor();
+ await page.getByRole("textbox",{name:"Write a post",exact:true}).click();await page.getByRole("button",{name:"GIF",exact:true}).first().click();await dialog.getByRole("heading",{name:"Giv’er community GIFs"}).waitFor();
  await dialog.getByRole("textbox",{name:"Search community GIFs"}).fill("dance");await dialog.getByRole("button",{name:"Search",exact:true}).click();
  await dialog.getByRole("button",{name:"Attach Happy dance",exact:true}).waitFor();assert.equal(plays,0,"search does not fetch animation");
  await dialog.getByRole("button",{name:"Preview Happy dance",exact:true}).click();await dialog.locator("img").waitFor();

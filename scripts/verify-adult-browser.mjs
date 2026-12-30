@@ -27,6 +27,7 @@ try{
   await page.getByPlaceholder("Password, 10+ characters with a letter and number").fill(password);
   await page.getByRole("button",{name:"Sign up",exact:true}).click();
   await page.getByRole("button",{name:"I saved these codes"}).click();
+  await page.getByRole("button",{name:"Account menu for Synthetic Adult",exact:true}).filter({visible:true}).click();
   await page.getByRole("button",{name:"Sign out",exact:true}).waitFor();
   const legacy=await browser.newContext(mobile),legacyPage=await legacy.newPage();
   await legacyPage.goto(BASE);
