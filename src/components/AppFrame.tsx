@@ -6,7 +6,7 @@ import { canReviewContext, mobileModeratorLink } from "@/lib/staff-navigation";
 import { usePathname, useRouter } from "next/navigation";
 import { createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { DM_READ_EVENT } from "@/lib/dm-notifications";
-import { NOTIFICATIONS_READ_EVENT } from "@/lib/notification-types";
+import { NOTIFICATIONS_READ_EVENT, NOTIFICATIONS_CHANGED_EVENT } from "@/lib/notification-types";
 import type { DmPolicy } from "@/lib/dm-types";
 import { api, ensureCsrf } from "@/lib/client";
 import { Avatar } from "./Avatar";
@@ -212,6 +212,17 @@ export function AppFrame({ children }: { children: React.ReactNode }) {
       window.removeEventListener(NOTIFICATIONS_READ_EVENT, onRead);
     };
   }, [accountId]);
+
+  const lastUnread = useRef<{ accountId: string; count: number } | null>(null);
+  useEffect(() => {
+    if (!accountId) { lastUnread.current = null; return; }
+    if (!notificationUnread || notificationUnread.accountId !== accountId) return;
+    const prior = lastUnread.current;
+    lastUnread.current = notificationUnread;
+    if (prior?.accountId === accountId && prior.count !== notificationUnread.count) {
+      window.dispatchEvent(new Event(NOTIFICATIONS_CHANGED_EVENT));
+    }
+  }, [accountId, notificationUnread]);
 
   const value = useMemo(() => ({ me, refresh }), [me]);
 

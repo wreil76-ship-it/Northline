@@ -3,6 +3,7 @@ import { avatarUrl } from "./avatar-url";
 import { sql, sqlOne } from "./db";
 import type { Notification, NotificationInbox } from "./notification-types";
 import { publicAgeSql } from "./age-policy";
+import { cabinRootReplyOwnerSql } from "./reply-notification";
 
 function notBlockedOrMuted(id: string) {
   return `not exists (select 1 from blocks b where (b.blocker_id = $1 and b.blocked_id = ${id})
@@ -34,6 +35,21 @@ const CANDIDATES = () => `
                 else through - interval '30 days' end as radar_since,
            through from viewer
   ),
+  reply_events as (
+    select 'reply'::text as kind, reply.author_id as actor_id, reply.id as post_id, reply.created_at, null::text as reaction
+      from posts own join posts reply on reply.reply_to_id = own.id cross join bounds
+      where own.author_id = $1 and reply.created_at > since and reply.created_at <= through
+    union all
+    select 'reply', reply.author_id, reply.id, reply.created_at, null
+      from posts reply join posts parent on parent.id = reply.reply_to_id cross join bounds
+      where reply.cabin_id is not null and parent.cabin_id = reply.cabin_id and parent.reply_to_id is not null
+        and parent.author_id <> $1 and reply.author_id <> $1
+        and reply.created_at > since and reply.created_at <= through
+        and exists (select 1 from posts own_root where own_root.author_id = $1
+          and own_root.cabin_id = reply.cabin_id and own_root.reply_to_id is null
+          and not own_root.hidden and not own_root.removed)
+        and (${cabinRootReplyOwnerSql("reply", "parent")}) = $1
+  ),
   events as (
     select 'reaction'::text as kind, l.user_id as actor_id, l.post_id, l.created_at, l.reaction
       from posts own join likes l on l.post_id = own.id cross join bounds
@@ -43,14 +59,12 @@ const CANDIDATES = () => `
       from posts own join boosts b on b.post_id = own.id cross join bounds
       where own.author_id = $1 and b.created_at > since and b.created_at <= through
     union all
-    select 'reply', reply.author_id, reply.id, reply.created_at, null
-      from posts own join posts reply on reply.reply_to_id = own.id cross join bounds
-      where own.author_id = $1 and reply.created_at > since and reply.created_at <= through
+    select kind, actor_id, post_id, created_at, reaction from reply_events
     union all
     select 'mention', p.author_id, p.id, p.created_at, null
       from mentions m join posts p on p.id = m.post_id cross join bounds
       where m.mentioned_user_id = $1 and p.created_at > since and p.created_at <= through
-        and not exists (select 1 from posts own where own.id = p.reply_to_id and own.author_id = $1)
+        and not exists (select 1 from reply_events r where r.post_id = p.id)
     union all
     select 'radar', p.author_id, p.id, p.created_at, null
       from follows f join posts p on p.author_id = f.followee_id cross join bounds
@@ -62,10 +76,12 @@ const CANDIDATES = () => `
   visible as (
     select e.kind, e.actor_id, e.post_id, e.created_at, e.reaction, null::uuid as alert_id,
            a.handle, a.display_name, a.founder_badge, a.avatar_color, a.avatar_id,
+           case when e.kind = 'reply' then c.name else null end as cabin_name,
            (a.visibility = 'public' or exists (select 1 from follows f where f.follower_id = $1
               and f.followee_id = a.id and f.status = 'accepted')) as actor_profile_visible
     from events e join users a on a.id = e.actor_id
       join posts p on p.id = e.post_id join users u on u.id = p.author_id
+      left join cabins c on c.id = p.cabin_id
     where e.actor_id <> $1 and not a.suspended and ${publicAgeSql("a")} and ${notBlockedOrMuted("a.id")}
       and ${conversationVisible("u", "p")}
       and (p.reply_to_id is null or (
@@ -81,6 +97,7 @@ const CANDIDATES = () => `
     union all
     select 'follower'::text as kind, f.follower_id as actor_id, null::uuid as post_id, f.alerted_at as created_at, null as reaction, f.alert_id,
            a.handle, a.display_name, a.founder_badge, a.avatar_color, a.avatar_id,
+           null::text as cabin_name,
            (a.visibility = 'public' or exists (select 1 from follows access where access.follower_id = $1
               and access.followee_id = a.id and access.status = 'accepted')) as actor_profile_visible
     from follows f join users a on a.id = f.follower_id cross join bounds
@@ -98,6 +115,7 @@ type Row = {
   alert_id: string | null;
   reaction: Notification["reaction"];
   handle: string;
+  cabin_name: string | null;
   display_name: string;
   founder_badge: boolean;
   avatar_color: string;
@@ -122,6 +140,7 @@ export async function notificationInbox(userId: string, includeFollowers = false
       id: row.alert_id ?? (row.actor_profile_visible ? `${row.kind}:${row.post_id}:${row.actor_id}` : createHash("sha256").update(`${row.kind}:${row.post_id}:${row.actor_id}`).digest("hex")),
       kind: row.kind,
       postId: row.post_id,
+      ...(row.cabin_name ? { cabinName: row.cabin_name } : {}),
       reaction: row.reaction,
       handle: row.actor_profile_visible ? row.handle : "",
       displayName: row.actor_profile_visible ? row.display_name : "A member",

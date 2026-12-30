@@ -7,7 +7,7 @@ import { Avatar } from "@/components/Avatar";
 import { useMe } from "@/components/AppFrame";
 import { timeAgo } from "@/components/RichText";
 import { api } from "@/lib/client";
-import { NOTIFICATIONS_READ_EVENT, type Notification, type NotificationInbox } from "@/lib/notification-types";
+import { NOTIFICATIONS_READ_EVENT, NOTIFICATIONS_CHANGED_EVENT, type Notification, type NotificationInbox } from "@/lib/notification-types";
 import { REACTIONS } from "@/lib/reactions";
 
 function detail(item: Notification) {
@@ -15,7 +15,7 @@ function detail(item: Notification) {
     case "reaction":
       return item.reaction === "like" ? "liked your post"
         : `reacted to your post ${REACTIONS.find((r) => r.value === item.reaction)?.emoji ?? ""}`.trim();
-    case "reply": return "replied to your post";
+    case "reply": return item.cabinName ? `replied in ${item.cabinName} Cabin` : "replied to your post";
     case "mention": return "tagged you in a post";
     case "boost": return "boosted your post";
     case "follower": return "followed you";
@@ -42,6 +42,14 @@ function Inbox() {
       .finally(() => { if (!controller.signal.aborted) setLoading(false); });
     return () => controller.abort();
   }, [revision]);
+
+  // The shell already checks unread counts; refresh an open inbox only when
+  // that count changes, without a second timer or marking anything read.
+  useEffect(() => {
+    const changed = () => setRevision(value => value + 1);
+    window.addEventListener(NOTIFICATIONS_CHANGED_EVENT, changed);
+    return () => window.removeEventListener(NOTIFICATIONS_CHANGED_EVENT, changed);
+  }, []);
 
   function refresh() {
     setError("");

@@ -1,12 +1,16 @@
 import type { Reaction } from "./reactions";
 
 export const NOTIFICATIONS_READ_EVENT = "giver:notifications-read";
+export const NOTIFICATIONS_CHANGED_EVENT = "giver:notifications-changed";
 
 export type Notification = {
   id: string;
   kind: "reaction" | "reply" | "mention" | "boost" | "follower" | "radar";
   // Followers are account activity, not a post.
   postId: string | null;
+  // Additive label only for a currently visible Cabin reply; existing clients
+  // retain the same reply kind and exact conversation post ID.
+  cabinName?: string;
   reaction: Reaction | null;
   handle: string;
   displayName: string;

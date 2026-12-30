@@ -148,6 +148,57 @@ try {
     await relate(receiver,sender,"mute");
     await call(sender.jar,"/api/posts","POST",{body:"After mute"},201);
     await sleep(400);assert.equal((await sent()).length,4);
+    // Isolated Cabin participants with distinct mock tokens. A nested Cabin
+    // reply alerts its immediate parent AND original thread author, deduped,
+    // never the entire Cabin, never itself. Existing Home semantics stay direct-only.
+    const cabinRoot=await signup("pushcabinroot"), cabinComment=await signup("pushcabincomment"),
+      cabinActor=await signup("pushcabinactor"), cabinOther=await signup("pushcabinother");
+    const cabinMembers=[cabinRoot,cabinComment,cabinActor,cabinOther];
+    const cabinTokens=new Map(cabinMembers.map((member,index)=>[member.id,["bc","cd","de","ef"][index].repeat(32)]));
+    const replyFlags={...off,reply:true};
+    const cabinPush=(member,flags=replyFlags)=>push(member,flags,200,{token:cabinTokens.get(member.id)});
+    async function resetCabinDevices(optedOut=[]) {
+      for(const member of cabinMembers) {
+        await cabinPush(member,off);
+        if(!optedOut.includes(member))await cabinPush(member);
+      }
+    }
+    for(const member of cabinMembers)await call(member.jar,"/api/cabins/hockey","POST");
+    await resetCabinDevices();
+    const cabinPost=async(member,body,replyToId)=> (await call(member.jar,replyToId?"/api/posts":"/api/cabins/hockey/posts","POST",{body,...(replyToId?{replyToId}:{})},201)).post;
+    const exactGenericReply={aps:{alert:{title:"Giv’er",body:"You have a new reply."}},kind:"reply"};
+    async function assertReplyRecipients(action,members) {
+      const before=(await sent()).length;
+      const post=await action();
+      if(members.length)await waitFor(before+members.length);
+      await sleep(500);
+      const delivered=(await sent()).slice(before);
+      assert.equal(delivered.length,members.length,"exact notification count; no unrelated member/self");
+      assert.deepEqual(delivered.map(item=>item.path).sort(),members.map(member=>"/3/device/"+cabinTokens.get(member.id)).sort());
+      for(const item of delivered) {
+        assert.deepEqual(item.body,exactGenericReply,"generic notification must not expose Cabin, post, account, author or content");
+        assert.equal(item.topic,"ca.joingiver.app");assert.equal(item.expiration,"0");
+      }
+      return post;
+    }
+    const cabinThread=await assertReplyRecipients(()=>cabinPost(cabinRoot,"Synthetic original Cabin discussion"),[]);
+    const comment=await assertReplyRecipients(()=>cabinPost(cabinComment,"Synthetic direct Cabin reply",cabinThread.id),[cabinRoot]);
+    await resetCabinDevices(); // deterministic per-device cooldown reset
+    await assertReplyRecipients(()=>cabinPost(cabinActor,"Synthetic nested Cabin reply",comment.id),[cabinRoot,cabinComment]);
+    await resetCabinDevices();
+    await assertReplyRecipients(()=>cabinPost(cabinRoot,"Synthetic root author replies to comment",comment.id),[cabinComment]);
+    await resetCabinDevices([cabinRoot]);
+    await assertReplyRecipients(()=>cabinPost(cabinActor,"Synthetic Cabin root opted out",comment.id),[cabinComment]);
+    await resetCabinDevices();
+    await relate(cabinRoot,cabinActor,"mute");
+    await assertReplyRecipients(()=>cabinPost(cabinActor,"Synthetic muted nested Cabin reply",comment.id),[cabinComment]);
+    await relate(cabinRoot,cabinActor,"unmute");
+    await resetCabinDevices();
+    const homeRoot=(await call(cabinRoot.jar,"/api/posts","POST",{body:"Synthetic Home root"},201)).post;
+    const homeComment=await assertReplyRecipients(async()=> (await call(cabinComment.jar,"/api/posts","POST",{body:"Synthetic direct Home reply",replyToId:homeRoot.id},201)).post,[cabinRoot]);
+    await resetCabinDevices();
+    await assertReplyRecipients(async()=> (await call(cabinActor.jar,"/api/posts","POST",{body:"Synthetic nested Home reply",replyToId:homeComment.id},201)).post,[cabinComment]);
+    for(const member of cabinMembers)await cabinPush(member,off);
     await call(receiver.jar,"/api/auth/logout","POST",{});
     await call(receiver.jar,"/api/push","GET",undefined,401);
     await push(sender,{...off,dm:true}); // revoked token can now be rebound
@@ -159,7 +210,7 @@ try {
     await push(receiver,{...off,dm:true}); // a reset also revokes the device
     assert.equal((await call(receiver.jar,"/api/push")).preferences.dm,true);
   }
-  console.log("Native push checks passed: isolated mock; opt-in, same-origin, ownership, environment, preferences, content privacy, throttling, mute, dedup, logout and reset.");
+  console.log("Native push checks passed: isolated mock; opt-in, same-origin, ownership, environment, preferences, content privacy, throttling, mute, dedup, Cabin root/parent recipients, Home direct-only, logout and reset.");
 }catch(e){
   console.error(e.stack);console.error(logs.split("\n").filter(l=>/error|failed|ready/i.test(l) && !/BEGIN PRIVATE KEY|PRIVATE_EXAMPLE_CONTENT|giver\.test/.test(l)).slice(-15).join("\n"));process.exitCode=1;
 }finally{
