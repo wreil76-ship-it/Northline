@@ -37,7 +37,7 @@ final class ProfileEditorUITests: XCTestCase {
             let value=name.value as? String ?? ""
             return value.isEmpty || value == "Display name"
         }
-        guard XCTWaiter.wait(for:[XCTNSPredicateExpectation(predicate:cleared,object:nil)],timeout:20)==.completed else {
+        guard XCTWaiter.wait(for:[XCTNSPredicateExpectation(predicate:cleared,object:nil)],timeout:20) == .completed else {
             XCTFail("The actual Clear display name action did not clear the unsaved field."); return
         }
         XCTAssertFalse(clear.isEnabled,"A cleared draft cannot be cleared again.")
