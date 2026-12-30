@@ -362,7 +362,7 @@ public class NativeFlowTest {
         scenario.onActivity(a->{
             View decor=a.getWindow().getDecorView();View v=findClickable(decor,title);
             if(v==null&&java.util.Arrays.asList("Privacy","My profile","Refresh").contains(title)){
-                View menu=findClickable(decor,"Account menu");assertNotNull(menu);assertTrue(menu.performClick());account.set(true);return;
+                View menu=findClickable(decor,"Account menu");assertNotNull(menu);account.set(true);return;
             }
             if(v==null&&"Alerts".equals(title))v=findClickable(decor,"Alerts, 2 unread");
             if(v==null&&java.util.Arrays.asList("Quote","Edit post","Reactions ▾").contains(title)){
@@ -375,7 +375,44 @@ public class NativeFlowTest {
                 toggle.performClick();assertNotEquals("Checkbox did not toggle: "+title,before,toggle.isChecked());
             }else assertTrue("Control did not handle click: "+title,v.performClick());
         });
-        if(account.get())try{clickDialogText(title);}catch(Exception e){throw new AssertionError(e);}
+        if(account.get())try{tapAccountMenu(scenario);clickDialogText(title);}catch(Exception e){throw new AssertionError(e);}
+    }
+    /** The account avatar is a real touch target, not a synthetic performClick before
+     * the first Home frame. Require it fully laid out, then open the actual native dialog. */
+    private void tapAccountMenu(ActivityScenario<MainActivity> scenario)throws Exception{
+        final android.app.Instrumentation instrumentation=InstrumentationRegistry.getInstrumentation();
+        final int[] point={0,0};
+        boolean ready=false;
+        for(int attempt=0;attempt<60&&!ready;attempt++){
+            AtomicBoolean visible=new AtomicBoolean();
+            instrumentation.waitForIdleSync();
+            scenario.onActivity(a->{
+                View menu=findClickable(a.getWindow().getDecorView(),"Account menu");
+                if(menu==null||!idle(a)||!menu.isShown()||!menu.isAttachedToWindow()||!menu.isLaidOut())return;
+                int min=Math.round(48*a.getResources().getDisplayMetrics().density)-1;
+                android.graphics.Rect local=new android.graphics.Rect();
+                if(!menu.getLocalVisibleRect(local)||local.width()<min||local.height()<min)return;
+                int[] location=new int[2];menu.getLocationOnScreen(location);
+                point[0]=location[0]+local.centerX();point[1]=location[1]+local.centerY();visible.set(true);
+            });
+            ready=visible.get();if(!ready)Thread.sleep(100);
+        }
+        assertTrue("Account menu avatar is visibly touchable",ready);
+        long down=android.os.SystemClock.uptimeMillis();
+        android.view.MotionEvent press=android.view.MotionEvent.obtain(down,down,android.view.MotionEvent.ACTION_DOWN,point[0],point[1],0);
+        android.view.MotionEvent release=android.view.MotionEvent.obtain(down,down+40,android.view.MotionEvent.ACTION_UP,point[0],point[1],0);
+        try{instrumentation.sendPointerSync(press);instrumentation.sendPointerSync(release);}finally{press.recycle();release.recycle();}
+        // Wait for the real native dialog window to acquire focus. Do not skip its item
+        // or navigate to Privacy directly; the existing item accessibility click remains.
+        android.app.UiAutomation ui=instrumentation.getUiAutomation();
+        for(int i=0;i<60;i++){
+            android.view.accessibility.AccessibilityNodeInfo window=ui.getRootInActiveWindow();
+            if(window!=null)for(android.view.accessibility.AccessibilityNodeInfo node:window.findAccessibilityNodeInfosByText("Account menu")){
+                if(node.getText()!=null&&"Account menu".contentEquals(node.getText())&&node.isVisibleToUser())return;
+            }
+            Thread.sleep(100);
+        }
+        fail("Real account menu dialog did not open after physical avatar tap");
     }
     private boolean hasPortrait(View root){
         if(root instanceof android.widget.ImageView&&((android.widget.ImageView)root).getDrawable()!=null&&root.getParent() instanceof android.widget.FrameLayout)return true;
