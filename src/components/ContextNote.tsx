@@ -39,8 +39,8 @@ export function SuggestContextNote({ postId }: { postId: string }) {
 
   if (sent) return <p className="small ok" role="status">Note sent for moderator review. Track it in Safety Center.</p>;
   return <>
-    <button className="ghost small" type="button" aria-expanded={expanded} aria-controls={id}
-      onClick={() => setExpanded(!expanded)} disabled={busy}>Suggest a Context Note</button>
+    <button className="post-context-trigger" type="button" aria-label="Suggest a Context Note" title="Suggest a Context Note" aria-expanded={expanded} aria-controls={expanded ? id : undefined}
+      onClick={() => setExpanded(!expanded)} disabled={busy}>Context Note</button>
     {expanded ? <form id={id} className="context-note stack" onSubmit={(e) => { e.preventDefault(); void send(); }}>
       <p className="small muted">Add useful factual context with a public source. Don’t include personal information or speculate about the writer.</p>
       <label>Your note<textarea className="field" required minLength={20} maxLength={500} value={body}
