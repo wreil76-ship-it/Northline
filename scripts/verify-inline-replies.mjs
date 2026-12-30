@@ -69,7 +69,7 @@ try {
     fixed_width_still:{url:gifUrl,width:"32",height:"24"},
     fixed_width:{url:gifUrl,width:"32",height:"24"}
   }};
-  browser=await chromium.launch({headless:true,args:["--no-sandbox"]});
+  browser=await chromium.launch({headless:true,args:["--no-sandbox"],executablePath:process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE??process.env.CHROMIUM_EXECUTABLE_PATH});
   const context=await browser.newContext({viewport:{width:390,height:844},isMobile:true,hasTouch:true,deviceScaleFactor:1,reducedMotion:"reduce"});
   await context.addCookies([{name:"nl_session",value:token,url:base}]);
   await context.route("**/*",async route=>{
@@ -186,7 +186,7 @@ try {
   page.once("dialog",d=>d.accept()); await box.getByRole("button",{name:"Cancel",exact:true}).click();
 
   // Open still navigates deliberately; ordinary reply buttons never do.
-  await root.getByRole("link",{name:"Open",exact:true}).click();
+  await root.getByRole("link",{name:/^Open(?: post thread)?$/}).click();
   await page.waitForURL("**/p/"+rootPost);
   await page.getByText("Inline text fixture reply",{exact:true}).waitFor();
   const initialThread=page.url();
@@ -201,7 +201,7 @@ try {
   await child.getByRole("button",{name:"Reply 1",exact:true}).waitFor();
   assert.equal(page.url(),initialThread);
   assert.equal(await page.getByText("Nested fixture reply",{exact:true}).count(),0,"Nested reply should not appear as direct child of root");
-  await child.getByRole("link",{name:"Open",exact:true}).click();
+  await child.getByRole("link",{name:/^Open(?: post thread)?$/}).click();
   await page.waitForURL("**/p/"+childPost);
   await page.getByText("Nested fixture reply",{exact:true}).waitFor();
   box=region("childmember");

@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useId, useRef, useState } from "react";
+import styles from "./HomeFeed.module.css";
 import { api } from "@/lib/client";
 import {CommunityGifAttachment,type CommunityGif} from "./CommunityGifAttachment";
 import { GiphyMedia } from "./GiphyMedia";
@@ -20,6 +21,7 @@ export function Composer({
   onPosted,
   onCancel,
   focusOnMount = false,
+  compact = false,
   onDraftStateChange,
 }: {
   replyToId?: string;
@@ -29,9 +31,11 @@ export function Composer({
   onPosted: (post: Post) => void;
   onCancel?: () => void;
   focusOnMount?: boolean;
+  compact?: boolean;
   onDraftStateChange?: (state: { dirty: boolean; busy: boolean }) => void;
 }) {
   const [body, setBody] = useState("");
+  const [expanded, setExpanded] = useState(!compact);
   const [replyControl, setReplyControl] = useState(defaultReplyControl || "everyone");
   const [selected, setSelected] = useState<{ file: File; video: boolean; preview: string; uploadedId?: string }[]>([]);
   const previewURLs = useRef(new Set<string>());
@@ -45,7 +49,9 @@ export function Composer({
   const [pii, setPii] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const input = useRef<HTMLTextAreaElement>(null);
+  const expandButton = useRef<HTMLButtonElement>(null);
   const mediaHintId = useId();
+  const compactActionsId = useId();
   useEffect(() => {
     if (focusOnMount) input.current?.focus({ preventScroll: true });
   }, [focusOnMount]);
@@ -167,6 +173,7 @@ export function Composer({
       setBody("");
       clearMedia();
       setPii([]);
+      if (compact) setExpanded(false);
       onPosted(result.post);
     } catch (err) {
       const failure = err as Error & { piiFlags?: string[] };
@@ -180,10 +187,12 @@ export function Composer({
   }
 
   return (
-    <div className="composer">
+    <div className={compact ? `composer ${styles.composer} ${!expanded ? styles.collapsed : ""}` : "composer"} data-composer-expanded={compact ? expanded : undefined}>
       {quote ? <div className="quote small">Quoting @{quote.author.handle}: {quote.body.slice(0, 140)}</div> : null}
       <MentionTextarea
         input={input}
+        rows={compact && !expanded ? 1 : undefined}
+        onFocus={compact ? () => setExpanded(true) : undefined}
         label={replyToId ? "Write a reply" : quote ? "Write a quote" : "Write a post"}
         disabled={busy||converting}
         body={body}
@@ -193,6 +202,7 @@ export function Composer({
         }}
         placeholder={replyToId ? "Write a reply" : quote ? "Add your comment" : "What’s the word, eh?"}
       />
+      <div id={compactActionsId} hidden={compact && !expanded} className={compact ? styles.composerDetails : undefined}>
       {blockedLink?<p className="small muted" role="alert">{PUBLIC_LINK_WARNING}</p>:null}
       {convertible?<div className="small"><p>{CONVERSION_CONSENT}</p><button type="button" className="ghost" disabled={busy||converting} onClick={convertShare}>{converting?"Checking public link…":`Convert ${convertible.provider} link privately`}</button></div>:null}
       {conversionStatus?<p role="status" className="small muted">{conversionStatus}</p>:null}
@@ -248,6 +258,7 @@ export function Composer({
           <span className="small muted">{body.length}/2000</span>
         </div>
         <div className="row">
+          {compact && !dirty && !busy && !converting ? <button type="button" className="ghost" onClick={() => { setExpanded(false); requestAnimationFrame(() => expandButton.current?.focus({preventScroll:true})); }}>Collapse</button> : null}
           {onCancel ? <button className="ghost" type="button" disabled={busy} onClick={cancel}>Cancel</button> : null}
           {pii.length > 0 ? (
             <button className="danger" type="button" disabled={busy||converting||blockedLink} onClick={() => submit(true)}>
@@ -260,6 +271,10 @@ export function Composer({
           )}
         </div>
       </div>
+      </div>
+      {compact && !expanded ? <button ref={expandButton} className={styles.expandComposer} type="button" aria-label="Expand post composer" aria-controls={compactActionsId} aria-expanded={false} onClick={() => { setExpanded(true); input.current?.focus({preventScroll:true}); }}>
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>
+      </button> : null}
       {pickerOpen ? (
         <GifPicker
           onClose={() => setPickerOpen(false)}

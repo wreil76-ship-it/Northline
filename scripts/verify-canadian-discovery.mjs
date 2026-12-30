@@ -116,14 +116,14 @@ try {
   assert.equal((await call("/api/discovery?topic=maple&topic=spamtrend")).status,400);
   assert.equal((await call("/api/discovery?topic=%25")).status,400);
   assert.deepEqual((await call("/api/discovery?topic=unknown")).data.posts,[]);
-  browser=await chromium.launch({headless:true,args:["--no-sandbox"]});
+  browser=await chromium.launch({headless:true,...(process.env.CHROMIUM_EXECUTABLE_PATH?{executablePath:process.env.CHROMIUM_EXECUTABLE_PATH}:{}),args:["--no-sandbox"]});
   const context=await browser.newContext({viewport:{width:390,height:844},isMobile:true,deviceScaleFactor:1});
   await context.addCookies([{name:"nl_session",value:token,url:base}]);
   const page=await context.newPage();
   await page.goto(base+"/");
   const homeChips=page.locator(".chips").filter({has:page.getByRole("button",{name:"🇨🇦 Canada only",exact:true})});
   await homeChips.getByRole("button",{name:"Trending",exact:true}).waitFor({timeout:30000});
-  assert.deepEqual(await homeChips.getByRole("button").allTextContents(),["Anywhere","🇨🇦 Canada only","Trending","Trending News","🛖 Cabins"]);
+  assert.deepEqual(await homeChips.getByRole("button").allTextContents(),["Anywhere","🇨🇦 Canada only","🛖 Cabins","Trending News","Trending","Location"]);
   await homeChips.getByRole("button",{name:"Trending",exact:true}).click();
   await page.waitForURL("**/search");
   await page.getByRole("heading",{name:"Discover Canada 🇨🇦"}).waitFor({timeout:30000});

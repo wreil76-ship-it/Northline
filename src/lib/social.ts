@@ -2,6 +2,7 @@ import {communityGifsEnabled,validCommunityGif,canAttachCommunityGif,postCommuni
 import {lockChildSafetyHoldGate} from "./child-safety-holds";
 import type { ScrollPosition } from "./scroll-cursor";
 import { sql, sqlOne, withTransaction } from "./db";
+import {platformPostProblem} from "./platform-word-filter";
 import { getCabin, isCabinId } from "./cabins";
 import { canonicalMusicLink, reserveJukeboxSlot, type JukeboxSubmission } from "./jukebox";
 import { mediaHeld, type MediaReviewStatus } from "./media-review";
@@ -704,6 +705,8 @@ export async function createPost(opts: {
   }
 
   const inserted = await withTransaction(async query => {
+    const wordProblem=await platformPostProblem(query,body);
+    if(wordProblem)return {id:null,wordProblem};
     if(validCommunityGif(opts.communityGifId)){
       await lockChildSafetyHoldGate(query);
       if(!await canAttachCommunityGif(query,opts.author.id,opts.communityGifId))return null;
@@ -755,6 +758,7 @@ export async function createPost(opts: {
     return post;
   });
   if (!inserted) return { error: "Attachment not found.", status: 400 };
+  if ("wordProblem" in inserted && inserted.wordProblem) return inserted.wordProblem;
   if ("targetUnavailable" in inserted) return {error:"That post is no longer available.",status:404};
   if (!inserted.id) return { error: "queueError" in inserted && inserted.queueError ? inserted.queueError : "Join this Cabin before posting.", status: "queueError" in inserted && inserted.queueError ? 409 : 403 };
 

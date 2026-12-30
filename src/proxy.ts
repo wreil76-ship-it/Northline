@@ -21,7 +21,7 @@ export async function proxy(request: NextRequest) {
       return applySecurityHeaders(restricted, nonce);
     }
   }
-  const adminPath = path === "/admin" || path.startsWith("/api/admin");
+  const adminPath = path === "/admin" || path === "/admin/blocked-words" || path.startsWith("/api/admin");
   if (adminPath) {
     const denied = await adminDeniedResponse(request, path);
     if (denied) {

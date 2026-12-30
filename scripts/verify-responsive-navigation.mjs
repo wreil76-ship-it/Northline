@@ -33,7 +33,7 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
 let browser;
 try{
   let healthy=false;for(let i=0;i<100;i++){try{healthy=(await fetch(base+"/api/health")).ok;if(healthy)break;}catch{}await delay(200);}assert.ok(healthy,"isolated server must start");
-  browser=await chromium.launch({headless:true,args:["--no-sandbox","--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1, EXCLUDE localhost"]});
+  browser=await chromium.launch({headless:true,...(process.env.CHROMIUM_EXECUTABLE_PATH?{executablePath:process.env.CHROMIUM_EXECUTABLE_PATH}:{}),args:["--no-sandbox","--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1, EXCLUDE localhost"]});
   const context=await browser.newContext({viewport:{width:820,height:720},isMobile:true,hasTouch:true,deviceScaleFactor:1,userAgent:"Mozilla/5.0 (iPad; CPU OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.7 Mobile/15E148 Safari/604.1",serviceWorkers:"block"});
   await context.addCookies([{name:"nl_session",value:token,url:base}]);
   await context.route("**/*",r=>new URL(r.request().url()).origin===base?r.continue():r.abort());
@@ -52,7 +52,10 @@ try{
     await checkNoHorizontal(width+" initial");
     assert.equal(await page.locator(".mobile-nav").isVisible(),width<=760);
     assert.equal(await page.locator(".rail").isVisible(),width>760);
-    assert.equal(await page.locator(".home-location-filter").isVisible(),width<=1100);
+    assert.equal(await page.locator(".home-location-filter").isVisible(),false,"location filter is compact by default");
+    const locationButton=page.getByRole("button",{name:"Location",exact:true});await locationButton.click();
+    assert.ok(await page.locator(".home-location-filter").isVisible(),"location form remains discoverable");
+    await locationButton.click();
     assert.ok(await page.getByRole("button",{name:"Trending",exact:true}).isVisible());
     await page.evaluate(()=>scrollTo(0,800));await page.waitForFunction(()=>scrollY>600);
     const g=await page.evaluate(()=>{
@@ -88,6 +91,7 @@ try{
   await atWidth(768,530,true);
   // Custom location is a real form and calls the actual source-backed filtered feed.
   await page.evaluate(()=>scrollTo(0,0));
+  await page.getByRole("button",{name:"Location",exact:true}).click();
   await page.getByLabel("Filter by city, region or country (optional)").fill("Belleville, ON");
   await page.getByRole("button",{name:"Apply location"}).click();
   await page.waitForURL(u=>u.searchParams.get("location")==="Belleville, ON");
@@ -102,6 +106,7 @@ try{
   await page.getByRole("link",{name:"Edit profile",exact:true}).waitFor();
   await page.getByRole("link",{name:"Home",exact:true}).filter({visible:true}).first().click();
   await page.getByRole("heading",{name:"Home",exact:true}).waitFor();
+  await page.locator(".rail").getByRole("button",{name:"Account menu for "+name,exact:true}).click();
   await page.locator(".rail").getByRole("button",{name:"Light mode",exact:true}).click();
   await page.waitForFunction(()=>document.documentElement.dataset.theme==="light");
   await atWidth(820,640,true);

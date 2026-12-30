@@ -1,4 +1,5 @@
 import { withTransaction } from "./db";
+import {lockPlatformPostGate,platformPostProblem} from "./platform-word-filter";
 import type { SessionUser } from "./auth";
 import { detectPii } from "./pii";
 import { extractHashtags, extractMentions } from "./text";
@@ -15,6 +16,9 @@ export async function editPost(author: SessionUser, id: string, body: string, co
   if(body.length>2000)return {status:400,error:"Posts can be up to 2,000 characters."};
   const piiFlags = detectPii(body);
   const saved = await withTransaction(async (query): Promise<Result> => {
+    // Global gate first, before any post row lock, as in creation/repair.
+    const gateProblem=await lockPlatformPostGate(query);
+    if(gateProblem)return gateProblem;
     const [row] = await query<{
       body: string; edited_at: string | null; within_window: boolean;
       media_id: string | null; giphy_id: string | null; quote_of_id: string | null;community_gif_id:string|null;
@@ -32,6 +36,8 @@ export async function editPost(author: SessionUser, id: string, body: string, co
     }
     if (!body && !row.media_id && !row.giphy_id && !row.quote_of_id && !row.community_gif_id) return {status:400,error:"Write something before saving."};
     if (body === row.body) return {status:200};
+    const wordProblem=await platformPostProblem(query,body);
+    if(wordProblem)return wordProblem;
     if (piiFlags.length && !confirmPii) {
       return {status:409,error:"This post may contain personal information. Confirm before publishing.",piiFlags};
     }

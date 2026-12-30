@@ -5,6 +5,11 @@ on:
       - 'src/app/globals.css'
       - 'src/components/AppFrame.tsx'
       - 'src/components/HomeFeed.tsx'
+      - 'src/components/HomeFeed.module.css'
+      - 'src/components/Composer.tsx'
+      - 'src/components/MentionTextarea.tsx'
+      - 'src/components/AppFrameNavigation.module.css'
+      - 'scripts/verify-home-redesign.mjs'
       - 'src/components/PwaSupport.tsx'
       - 'scripts/verify-responsive-navigation.mjs'
       - '.github/workflows/giver-responsive-navigation.yml'
@@ -24,3 +29,43 @@ jobs:
           "$RUNNER_TEMP/giver-nav-browser/node_modules/.bin/playwright" install chromium --with-deps
       - name: Verify synthetic responsive web navigation
         run: PLAYWRIGHT_DRIVER_PATH="$RUNNER_TEMP/giver-nav-browser" node scripts/verify-responsive-navigation.mjs
+      - name: Verify actual compact Home at mobile and desktop widths
+        run: |
+          mkdir -p "$RUNNER_TEMP/giver-home-visuals"
+          HOME_LAYOUT_SCREENSHOTS="$RUNNER_TEMP/giver-home-visuals" HOME_LAYOUT_METRICS="$RUNNER_TEMP/giver-home-visuals/draft.json" PLAYWRIGHT_DRIVER_PATH="$RUNNER_TEMP/giver-nav-browser" node scripts/verify-home-redesign.mjs
+      - name: Check out exact live-v86 baseline
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: f73798609e03fa9aed2292703a4a5a3b18a4236b
+          path: home-v86-baseline
+          persist-credentials: false
+      - name: Measure unchanged live-v86 baseline against same synthetic fixture
+        run: |
+          cp scripts/verify-home-redesign.mjs home-v86-baseline/scripts/
+          cd home-v86-baseline
+          npm ci
+          npm run build
+          HOME_LAYOUT_MODE=baseline HOME_LAYOUT_SCREENSHOTS="$RUNNER_TEMP/giver-home-visuals" HOME_LAYOUT_METRICS="$RUNNER_TEMP/giver-home-visuals/baseline.json" PLAYWRIGHT_DRIVER_PATH="$RUNNER_TEMP/giver-nav-browser" node scripts/verify-home-redesign.mjs
+      - name: Assert actual first-post visibility improvement
+        run: |
+          node --input-type=module <<'JS'
+          import assert from "node:assert/strict";
+          import {readFileSync} from "node:fs";
+          const dir=process.env.RUNNER_TEMP+"/giver-home-visuals/";
+          const before=JSON.parse(readFileSync(dir+"baseline.json")),after=JSON.parse(readFileSync(dir+"draft.json"));
+          assert.equal(before.length,6);assert.equal(after.length,6);
+          for(const m of after){
+            const b=before.find(x=>x.width===m.width&&x.theme===m.theme);assert.ok(b);
+            const delta=b.firstPost.top-m.firstPost.top;
+            console.log(`${m.width}px ${m.theme}: first post ${b.firstPost.top}px → ${m.firstPost.top}px, recovered ${delta}px`);
+            assert.ok(delta>=(m.width<500?120:60),"meaningful first-post improvement");
+          }
+          JS
+      - name: Retain only synthetic comparison screenshots
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: giver-home-layout-synthetic
+          path: ${{ runner.temp }}/giver-home-visuals/
+          if-no-files-found: ignore
+          retention-days: 3
