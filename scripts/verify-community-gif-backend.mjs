@@ -16,8 +16,8 @@ const dir=await mkdtemp(join(tmpdir(),"giver-community-gif-fixture-"));
 const db=new PGlite(join(dir,"db")),users={};
 try {
  await db.exec("create table schema_migrations (name text primary key)");
- const widened="131_community_gif_limits.sql";
- for(const f of (await readdir("migrations")).filter(x=>x.endsWith(".sql")&&x!==widened).sort()){await db.exec(await readFile(join("migrations",f),"utf8"));await db.query("insert into schema_migrations(name) values($1)",[f]);}
+ const widened="131_community_gif_limits.sql",memes="134_community_memes.sql";
+ for(const f of (await readdir("migrations")).filter(x=>x.endsWith(".sql")&&x!==widened&&x!==memes).sort()){await db.exec(await readFile(join("migrations",f),"utf8"));await db.query("insert into schema_migrations(name) values($1)",[f]);}
  for(const label of ["owner","moderator","author","viewer","blocker","private","largeowner","maxowner","caprequester","quotaone","quotatwo","quotathree","quotafour","quotafive","quotasix"]){
    const handle="gif"+label,id=randomUUID(),token=randomBytes(32).toString("base64url");
    users[label]={id,handle,token,cookies:new Map([["nl_session",token]])};
@@ -31,8 +31,10 @@ try {
  await db.query("insert into community_gifs(media_id,sha256,frames,duration_ms) values($1,$2,2,200)",[legacyId,legacyHash]);
  await db.exec(await readFile(join("migrations",widened),"utf8"));
  await db.query("insert into schema_migrations(name) values($1)",[widened]);
- const [preserved]=(await db.query("select m.bytes,g.sha256,g.frames,g.duration_ms,g.listed,m.review_status from media m join community_gifs g on g.media_id=m.id where m.id=$1",[legacyId])).rows;
- assert.deepEqual(Buffer.from(preserved.bytes),legacyPayload);assert.equal(preserved.sha256,legacyHash);assert.equal(preserved.frames,2);assert.equal(preserved.duration_ms,200);assert.equal(preserved.listed,false);assert.equal(preserved.review_status,"pending");
+ await db.exec(await readFile(join("migrations",memes),"utf8"));
+ await db.query("insert into schema_migrations(name) values($1)",[memes]);
+ const [preserved]=(await db.query("select m.bytes,g.sha256,g.frames,g.duration_ms,g.listed,m.review_status,g.kind,m.community_kind from media m join community_gifs g on g.media_id=m.id where m.id=$1",[legacyId])).rows;
+ assert.deepEqual(Buffer.from(preserved.bytes),legacyPayload);assert.equal(preserved.sha256,legacyHash);assert.equal(preserved.frames,2);assert.equal(preserved.duration_ms,200);assert.equal(preserved.listed,false);assert.equal(preserved.review_status,"pending");assert.equal(preserved.kind,"gif");assert.equal(preserved.community_kind,"gif");
  await db.query("delete from media where id=$1",[legacyId]); // synthetic fixture only
 } finally {await db.close();}
 const sock=createServer();await new Promise(r=>sock.listen(0,"127.0.0.1",r));const port=sock.address().port;await new Promise(r=>sock.close(r));

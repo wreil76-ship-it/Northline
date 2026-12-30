@@ -2,7 +2,7 @@
 // media downloads, music, or user records.
 import assert from "node:assert/strict";
 import sharp from "sharp";
-import {processCommunityGif,COMMUNITY_GIF_LIMITS as L} from "../src/lib/community-gif-input.ts";
+import {processCommunityGif,processCommunityMeme,COMMUNITY_MEME_LIMITS as M,COMMUNITY_GIF_LIMITS as L} from "../src/lib/community-gif-input.ts";
 
 function gif(frames=2,{width=1,height=1,delay=10,delays=null,comment=""}={}){
   const signature=Buffer.from("GIF89a","ascii"),screen=Buffer.alloc(7);screen.writeUInt16LE(width,0);screen.writeUInt16LE(height,2);screen[4]=0x80;
@@ -57,3 +57,21 @@ assert.ok("error" in await processCommunityGif(await detailed(12)),"larger outpu
 const png=await sharp({create:{width:32,height:32,channels:3,background:"#123456"}}).png().toBuffer();
 assert.ok("error" in await processCommunityGif(png),"reject spoofed PNG");
 console.log("Original synthetic animation: normalized animated WebP, correct frames/timing, stripped comments, deterministic dedupe; rejected oversized, static, truncated, wrong-format and excessive animation. Exact 4 MiB, 64 frames, eight seconds and larger processed output boundaries verified.");
+
+const memeSvg=Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="960" height="640"><rect width="960" height="640" fill="#fcfcfc"/><rect x="20" y="20" width="920" height="100" fill="#112233"/><text x="80" y="90" font-size="64" fill="#ffffff">SYNTHETIC ONLY</text><circle cx="480" cy="360" r="150" fill="#ab3333"/></svg>');
+const pixels=sharp(memeSvg);
+const staticPng=await pixels.clone().withMetadata({exif:{IFD0:{ImageDescription:"Synthetic private metadata marker"}}}).png().toBuffer();
+const staticJpeg=await pixels.clone().withMetadata({orientation:6,exif:{IFD0:{ImageDescription:"Synthetic private metadata marker"}}}).jpeg().toBuffer();
+for(const source of [staticPng,staticJpeg]){
+ const clean=await processCommunityMeme(source);assert.ok(!("error" in clean),JSON.stringify(clean));
+ assert.equal(clean.mime,"image/webp");assert.equal(clean.frames,1);assert.equal(clean.durationMs,0);assert.ok(clean.width<=640&&clean.height<=640);assert.ok(clean.bytes.length<=M.outputBytes);assert.ok(!clean.bytes.includes(Buffer.from("Synthetic private metadata marker")));
+ const metadata=await sharp(clean.bytes,{animated:true}).metadata();assert.equal(metadata.format,"webp");assert.equal(metadata.pages??1,1);assert.ok(!metadata.exif&&!metadata.xmp&&!metadata.iptc&&!metadata.icc);
+ assert.equal("error" in await processCommunityGif(source),true);
+}
+const oriented=await processCommunityMeme(staticJpeg);assert.ok(!("error" in oriented));assert.ok(oriented.height>oriented.width,"EXIF orientation baked into pixels");
+const animationChunk=Buffer.concat([staticPng.subarray(0,33),Buffer.from([0,0,0,8,97,99,84,76,0,0,0,2,0,0,0,0,0,0,0,0]),staticPng.subarray(33)]);
+const large=await sharp({create:{width:1601,height:30,channels:3,background:"#123456"}}).png().toBuffer();
+for(const invalid of [original,Buffer.from("not an image"),staticPng.subarray(0,staticPng.length-8),Buffer.concat([staticPng,Buffer.from([0])]),Buffer.concat([staticJpeg,staticJpeg]),animationChunk,large,Buffer.alloc(M.inputBytes+1),result.bytes]){
+ assert.ok("error" in await processCommunityMeme(invalid),"static rejects animation, APNG, corrupt/concatenated, wrong format and oversize");
+}
+console.log("Static original JPEG/PNG: bounded 640px WebP, single frame, orientation normalized, metadata stripped, animation/APNG/corrupt/concatenated and oversize rejected.");

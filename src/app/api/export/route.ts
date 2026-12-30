@@ -45,7 +45,7 @@ export async function GET(request: Request) {
     [userId],
   );
 
-  const communityGifUploads=await sql("select g.title,g.tags,g.listed,g.credit,g.rights_confirmed_at,m.created_at,m.review_status from community_gifs g join media m on m.id=g.media_id where m.owner_id=$1 and not g.safety_reported and not m.safety_quarantined",[userId]);
+  const communityGifUploads=await sql("select g.kind,g.title,g.tags,g.listed,g.credit,g.rights_confirmed_at,m.created_at,m.review_status from community_gifs g join media m on m.id=g.media_id where m.owner_id=$1 and not g.safety_reported and not m.safety_quarantined",[userId]);
   const podcastShows=await sql("select id,title,description,listed,created_at from podcast_shows where owner_id=$1",[userId]);
   const podcastEpisodes=await sql("select e.id,e.title,e.description,e.duration_ms,e.rights_confirmed_at,e.created_at,m.review_status from podcast_episodes e join podcast_shows s on s.id=e.show_id left join media m on m.id=e.media_id where s.owner_id=$1 and not e.safety_reported and (m.id is null or not m.safety_quarantined)",[userId]);
   const podcastSavedShows=await sql("select show_id from podcast_saved_shows where user_id=$1",[userId]);

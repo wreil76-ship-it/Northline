@@ -45,6 +45,7 @@ export type Post = {
   mediaReviewStatus?: "pending" | "approved" | "rejected";
   giphyId?: string | null;
     communityGif?:CommunityGif|null;
+    communityMeme?:CommunityGif|null;
   metadataStripped: boolean;
   author: {
     id: string;
@@ -86,6 +87,7 @@ export type Post = {
     mediaReviewStatus?: "pending" | "approved" | "rejected";
     giphyId?: string | null;
     communityGif?:CommunityGif|null;
+    communityMeme?:CommunityGif|null;
   };
 };
 
@@ -95,7 +97,7 @@ export function applyPostUpdate(post: Post, next: Post): Post {
   if ((next.removed || next.hidden) && post.quote?.id === next.id) {
     return { ...post, quote: { ...post.quote, body: "", editedAt: null, removed: next.removed, hidden: true, unavailable: true,
       authorName: "", authorHandle: "", authorAvatarUrl: null, authorFounderBadge: false, cabinId: null, cabinName: null,
-      mediaId: null, photoIds: [], mediaKind: null, giphyId: null,communityGif:null } };
+      mediaId: null, photoIds: [], mediaKind: null, giphyId: null,communityGif:null,communityMeme:null } };
   }
   if (next.editedAt && post.quote?.id === next.id && !post.quote.hidden && !post.quote.removed && !post.quote.unavailable) {
     return {...post, quote:{...post.quote,body:next.body,editedAt:next.editedAt}};
@@ -442,7 +444,7 @@ export function PostCard({
     setDeleteError("");
     try {
       await api<{ ok: boolean }>(`/api/posts/${encodeURIComponent(post.id)}`, { method: "DELETE" });
-      onChange?.({ ...post, removed: true, body: "", mediaId: null, photoIds: [], mediaKind: null, giphyId: null,communityGif:null,
+      onChange?.({ ...post, removed: true, body: "", mediaId: null, photoIds: [], mediaKind: null, giphyId: null,communityGif:null,communityMeme:null,
         quote: null, contextNote: null, canSuggestNote: false, piiFlags: [] });
     } catch (err) {
       deleteLock.current = false;
@@ -557,6 +559,7 @@ export function PostCard({
         {post.piiFlags.length > 0 ? <span className="badge warn">Personal-info safeguard flagged this post</span> : null}
         {post.hidden ? <span className="badge warn">Hidden by moderation</span> : null}
         {!post.hidden&&!post.removed&&post.communityGif?<CommunityGifAttachment key={post.communityGif.id} gif={post.communityGif} postId={post.id}/>:null}
+        {!post.hidden&&!post.removed&&post.communityMeme?<CommunityGifAttachment key={post.communityMeme.id} gif={post.communityMeme} postId={post.id}/>:null}
         {post.giphyId ? <GiphyMedia key={post.giphyId} id={post.giphyId} /> : null}
         {post.mediaReviewStatus === "pending" && !post.removed ? <p className="small muted">Attachment awaiting safety review. Only the uploader and reviewers can see it.</p> : null}
         {post.mediaReviewStatus === "rejected" && !post.removed ? <p className="small muted">Attachment not approved for sharing.</p> : null}
@@ -595,6 +598,7 @@ export function PostCard({
               {post.quote.cabinId && post.quote.cabinName ? <Link href={`/cabins/${encodeURIComponent(post.quote.cabinId)}`} className="badge">🛖 {post.quote.cabinName}</Link> : null}
               <div className="quote-body"><RichText text={publicLinkText(post.quote.body)} /></div>
               {!post.quote.hidden&&!post.quote.removed&&!post.quote.unavailable&&post.quote.communityGif?<CommunityGifAttachment key={post.quote.communityGif.id} gif={post.quote.communityGif} postId={post.quote.id}/>:null}
+              {!post.quote.hidden&&!post.quote.removed&&!post.quote.unavailable&&post.quote.communityMeme?<CommunityGifAttachment key={post.quote.communityMeme.id} gif={post.quote.communityMeme} postId={post.quote.id}/>:null}
               {post.quote.giphyId ? <GiphyMedia key={post.quote.giphyId} id={post.quote.giphyId} /> : null}
               {post.quote.mediaReviewStatus === "pending" ? <p className="small muted">Quoted attachment awaiting safety review.</p> : null}
               {post.quote.mediaReviewStatus === "rejected" ? <p className="small muted">Quoted attachment not approved for sharing.</p> : null}
@@ -644,6 +648,7 @@ export function PostCard({
               ))}
             </select>
             {post.communityGif?<p className="small muted">If your concern is the reusable GIF itself, use “Report this GIF” beside the GIF so the exact shared asset can be reviewed.</p>:null}
+            {post.communityMeme?<p className="small muted">If your concern is the reusable meme itself, use “Report this Meme” beside the meme so the exact shared asset can be reviewed.</p>:null}
             {category === CHILD_SAFETY_REPORT_CATEGORY ? <p className="small muted">{CHILD_SAFETY_REPORT_WARNING}</p> : <textarea className="field" value={details} onChange={(e) => setDetails(e.target.value)} placeholder="Optional details" />}
             <button className="primary" onClick={submitReport}>
               Submit report

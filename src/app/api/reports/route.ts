@@ -1,5 +1,6 @@
 import { podcastsEnabled,validPodcastRef,reportPodcast } from "@/lib/podcasts";
 import { isAdminUser } from "@/lib/admin";
+import {communityAssetKind} from "@/lib/community-gif-input";
 import { communityGifsEnabled,validCommunityGif,reportCommunityGif } from "@/lib/community-gifs";
 import { isResponse, requireUser } from "@/lib/guard";
 import { sql, sqlOne, withTransaction } from "@/lib/db";
@@ -79,8 +80,9 @@ export async function POST(request: Request) {
   // Child safety reports are metadata-only referrals. Do not duplicate the selected message or accept pasted evidence.
   const details = category === CHILD_SAFETY_REPORT_CATEGORY ? "" : cleanText(body.details, 500);
   if(body.targetType==="community_gif"){
-    if(!communityGifsEnabled()||!validCommunityGif(body.gifId)||(body.postId!=null&&!validCommunityGif(body.postId)))return error("GIF unavailable.",404);
-    const result=await reportCommunityGif(session.user.id,body.gifId,category,body.postId??null,session.user.role==="moderator"||await isAdminUser(session.user));
+    const kind=communityAssetKind(body.kind);
+    if(!kind||!communityGifsEnabled()||!validCommunityGif(body.gifId)||(body.postId!=null&&!validCommunityGif(body.postId)))return error("GIF unavailable.",404);
+    const result=await reportCommunityGif(session.user.id,body.gifId,category,body.postId??null,session.user.role==="moderator"||await isAdminUser(session.user),kind);
     return "error" in result?error(result.error??"GIF unavailable.",result.status):json({ok:true},result.status);
   }
   if(body.targetType==="podcast_episode"){

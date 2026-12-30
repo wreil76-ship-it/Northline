@@ -2,7 +2,9 @@ name: Giv’er community GIF composer and reuse
 on:
   pull_request:
     paths:
+      - 'migrations/134_community_memes.sql'
       - 'src/lib/community-gif*.ts'
+      - 'scripts/verify-community-memes.mjs'
       - 'src/lib/social.ts'
       - 'src/components/CommunityGif*.tsx'
       - 'src/components/GifPicker.tsx'
@@ -25,3 +27,6 @@ jobs:
           "$RUNNER_TEMP/giver-community-gif-browser/node_modules/.bin/playwright" install chromium --with-deps
       - name: Exercise upload, review, reuse and browser composer
         run: PLAYWRIGHT_DRIVER_PATH="$RUNNER_TEMP/giver-community-gif-browser" node scripts/verify-community-gif-ui.mjs
+
+      - name: Exercise static meme uploads, explicit legacy boundaries and real mobile picker
+        run: PLAYWRIGHT_DRIVER_PATH="$RUNNER_TEMP/giver-community-gif-browser" node scripts/verify-community-memes.mjs
