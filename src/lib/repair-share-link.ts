@@ -8,6 +8,7 @@ import {resolveFacebookShare} from "./facebook-share";
 import {resolveTikTokShare} from "./tiktok-share";
 import {protectPublicLinks,publicLinkText} from "./public-link-privacy";
 import {publicationSafetyProblem} from "./publication-safety";
+import {lockPlatformPostGate,platformPostProblem} from "./platform-word-filter";
 import {extractHashtags} from "./text";
 import {getPost} from "./social";
 import type {SessionUser} from "./auth";
@@ -59,11 +60,15 @@ export async function confirmShareRepair(author:SessionUser,post:string,ticket:s
   // Consume once before the transaction. No provider call on confirmation.
   previews.delete(ticket);
   const saved=await withTransaction(async(query)=>{
+    const gateProblem=await lockPlatformPostGate(query);
+    if(gateProblem)return gateProblem;
     const [row]=await query<Stored>(scope(true),[post,author.id]);
     if(!row)return {status:404,error:unavailable};
     if(fingerprint(row)!==approved.fingerprint)return {status:409,error:changed};
     const body=replaceOne(row.body,approved.url);
     if(!body)return {status:422,error:CONVERSION_FAILURE};
+    const wordProblem=await platformPostProblem(query,publicLinkText(body));
+    if(wordProblem)return wordProblem;
     const [updated]=await query<{edited_at:string}>(`update posts set body=$3,edited_at=clock_timestamp()
       where id=$1 and author_id=$2 and not hidden and not removed returning edited_at`,[post,author.id,body]);
     if(!updated)return {status:409,error:changed};

@@ -1,0 +1,58 @@
+name: Giv’er platform post word filter
+on:
+  pull_request:
+    paths:
+      - 'migrations/**'
+      - 'src/lib/platform-word-*.ts'
+      - 'src/lib/word-filter-casefold.ts'
+      - 'src/lib/social.ts'
+      - 'src/lib/edit-post.ts'
+      - 'src/lib/repair-share-link.ts'
+      - 'src/proxy.ts'
+      - 'src/app/admin/**'
+      - 'src/app/api/admin/blocked-words/**'
+      - 'src/app/api/posts/**'
+      - 'src/app/api/cabins/**'
+      - 'src/app/api/jukebox/**'
+      - 'src/app/api/messages/**'
+      - 'scripts/verify-platform-word-*.mjs'
+      - '.github/workflows/giver-platform-word-filter.yml'
+permissions:
+  contents: read
+jobs:
+  word-filter:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+      - name: Build exact isolated app
+        shell: bash
+        run: |
+          set -euo pipefail
+          unset DATABASE_URL DATABASE_URL_UNPOOLED FLY_APP_NAME CURSOR_APP_ID
+          export NEXT_TELEMETRY_DISABLED=1 GIVER_APNS_ENABLED=0 GIVER_PODCASTS_ENABLED=0 PASSWORD_EMAIL_RECOVERY_ENABLED=0
+          npm ci
+          npm run typecheck
+          npm run build
+      - name: Unicode whole-word and literal phrase checks
+        run: node scripts/verify-platform-word-matcher.mjs
+      - name: Install existing isolated Chromium driver
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/giver-word-filter-browser"
+          npm install --prefix "$RUNNER_TEMP/giver-word-filter-browser" --no-save --package-lock=false playwright@1.64.1
+          "$RUNNER_TEMP/giver-word-filter-browser/node_modules/.bin/playwright" install chromium --with-deps
+      - name: Required actual synthetic API, owner controls and mobile browser
+        shell: bash
+        run: |
+          set -euo pipefail
+          export PLAYWRIGHT_DRIVER_PATH="$RUNNER_TEMP/giver-word-filter-browser"
+          export PLAYWRIGHT_CHROMIUM_EXECUTABLE="$(node -e 'console.log(require(process.argv[1]).chromium.executablePath())' "$PLAYWRIGHT_DRIVER_PATH/node_modules/playwright")"
+          test -x "$PLAYWRIGHT_CHROMIUM_EXECUTABLE"
+          node scripts/verify-platform-word-filter.mjs | tee "$RUNNER_TEMP/giver-word-filter-result.log"
+          grep -F "PASS real API word-filter fixture: 18 grouped checks, 94 verified no-store HTTP API responses" "$RUNNER_TEMP/giver-word-filter-result.log"
