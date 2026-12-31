@@ -140,6 +140,15 @@ final class ProfileEditorUITests: XCTestCase {
         let following=app.buttons["feed-tab-following"].firstMatch
         reveal(following,upward:false)
         XCTAssertTrue(following.isHittable); following.tap()
+        // Prove the single real tap actually selected Following before
+        // opening the deep thread. The fixture rows are shared by both feeds.
+        let selectedBefore=NSPredicate { _,_ in
+            following.exists && following.isSelected
+        }
+        guard XCTWaiter.wait(for:[XCTNSPredicateExpectation(predicate:selectedBefore,object:nil)],timeout:20) == .completed else {
+            XCTFail("The actual Following tab was never selected before opening the deep conversation."); return
+        }
+        XCTAssertTrue(following.isSelected)
         let deep=app.buttons["open-post-00000000-0000-4000-8000-000000000004"].firstMatch
         reveal(deep)
         XCTAssertTrue(deep.isHittable)
@@ -157,6 +166,12 @@ final class ProfileEditorUITests: XCTestCase {
         // Verify the server-omitted row was not restored from stale content.
         reveal(app.buttons["open-public-composer"],upward:false)
         XCTAssertTrue(app.buttons["open-public-composer"].isHittable)
+        // Reveal the actual tab, never tap it again after returning.
+        reveal(following,upward:false)
+        XCTAssertTrue(following.exists && following.isHittable)
+        let selectedAfter=NSPredicate { _,_ in following.exists && following.isSelected }
+        XCTAssertEqual(XCTWaiter.wait(for:[XCTNSPredicateExpectation(predicate:selectedAfter,object:nil)],timeout:20),.completed,
+                       "Returning must retain the chosen Following feed")
         XCTAssertTrue(following.isSelected, "Returning must retain the chosen Following feed")
         XCTAssertFalse(app.buttons["open-post-00000000-0000-4000-8000-000000000002"].exists)
     }
@@ -172,8 +187,45 @@ final class ProfileEditorUITests: XCTestCase {
         load.tap()
         let reload = app.buttons["Reload player"]
         XCTAssertTrue(reload.waitForExistence(timeout:15))
-        XCTAssertTrue(app.webViews.staticTexts["Synthetic provider embed (no remote video)"].waitForExistence(timeout:40))
-        XCTAssertTrue(app.webViews.staticTexts["https://joingiver.ca"].waitForExistence(timeout:20), "Facebook synthetic shell must have an HTTPS origin")
+        let feed=app.scrollViews["giver-home-feed-scroll"].firstMatch
+        let web=app.webViews.firstMatch
+        guard feed.waitForExistence(timeout:15),web.waitForExistence(timeout:20) else {
+            XCTFail("The actual manually loaded Facebook web view is not available."); return
+        }
+        // The real Load button can be near the bottom of the visible feed.
+        // Bring the existing player into view by short outer-margin drags,
+        // never load/reload the player to satisfy its accessibility query.
+        func playerViewport() -> CGRect { feed.frame.intersection(app.frame).insetBy(dx:2,dy:8) }
+        func playerRevealed() -> Bool {
+            guard web.exists else { return false }
+            let frame=web.frame, viewport=playerViewport()
+            guard !frame.isEmpty, !viewport.isEmpty, frame.height.isFinite, viewport.height.isFinite else { return false }
+            let visible=frame.intersection(viewport)
+            return !visible.isNull && visible.height >= min(frame.height,viewport.height)-8
+        }
+        for _ in 0..<4 {
+            if playerRevealed() { break }
+            guard web.exists,feed.exists else { break }
+            let viewport=playerViewport(), frame=web.frame
+            guard !viewport.isEmpty, !frame.isEmpty, viewport.height>=100 else { break }
+            let upper=feed.coordinate(withNormalizedOffset:CGVector(dx:0.04,dy:0.43))
+            let lower=feed.coordinate(withNormalizedOffset:CGVector(dx:0.04,dy:0.68))
+            if frame.minY < viewport.minY { upper.press(forDuration:0.08,thenDragTo:lower) }
+            else { lower.press(forDuration:0.08,thenDragTo:upper) }
+            RunLoop.current.run(until:Date().addingTimeInterval(0.4))
+        }
+        guard playerRevealed() else {
+            XCTFail("The original Facebook web view did not remain visibly reachable; no extra Load or Reload."); return
+        }
+        let title=web.staticTexts["Synthetic provider embed (no remote video)"].firstMatch
+        let origin=web.staticTexts["https://joingiver.ca"].firstMatch
+        let titleReady=title.waitForExistence(timeout:40)
+        let originReady=origin.waitForExistence(timeout:20)
+        if !titleReady || !originReady {
+            print("SYNTHETIC FACEBOOK SHELL visible web=\(web.frame), feed=\(feed.frame), labels=\(web.staticTexts.allElementsBoundByIndex.map(\.label))")
+        }
+        XCTAssertTrue(titleReady,"The same manually loaded visible web view must expose its exact synthetic title")
+        XCTAssertTrue(originReady,"Facebook synthetic shell must have an HTTPS origin")
         if !reload.isHittable { app.swipeUp() }
         XCTAssertTrue(app.buttons["Close player"].exists)
         XCTAssertTrue(app.staticTexts["Open original"].exists || app.buttons["Open original"].exists || app.links["Open original"].exists)
@@ -318,20 +370,25 @@ final class ProfileEditorUITests: XCTestCase {
         // Work against the actual usable form, excluding the visible software
         // keyboard. The password can move ABOVE the viewport as the username
         // focuses; blindly swiping up six times can move farther away.
-        func usableSignInViewport() -> CGRect {
+        func usableSignInViewport(requireKeyboard:Bool=false) -> CGRect {
             let window = app.frame
             let navigation = app.navigationBars["Giv’er"].firstMatch
             let navFrame = navigation.exists ? navigation.frame : .zero
             let navIsMeasured = navFrame.height > 0 && navFrame.height < window.height * 0.35 &&
                 navFrame.maxY.isFinite && navFrame.maxY >= window.minY
             let top = navIsMeasured ? max(window.minY + 20,navFrame.maxY + 4) : window.minY + 48
-            let bottom = keyboard.exists && keyboard.frame.height >= 100
-                ? min(window.maxY, keyboard.frame.minY - 4) : window.maxY - 8
+            // Measure a single live keyboard frame per visibility check.
+            let keyboardFrame = keyboard.exists ? keyboard.frame : .zero
+            let keyboardOnscreen = keyboardFrame.height >= 100 &&
+                keyboardFrame.minY.isFinite && keyboardFrame.intersects(window)
+            if requireKeyboard && !keyboardOnscreen { return .zero }
+            let bottom = keyboardOnscreen
+                ? min(window.maxY, keyboardFrame.minY - 4) : window.maxY - 8
             return CGRect(x:window.minX + 4,y:top,width:max(0,window.width - 8),height:max(0,bottom - top))
         }
-        func inputVisible(_ field:XCUIElement) -> Bool {
+        func inputVisible(_ field:XCUIElement,requireKeyboard:Bool=false) -> Bool {
             guard field.exists, deletionControlVisible(field,in:app) else { return false }
-            let area = usableSignInViewport()
+            let area = usableSignInViewport(requireKeyboard:requireKeyboard)
             return area.contains(CGPoint(x:field.frame.midX,y:field.frame.midY))
         }
         func revealSignInInput(_ field:XCUIElement) -> Bool {
@@ -358,13 +415,20 @@ final class ProfileEditorUITests: XCTestCase {
                 guard revealSignInInput(field) else { return false }
                 let before = field.frame
                 field.coordinate(withNormalizedOffset:CGVector(dx:caretAtEnd ? 0.98 : 0.5,dy:0.5)).tap()
-                guard keyboard.waitForExistence(timeout:15), inputVisible(field) else { continue }
+                guard keyboard.waitForExistence(timeout:15), inputVisible(field,requireKeyboard:true) else { continue }
                 let after = field.frame
-                print("SYNTHETIC SIGN-IN FOCUS attempt \(attempt): field before=\(before) current=\(after), keyboard=\(keyboard.frame)")
-                // Retarget only a real visible field which moved while its
-                // keyboard appeared. The subsequent field.typeText still
-                // requires the target's actual first-responder focus.
+                // The keyboard's geometry was already measured by the live
+                // visibility check. Do not dereference a transient AX frame
+                // again merely for logging while the keyboard can disappear.
+                guard keyboard.exists else {
+                    print("SYNTHETIC SIGN-IN FOCUS attempt \(attempt): keyboard disappeared before input")
+                    continue
+                }
+                print("SYNTHETIC SIGN-IN FOCUS attempt \(attempt): field before=\(before) current=\(after), software keyboard observed")
+                // Retarget only the visible field before any typing when it
+                // moved or its actual keyboard disappeared. Never replay text.
                 if abs(after.midY - before.midY) > 6 { continue }
+                guard keyboard.exists else { continue }
                 return true
             }
             return false

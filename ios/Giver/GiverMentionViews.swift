@@ -1,6 +1,18 @@
 import SwiftUI
 import UIKit
 
+#if DEBUG
+import OSLog
+// Synthetic simulator diagnostics only. Never log text, account IDs or
+// credentials, never run on a real member's normal app launch.
+func traceSyntheticJukeboxLifecycle(_ event:String) {
+    guard ProcessInfo.processInfo.arguments.contains("--giver-preview"),
+          ProcessInfo.processInfo.arguments.contains("--giver-preview-jukebox-apple") else { return }
+    Logger(subsystem:"ca.joingiver.app.synthetic",category:"JukeboxFocus")
+        .notice("SYNTHETIC JUKEBOX LIFECYCLE \(ProcessInfo.processInfo.systemUptime,privacy:.public): \(event,privacy:.public)")
+}
+#endif
+
 // UITextView exposes selection and marked text on iOS 17, where SwiftUI
 // TextEditor does not yet expose a caret range.
 struct MentionTextEditor: UIViewRepresentable {
@@ -40,7 +52,15 @@ struct MentionTextEditor: UIViewRepresentable {
 
     func updateUIView(_ view: UITextView, context: Context) {
         context.coordinator.parent = self
-        view.isEditable = enabled
+        // The Jukebox focus callback is present only for its explicit
+        // scoped editor. Avoid touching UIKit's editing state on unchanged
+        // SwiftUI refreshes; all other composers retain their existing path.
+        if onFocusChange == nil || view.isEditable != enabled {
+            #if DEBUG
+            context.coordinator.traceFocus("editing enabled state changed",firstResponder:view.isFirstResponder)
+            #endif
+            view.isEditable = enabled
+        }
         if let request=dismissKeyboardRequest, context.coordinator.lastDismissRequest != request {
             context.coordinator.lastDismissRequest=request
             let coordinator=context.coordinator
@@ -49,6 +69,9 @@ struct MentionTextEditor: UIViewRepresentable {
             DispatchQueue.main.async { [weak view, weak coordinator] in
                 guard let view,let coordinator, coordinator.editor === view,
                       coordinator.parent.dismissKeyboardRequest == request, view.isFirstResponder else{return}
+                #if DEBUG
+                coordinator.traceFocus("explicit room Done request",firstResponder:view.isFirstResponder)
+                #endif
                 view.resignFirstResponder()
             }
         }
@@ -56,6 +79,10 @@ struct MentionTextEditor: UIViewRepresentable {
         context.coordinator.setting = true
         defer { context.coordinator.setting = false }
         if view.text != text {
+            #if DEBUG
+            // Event only; never log actual text or member content.
+            context.coordinator.traceFocus("binding reconciliation",firstResponder:view.isFirstResponder)
+            #endif
             view.text = text
             if NSMaxRange(selection) <= (text as NSString).length { view.selectedRange = selection }
         }
@@ -66,6 +93,9 @@ struct MentionTextEditor: UIViewRepresentable {
     static func dismantleUIView(_ view:UITextView,coordinator:Coordinator) {
         // Only an editor which actually requested a scoped layout may clear it.
         let end=coordinator.parent.onFocusChange
+        #if DEBUG
+        coordinator.traceFocus("editor dismantled",firstResponder:view.isFirstResponder)
+        #endif
         if coordinator.reportedFocus {
             coordinator.reportedFocus=false
             DispatchQueue.main.async {end?(false)}
@@ -79,9 +109,24 @@ struct MentionTextEditor: UIViewRepresentable {
         var reportedFocus=false
         var lastDismissRequest:UUID?
         init(_ parent: MentionTextEditor) { self.parent = parent }
-        @MainActor @objc func dismissKeyboard() { editor?.resignFirstResponder() }
+        #if DEBUG
+        private let syntheticFocusID=UUID()
+        func traceFocus(_ event:String,firstResponder:Bool) {
+            guard parent.onFocusChange != nil else { return }
+            traceSyntheticJukeboxLifecycle("editor=\(syntheticFocusID) event=\(event) firstResponder=\(firstResponder)")
+        }
+        #endif
+        @MainActor @objc func dismissKeyboard() {
+            #if DEBUG
+            traceFocus("explicit accessory Done",firstResponder:editor?.isFirstResponder == true)
+            #endif
+            editor?.resignFirstResponder()
+        }
         func textViewShouldBeginEditing(_ textView:UITextView)->Bool {
             guard parent.enabled else{return false}
+            #if DEBUG
+            traceFocus("should begin editing",firstResponder:textView.isFirstResponder)
+            #endif
             // Give the actual keyboard-safe layout a head start, before the
             // responder/keyboard animation shrinks the available viewport.
             if parent.onFocusChange != nil {
@@ -93,8 +138,18 @@ struct MentionTextEditor: UIViewRepresentable {
             }
             return true
         }
-        func textViewDidBeginEditing(_ textView:UITextView) {reportFocus(true)}
-        func textViewDidEndEditing(_ textView:UITextView) {reportFocus(false)}
+        func textViewDidBeginEditing(_ textView:UITextView) {
+            #if DEBUG
+            traceFocus("did begin editing",firstResponder:textView.isFirstResponder)
+            #endif
+            reportFocus(true)
+        }
+        func textViewDidEndEditing(_ textView:UITextView) {
+            #if DEBUG
+            traceFocus("did end editing",firstResponder:textView.isFirstResponder)
+            #endif
+            reportFocus(false)
+        }
         private func reportFocus(_ focused:Bool) {
             guard reportedFocus != focused,let callback=parent.onFocusChange else{return}
             reportedFocus=focused

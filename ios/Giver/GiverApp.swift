@@ -2638,7 +2638,12 @@ struct JukeboxScreen: View {
                 }
             }.padding(16)
         }.accessibilityIdentifier("jukebox-discussion-scroll")
-            .scrollDismissesKeyboard(.interactively).refreshable {await load()}
+            // A reply with the phone's scoped Done control remains editable
+            // while the room scrolls or refreshes; no scroll-driven dismissal
+            // of that actual focused keyboard. Explicit Done, system focus
+            // changes, account/route closures and tablet behavior stay intact.
+            .scrollDismissesKeyboard(compactReplyChrome && focusedReplyEditor != nil ? .never : .interactively)
+            .refreshable {await load()}
     }
     private var presenceBadge:some View {
         VStack(alignment:.leading,spacing:2) {
@@ -2715,6 +2720,9 @@ struct JukeboxScreen: View {
         replyKeyboardDismissRequest=UUID()
     }
     private func replyFocusChanged(editor:UUID,focused:Bool) {
+        #if DEBUG
+        traceSyntheticJukeboxLifecycle("room focus callback focused=\(focused) matchesCurrent=\(focusedReplyEditor == editor) playerSelected=\(activeAppleKey != nil)")
+        #endif
         guard UIDevice.current.userInterfaceIdiom == .phone else{return}
         if focused {
             guard roomVisible,phase == .active,model.member?.id == member.id,
@@ -2734,6 +2742,9 @@ struct JukeboxScreen: View {
         }
     }
     private func endReplyLayout() {
+        #if DEBUG
+        traceSyntheticJukeboxLifecycle("room explicit layout teardown focusPresent=\(focusedReplyEditor != nil)")
+        #endif
         focusedReplyEditor=nil
         replyKeyboardDismissRequest=nil
         keyboardLayoutTask?.cancel();keyboardLayoutTask=nil
@@ -2809,10 +2820,16 @@ struct JukeboxScreen: View {
     }
     private func load() async {
         let request=UUID();requestID=request
+        #if DEBUG
+        traceSyntheticJukeboxLifecycle("room refresh begin focusPresent=\(focusedReplyEditor != nil)")
+        #endif
         do {
             let r=try await model.api.jukebox()
             guard !Task.isCancelled,requestID==request,model.member?.id==member.id,phase == .active else{return}
             data=r;issue=nil;revalidateSelection()
+            #if DEBUG
+            traceSyntheticJukeboxLifecycle("room refresh accepted focusPresent=\(focusedReplyEditor != nil)")
+            #endif
         } catch {
             guard !Task.isCancelled,requestID==request,model.member?.id==member.id else{return}
             data=nil;closeApple();discussionID=nil
@@ -2929,6 +2946,9 @@ private struct JukeboxTrackDiscussion:View {
     private func refresh() async {
         let request=UUID();requestID=request
         guard model.member?.id == member.id,phase == .active,track.validDiscussionTrack else{return}
+        #if DEBUG
+        traceSyntheticJukeboxLifecycle("discussion refresh begin editorFocused=\(focusedReplyEditor == replyFocusID)")
+        #endif
         do {
             let result=try await model.api.thread(track.id)
             guard !Task.isCancelled,requestID == request,model.member?.id == member.id,phase == .active else{return}
@@ -2936,6 +2956,9 @@ private struct JukeboxTrackDiscussion:View {
             let direct=JukeboxDiscussionPolicy.directReplies(result.replies,id:track.id)
             thread=ThreadResponse(post:result.post,parent:nil,replies:direct)
             issue=nil
+            #if DEBUG
+            traceSyntheticJukeboxLifecycle("discussion refresh accepted editorFocused=\(focusedReplyEditor == replyFocusID)")
+            #endif
             if let prior=replyIDsBeforeOwnPost,let ownReply=direct.last(where:{$0.author.id == member.id && !prior.contains($0.id)}) {
                 replyIDsBeforeOwnPost=nil
                 onOwnReply(ownReply.id)
