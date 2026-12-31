@@ -1,0 +1,25 @@
+name: Giv’er New Year display
+on:
+  pull_request:
+    paths:
+      - 'src/app/layout.tsx'
+      - 'src/components/NewYearFireworks*'
+      - 'src/lib/new-year.ts'
+      - 'scripts/verify-new-year-browser.mjs'
+      - '.github/workflows/new-year-display.yml'
+permissions:
+  contents: read
+jobs:
+  new-year-display:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - run: npm ci && npm run typecheck && npm run build
+      - name: Install browser driver
+        run: |
+          mkdir -p "$RUNNER_TEMP/giver-new-year"
+          npm install --prefix "$RUNNER_TEMP/giver-new-year" --no-save --package-lock=false playwright@1.64.1
+          "$RUNNER_TEMP/giver-new-year/node_modules/.bin/playwright" install chromium --with-deps
+      - name: Verify actual Home and exact start/expiry
+        run: PLAYWRIGHT_DRIVER_PATH="$RUNNER_TEMP/giver-new-year" node --experimental-strip-types scripts/verify-new-year-browser.mjs
