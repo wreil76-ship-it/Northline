@@ -33,8 +33,15 @@ final class IPadLayoutUITests: XCTestCase {
         XCTAssertGreaterThan(app.frame.height, app.frame.width)
         let composer = app.buttons["open-public-composer"].firstMatch
         XCTAssertTrue(composer.waitForExistence(timeout: 20))
-        XCTAssertGreaterThan(composer.frame.width, 500)
-        XCTAssertLessThanOrEqual(composer.frame.width, 864)
+        let feed=app.scrollViews["giver-home-feed-scroll"].firstMatch
+        XCTAssertTrue(feed.waitForExistence(timeout:20))
+        // Preserve the actual original tablet reading-column width assertion;
+        // the new floating control itself is a 52-point button, not a row.
+        XCTAssertGreaterThan(feed.frame.width, 500)
+        XCTAssertLessThanOrEqual(feed.frame.width, 864)
+        XCTAssertGreaterThanOrEqual(composer.frame.width,44)
+        XCTAssertLessThanOrEqual(composer.frame.width,64)
+        XCTAssertTrue(feed.frame.contains(composer.frame))
         capture("Giver-iPad-13-Home-Portrait")
         let cabins = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Cabins")).firstMatch
         takeVisible(cabins, in: app)
@@ -105,8 +112,10 @@ final class IPadLayoutUITests: XCTestCase {
         XCTAssertTrue(publish.isEnabled, "Conversion never auto-publishes.")
         capture("Giver-iPad-13-Composer-Portrait")
         app.buttons["Cancel"].firstMatch.tap()
-        XCTAssertTrue(app.buttons["Your profile"].waitForExistence(timeout: 15))
-        app.buttons["Your profile"].tap()
+        XCTAssertTrue(app.buttons["account-menu"].waitForExistence(timeout: 15))
+        app.buttons["account-menu"].tap()
+        let profileOption=app.buttons["account-menu-profile"].firstMatch
+        XCTAssertTrue(profileOption.waitForExistence(timeout:15)); profileOption.tap()
         let edit = app.buttons["editOwnProfile"].firstMatch
         XCTAssertTrue(edit.waitForExistence(timeout: 15))
         edit.tap()
@@ -116,14 +125,26 @@ final class IPadLayoutUITests: XCTestCase {
 
     @MainActor func testTabletJukeboxAndManualSocialPlayerIsolation() {
         let app = launch(["--giver-preview-jukebox-apple"], orientation: .landscapeLeft)
+        guard app.wait(for:.runningForeground,timeout:60) else { XCTFail("The fresh iPad app did not reach the foreground."); return }
         takeVisible(app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Cabins")).firstMatch, in: app)
         takeVisible(app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "The Jukebox")).firstMatch, in: app)
-        XCTAssertTrue(app.staticTexts["jukebox-presence-count"].waitForExistence(timeout: 15))
-        XCTAssertEqual(app.staticTexts["jukebox-presence-count"].label, "Approximately 3 active in Jukebox")
+        // Establish the actual route before looking for its controls. A single
+        // XCTest AX query can itself stall beyond a nominal wait timeout;
+        // fail the gate rather than replay any navigation or Load action.
+        let route=app.navigationBars["🎵 The Jukebox"].firstMatch
+        guard route.waitForExistence(timeout:30) else { XCTFail("The iPad Jukebox route did not become ready."); return }
+        let presence=app.staticTexts["jukebox-presence-count"].firstMatch
+        guard presence.waitForExistence(timeout:30) else { XCTFail("The actual Jukebox presence control did not become ready."); return }
+        XCTAssertEqual(presence.label, "Approximately 3 active in Jukebox")
         let player = app.webViews.staticTexts["Synthetic Apple Music player (no remote audio)"].firstMatch
         XCTAssertFalse(player.exists)
         takeVisible(app.buttons["load-apple-music-player"].firstMatch, in: app)
-        XCTAssertTrue(player.waitForExistence(timeout: 15))
+        // One real manual Load only. Wait for the exact actual synthetic
+        // player in its own surface; never repeat Load on a slow snapshot.
+        let web=app.webViews.firstMatch
+        guard web.waitForExistence(timeout:30) else { XCTFail("The manually loaded iPad web view did not become ready."); return }
+        XCTAssertTrue(player.waitForExistence(timeout:40),"The exact original synthetic Apple player must appear after one Load.")
+        guard player.exists else { return }
         XCTAssertTrue(player.isHittable)
         let close = app.buttons.matching(NSPredicate(format: "identifier == %@ OR label == %@", "apple-music-close", "Close Apple Music player")).firstMatch
         XCTAssertTrue(close.waitForExistence(timeout: 10) && close.isHittable)
@@ -161,15 +182,18 @@ final class IPadLayoutUITests: XCTestCase {
         // snapshot. Wait for actual foreground and compact navigation before
         // looking for the scrollable composer; keep every layout assertion.
         XCTAssertTrue(app.wait(for:.runningForeground,timeout:60))
-        let home=app.buttons["Home"].firstMatch
+        let home=app.buttons["primary-tab-home"].firstMatch
         XCTAssertTrue(home.waitForExistence(timeout:75))
-        XCTAssertTrue(app.buttons["Your profile"].waitForExistence(timeout:45))
+        XCTAssertTrue(app.buttons["account-menu"].waitForExistence(timeout:45))
         let composer = app.buttons["open-public-composer"].firstMatch
         XCTAssertTrue(composer.waitForExistence(timeout:60))
         XCTAssertFalse(app.staticTexts["tablet-navigation-heading"].exists)
         XCTAssertTrue(home.exists)
-        XCTAssertTrue(app.buttons["Your profile"].exists)
-        takeVisible(app.buttons["Search"].firstMatch, in: app)
+        XCTAssertTrue(app.buttons["account-menu"].exists)
+        let search=app.buttons["primary-tab-search"].firstMatch
+        let bottom=app.scrollViews["giver-phone-bottom-chrome"].firstMatch
+        for _ in 0..<4 where !search.isHittable { bottom.swipeLeft() }
+        takeVisible(search,in:app)
         XCTAssertTrue(app.navigationBars["Search"].waitForExistence(timeout:30))
     }
 }

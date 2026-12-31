@@ -388,7 +388,6 @@ private struct SocialVideoVisibility: ViewModifier {
     let title:String
     let height:CGFloat
     let close:()->Void
-    var doneTyping:(()->Void)? = nil
     @State private var reloadID=UUID()
     @State private var failed=false
     var body:some View {
@@ -396,13 +395,6 @@ private struct SocialVideoVisibility: ViewModifier {
             HStack(spacing:8) {
                 Text("Apple Music · " + title).font(.subheadline.bold()).lineLimit(1)
                 Spacer(minLength:0)
-                if let doneTyping {
-                    Button(action:doneTyping) {
-                        Image(systemName:"keyboard.chevron.compact.down").frame(minWidth:44,minHeight:44)
-                            .contentShape(Rectangle())
-                    }.buttonStyle(.plain).accessibilityIdentifier("jukebox-done-typing")
-                        .accessibilityLabel("Done typing").accessibilityHint("Dismisses this reply keyboard without posting")
-                }
                 Link("Open ↗",destination:embed.source).font(.caption.bold()).frame(minHeight:44)
                     .accessibilityLabel("Listen on Apple Music")
                 Button("Retry") { failed=false;reloadID=UUID() }.font(.caption).frame(minHeight:44)
@@ -439,10 +431,7 @@ private struct SocialVideoVisibility: ViewModifier {
         let html:String
         #if DEBUG
         if ProcessInfo.processInfo.arguments.contains("--giver-preview-jukebox-apple") {
-            // Private synthetic CI marker proves the same WKWebView document
-            // survived keyboard layout; it is not a real Apple audio stream.
-            let instance=UUID().uuidString
-            html="<html><body>Synthetic Apple Music player (no remote audio)<p>Synthetic player instance \(instance)</p></body></html>"
+            html="<html><body>Synthetic Apple Music player (no remote audio)</body></html>"
         } else {html=embed.playerHTML}
         #else
         html=embed.playerHTML
