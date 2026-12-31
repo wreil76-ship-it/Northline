@@ -190,7 +190,22 @@ try{
  await autoPage.getByRole("button",{name:"GIF",exact:true}).first().click();
  const ap=autoPage.getByRole("dialog",{name:"GIF picker"});await ap.getByRole("button",{name:"Attach Happy dance",exact:true}).waitFor();
  const am=ap.locator('.gif-grid [aria-label="Community GIF"]').first();await am.scrollIntoViewIfNeeded();await delay(200);assert.equal(autoPickerReads,0,"background picker does not fetch");
- await autoPage.evaluate(()=>{delete document.visibilityState;document.dispatchEvent(new Event("visibilitychange"));});
+ // Scroll only the picker while backgrounded. Restore visibility in the
+ // same browser task as the scroll, before asynchronous observer delivery.
+ await ap.getByText("Upload your own GIF",{exact:true}).click();
+ // Ensure the synthetic upload form is longer than the viewport even on
+ // unusually compact fonts, without changing any media or fetch behavior.
+ await ap.evaluate(el=>{el.querySelector("details").style.minHeight="1000px";});
+ await am.scrollIntoViewIfNeeded();await delay(100);
+ await ap.evaluate(el=>{
+   const card=el.querySelector('.gif-grid [aria-label="Community GIF"]'),edge=el.getBoundingClientRect().top+el.clientTop;
+   el.scrollTop+=card.getBoundingClientRect().bottom-edge+4;
+   const box=card.getBoundingClientRect();
+   if(!(box.bottom>0&&box.top<window.innerHeight&&box.bottom<=edge))throw new Error("Synthetic picker card must intersect the outer viewport but be clipped by the dialog");
+   delete document.visibilityState;document.dispatchEvent(new Event("visibilitychange"));
+ });
+ await delay(200);assert.equal(autoPickerReads,0,"foreground but clipped picker card is not fetched");
+ await am.scrollIntoViewIfNeeded();
  await autoPage.waitForFunction(id=>{const img=document.querySelector('[role=dialog] img[src="/api/community-gifs/'+id+'?browse=1"]');return img?.complete&&img.naturalWidth>0;},id);
  assert.equal(autoPickerReads,1);assert.equal(await ap.getByRole("button",{name:"Preview Happy dance",exact:true}).count(),0);
  const pickerColors=new Set(),pickerImage=am.getByRole("img",{name:"Happy dance"});
@@ -416,7 +431,7 @@ try{
  const capCard=capPicker.locator('.gif-grid [aria-label="Community GIF"]').first();await capCard.scrollIntoViewIfNeeded();await capCard.getByText("GIF no longer available or could not load. Playback capacity may have been reached. Try again later.",{exact:true}).waitFor();
  assert.equal(await capCard.locator("img").count(),0);assert.equal(browseCapReads,2);await delay(200);assert.equal(browseCapReads,2,"picker cap failure does not retry");
  await capPicker.getByRole("button",{name:"Close",exact:true}).click();await browseCap.close();
- console.log("Actual mobile approved GIF picker: foreground/viewport loading without Preview, normal animation, reduced-motion first frame, same-result no duplicate GET, report, explicit Attach and reply, cap placeholder/no retry; private owner preview unchanged.");
+ console.log("Actual mobile approved GIF picker: foreground/viewport and clipped-dialog loading without Preview, normal animation, reduced-motion first frame, same-result no duplicate GET, report, explicit Attach and reply, cap placeholder/no retry; private owner preview unchanged.");
  console.log("Actual standalone mobile browse: automatic approved GIF, no Preview, reduced-motion first frame, foreground/viewport gate, no duplicate scroll GET, Stop animation first frame, shared global cap placeholder and no retry.");
  console.log("Actual Chromium community GIF composer: explicit rights/listing/tag/upload, no external providers, viewport-gated autoplay/loop/stop/replay/report, reduced-motion manual mode, no retries after real member/global caps, search/automatic approved picker/explicit attach, uploader gallery, standalone reuse. API quote/reply, block, unlist source remains private-to-post, private draft review, approved follower, unauthorized reuse and child report fail closed. Member boundary 24 to 25, complete private and paused owner lists, 26th denial, global storage capacity and daily public playback cap deny further requests; separate staff review reserve still works. Reporter deletion, keyword parity, withdrawal, self-review, emergency pause management, and concurrent shared count/byte admission verified.");
 }catch(e){console.error(log.slice(-18000));throw e;}finally{await browser?.close();await stop();await rm(dir,{recursive:true,force:true});}
