@@ -17,8 +17,8 @@ jobs:
           - device: iPhone 17 Pro
             slug: medium
             pixels: 1206x2622
-    runs-on: macos-26
-    timeout-minutes: 35
+    runs-on: macos-26-intel
+    timeout-minutes: ${{ matrix.slug == 'medium' && 65 || 35 }}
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
       DEVICE_NAME: ${{ matrix.device }}
@@ -84,26 +84,37 @@ jobs:
           path: ${{ runner.temp }}/GiverStore/
           retention-days: 7
           if-no-files-found: error
-      - name: Test editing from own iPhone profile
+      - name: Independently test editing from own iPhone profile on screenshot device
         if: matrix.slug == 'medium'
-        timeout-minutes: 12
+        timeout-minutes: 20
         run: |
-          set -eu
+          set -euo pipefail
           : "${PROFILE_TEST_DEVICE:?The screenshot simulator was not created.}"
           xcodebuild -project ios/Giver.xcodeproj -scheme Giver \
             -destination "platform=iOS Simulator,id=$PROFILE_TEST_DEVICE" \
             -derivedDataPath "$RUNNER_TEMP/GiverStoreBuild" -configuration Debug \
-            -parallel-testing-enabled NO -only-testing:GiverUITests/ProfileEditorUITests CODE_SIGNING_ALLOWED=NO test
-      - name: Clean up profile test simulator
+            -parallel-testing-enabled NO -only-testing:GiverUITests/ProfileEditorUITests/testOwnProfileOpensEditorAndUpdatesName CODE_SIGNING_ALLOWED=NO test \
+            | tee "$RUNNER_TEMP/GiverStoreProfileTest.log"
+          grep -F "Executed 1 test, with 0 failures" "$RUNNER_TEMP/GiverStoreProfileTest.log"
+          grep -F "Test Case '-[GiverUITests.ProfileEditorUITests testOwnProfileOpensEditorAndUpdatesName]' passed" "$RUNNER_TEMP/GiverStoreProfileTest.log"
+      - name: Clean up profile test simulator (mandatory)
         if: always() && matrix.slug == 'medium'
+        timeout-minutes: 9
         run: |
+          set -euo pipefail
           if [ -n "${PROFILE_TEST_DEVICE:-}" ]; then
             python3 - "$PROFILE_TEST_DEVICE" <<'PY'
-          import subprocess,sys
-          for command in ("shutdown","delete"):
-              try:
-                  subprocess.run(["xcrun","simctl",command,sys.argv[1]],timeout=30,check=False)
-              except subprocess.TimeoutExpired:
-                  pass
+          import json,subprocess,sys
+          device=sys.argv[1]
+          def get():
+              d=json.loads(subprocess.check_output(["xcrun","simctl","list","devices","--json"],timeout=120))["devices"]
+              return next((v for values in d.values() for v in values if v["udid"]==device),None)
+          state=get()
+          if state is not None:
+              if state["state"] != "Shutdown":
+                  subprocess.run(["xcrun","simctl","shutdown",device],timeout=90,check=True)
+              subprocess.run(["xcrun","simctl","delete",device],timeout=90,check=True)
+          if get() is not None:
+              raise RuntimeError("Required UI test simulator was not deleted")
           PY
           fi

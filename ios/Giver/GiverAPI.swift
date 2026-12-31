@@ -343,6 +343,14 @@ struct Post: Decodable, Identifiable {
     let reactionCounts: [String:Int]?
     let createdAt, mediaKind, reaction, province, replyToId: String?
     var reactionSnapshot: PostReactionSnapshot { .init(selection:reaction,total:likeCount,counts:reactionCounts) }
+    // A permalink is an opaque canonical post ID, never text, provider URL,
+    // account details, session token or a grant of access. Server /p/:id
+    // independently requires the recipient's current authorized session.
+    var canonicalPermalink: String? {
+        guard hidden == false, removed == false, let piiFlags, piiFlags.isEmpty,
+              mediaReviewState == .ordinary, let uuid = UUID(uuidString:id) else { return nil }
+        return "https://joingiver.ca/p/" + uuid.uuidString.lowercased()
+    }
     let editedAt, editUntil: String?
     func canRepairPublicLink(viewerID: String) -> Bool {
         viewerID == author.id && hidden != true && removed != true && UUID(uuidString:id) != nil &&

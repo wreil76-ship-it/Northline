@@ -140,7 +140,8 @@ final class IPadLayoutUITests: XCTestCase {
 
         let videos = launch(["--giver-preview-social-video"], orientation: .portrait)
         let load = videos.buttons["social-video-load"].firstMatch
-        XCTAssertTrue(load.waitForExistence(timeout: 20))
+        // Rotating and relaunching a fresh WebKit fixture on Intel can delay app readiness.
+        XCTAssertTrue(load.waitForExistence(timeout: 75))
         XCTAssertFalse(videos.webViews.staticTexts["Synthetic provider embed (no remote video)"].exists)
         takeVisible(load, in: videos)
         XCTAssertTrue(videos.webViews.staticTexts["Synthetic provider embed (no remote video)"].waitForExistence(timeout: 15))
@@ -156,12 +157,19 @@ final class IPadLayoutUITests: XCTestCase {
 
     @MainActor func testAccessibilityTextRetainsCompactNavigation() {
         let app = launch(["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"])
+        // Intel simulator cold starts can take longer to establish an AX
+        // snapshot. Wait for actual foreground and compact navigation before
+        // looking for the scrollable composer; keep every layout assertion.
+        XCTAssertTrue(app.wait(for:.runningForeground,timeout:60))
+        let home=app.buttons["Home"].firstMatch
+        XCTAssertTrue(home.waitForExistence(timeout:75))
+        XCTAssertTrue(app.buttons["Your profile"].waitForExistence(timeout:45))
         let composer = app.buttons["open-public-composer"].firstMatch
-        XCTAssertTrue(composer.waitForExistence(timeout: 20))
+        XCTAssertTrue(composer.waitForExistence(timeout:60))
         XCTAssertFalse(app.staticTexts["tablet-navigation-heading"].exists)
-        XCTAssertTrue(app.buttons["Home"].firstMatch.exists)
+        XCTAssertTrue(home.exists)
         XCTAssertTrue(app.buttons["Your profile"].exists)
         takeVisible(app.buttons["Search"].firstMatch, in: app)
-        XCTAssertTrue(app.navigationBars["Search"].waitForExistence(timeout: 15))
+        XCTAssertTrue(app.navigationBars["Search"].waitForExistence(timeout:30))
     }
 }

@@ -36,6 +36,7 @@ import CoreTransferable
                 activeYouTubeCard = nil
                 activeSocialVideoCard = nil
                 activeAppleMusicCard = nil
+                jukeboxReplyChromeOwner = nil
                 socialVideoConsent = member.flatMap { current in
                     current.agePolicy?.restricted == true ? nil : UserDefaults.standard.object(forKey: "giver-external-video-v1:" + current.id) as? Bool
                 } ?? false
@@ -67,6 +68,15 @@ import CoreTransferable
     @Published private(set) var youtubeAutoplayConsent = false
     @Published var activeSocialVideoCard: UUID?
     @Published var activeAppleMusicCard: UUID?
+    // Transient, room-owned presentation state. Never stored or transmitted.
+    @Published private(set) var jukeboxReplyChromeOwner: UUID?
+    func beginJukeboxReplyChrome(owner:UUID,memberID:String) {
+        guard member?.id == memberID,member?.agePolicy?.restricted != true else{return}
+        if jukeboxReplyChromeOwner != owner {jukeboxReplyChromeOwner=owner}
+    }
+    func endJukeboxReplyChrome(owner:UUID) {
+        if jukeboxReplyChromeOwner == owner {jukeboxReplyChromeOwner=nil}
+    }
     @Published private(set) var socialVideoConsent = false
     @Published private(set) var tikTokVideoConsent = false
 
@@ -637,8 +647,14 @@ struct GiverHome: View {
             }
         }
     }
+    private var compactJukeboxPhoneChrome: Bool {
+        phase == .active && model.jukeboxReplyChromeOwner != nil
+    }
     private var phoneHome: some View {
         VStack(spacing: 0) {
+            // The focused Jukebox editor needs the keyboard-safe viewport.
+            // Only hide sibling chrome; never move or re-create this NavigationStack.
+            if !compactJukeboxPhoneChrome {
             HStack(spacing: 8) {
                 if section != .home {
                     Button { section = .home } label: {
@@ -665,6 +681,7 @@ struct GiverHome: View {
             }.padding(.horizontal, 12).padding(.vertical, 5)
                 .background(GiverColors.panel)
             Divider().overlay(GiverColors.line)
+            }
             NavigationStack {
                 Group {
                     switch section {
@@ -688,6 +705,7 @@ struct GiverHome: View {
                     }
                 }.background(GiverColors.bg)
             }.id(section)
+            if !compactJukeboxPhoneChrome {
             Divider().overlay(GiverColors.line)
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 0) {
@@ -716,6 +734,8 @@ struct GiverHome: View {
                     }
                 }.padding(.horizontal, 4)
             }.background(GiverColors.panel)
+                .accessibilityIdentifier("giver-phone-bottom-chrome")
+            }
         }
     }
 
@@ -1213,7 +1233,7 @@ struct VideoAttachment: View {
     var body: some View {
         Group {
             if let player {
-                VideoPlayer(player: player).frame(height: 240)
+                VideoPlayer(player: player)
                     .clipShape(RoundedRectangle(cornerRadius: 12))
             } else {
                 Button {
@@ -1222,10 +1242,12 @@ struct VideoAttachment: View {
                     HStack {
                         Image(systemName: "play.circle.fill").font(.title2)
                         Text(failed ? "Retry video" : requested ? "Loading video…" : "Play video")
-                    }.padding(16).frame(maxWidth: .infinity).background(GiverColors.soft, in: RoundedRectangle(cornerRadius: 12))
+                    }.padding(16).frame(maxWidth: .infinity, maxHeight: .infinity).background(GiverColors.soft, in: RoundedRectangle(cornerRadius: 12))
                 }.buttonStyle(.plain).disabled(requested)
             }
         }
+        // Loading, playback, failure and cleanup use one bounded footprint.
+        .frame(height: 240)
         .task(id: requested) {
             guard requested else { return }
             do {
@@ -1260,6 +1282,49 @@ struct SelectedVideo: Transferable {
         }
     }
 }
+// Viewport-only data for one mounted feed and one return, never persisted.
+private struct FeedReturnPosition {
+    struct Candidate { let id: String; let offset: CGFloat }
+    let scope: String
+    let date: Date
+    let candidates: [Candidate]
+}
+private struct FeedRowFrames: PreferenceKey {
+    static var defaultValue: [String: CGRect] { [:] }
+    static func reduce(value: inout [String: CGRect], nextValue: () -> [String: CGRect]) {
+        value.merge(nextValue()) { _, new in new }
+    }
+}
+@MainActor private final class FeedViewport {
+    // Plain reference storage: scroll measurement does not invalidate the feed.
+    var frames: [String: CGRect] = [:]
+    weak var probe: UIView?
+    func adjust(by delta: CGFloat) -> Bool {
+        guard let probe, probe.window != nil, delta.isFinite else { return false }
+        var ancestor = probe.superview
+        while let view = ancestor {
+            if let scroll = view as? UIScrollView {
+                let lower = -scroll.adjustedContentInset.top
+                let upper = max(lower, scroll.contentSize.height - scroll.bounds.height + scroll.adjustedContentInset.bottom)
+                scroll.setContentOffset(CGPoint(x: scroll.contentOffset.x, y: min(upper, max(lower, scroll.contentOffset.y + delta))), animated: false)
+                return true
+            }
+            ancestor = view.superview
+        }
+        return false
+    }
+}
+private struct FeedViewportProbe: UIViewRepresentable {
+    let viewport: FeedViewport
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView()
+        view.isUserInteractionEnabled = false
+        view.accessibilityElementsHidden = true
+        viewport.probe = view
+        return view
+    }
+    func updateUIView(_ uiView: UIView, context: Context) { viewport.probe = uiView }
+}
 struct FeedScreen: View {
     @ObservedObject var model: AppModel
     let member: Member
@@ -1274,17 +1339,29 @@ struct FeedScreen: View {
     @State private var seen: [String: Double] = [:]
     private var seenKey: String { "giver-native-seen-" + member.id }
 
+    @State private var feedViewport = FeedViewport()
+    @State private var threadID: String?
+    @State private var returnPosition: FeedReturnPosition?
+    @State private var returnRevision = 0
+    private let feedSpace = "giver-home-feed-scroll"
+    private var scope: String { member.id + "|" + tab.rawValue + "|" + String(canadaOnly) }
+    private var returning: Bool { returnPosition != nil && threadID == nil }
+
     var body: some View {
+        GeometryReader { geometry in
+        ScrollViewReader { proxy in
         ScrollView {
             LazyVStack(spacing: 0) {
                 HStack {
                     Text("Home").font(.system(size: 22, weight: .semibold, design: .serif))
                     Spacer()
-                }.padding(.horizontal, 16).padding(.top, 14)
+                }.padding(.horizontal, 16).padding(.top, 14).id("giver-home-feed-top")
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
                         ForEach(FeedTab.allCases) { item in
                             Button { tab = item } label: { GiverPill(title: item.label, selected: tab == item) }.buttonStyle(.plain)
+                                .accessibilityIdentifier("feed-tab-" + item.rawValue)
+                                .accessibilityAddTraits(tab == item ? .isSelected : [])
                         }
                     }.padding(.horizontal, 16).padding(.vertical, 10)
                 }
@@ -1325,8 +1402,16 @@ struct FeedScreen: View {
                     Text(canadaOnly ? "No Canadian posts here yet. Switch to Anywhere to see more." : "The feed is quiet.").foregroundStyle(GiverColors.muted).padding(24)
                 }
                 ForEach(posts.filter { !model.deletedPostIDs.contains($0.id) }) { post in
-                    PostTile(model: model, member: member, post: post, autoplayOnHome: autoplayAllowed && !compose, didBlock: { author in
-                        hiddenAuthors.insert(author.id); posts.removeAll { $0.author.id == author.id }
+                    VStack(spacing: 0) {
+                        PostTile(model: model, member: member, post: post, autoplayOnHome: autoplayAllowed && !compose && threadID == nil && !returning,
+                                 onThreadRequested: { target in openThread(target, from: post.id, height: geometry.size.height) },
+                                 didBlock: { author in
+                            hiddenAuthors.insert(author.id); posts.removeAll { $0.author.id == author.id }
+                        }).id(returnRevision)
+                        Divider().overlay(GiverColors.line)
+                    }.id(post.id)
+                    .background(GeometryReader { row in
+                        Color.clear.preference(key: FeedRowFrames.self, value: [post.id: row.frame(in: .named(feedSpace))])
                     })
                     .task(id: tab) {
                         guard tab == .campfire else { return }
@@ -1335,33 +1420,110 @@ struct FeedScreen: View {
                         seen = Dictionary(uniqueKeysWithValues: seen.sorted { $0.value > $1.value }.prefix(250).map { ($0.key, $0.value) })
                         UserDefaults.standard.set(seen, forKey: seenKey)
                     }
-                    Divider().overlay(GiverColors.line)
                 }
-            }
-        }.background(GiverColors.bg)
+            }.background(FeedViewportProbe(viewport: feedViewport).allowsHitTesting(false))
+        }.coordinateSpace(name: feedSpace)
+        .onPreferenceChange(FeedRowFrames.self) { feedViewport.frames = $0 }
+        .accessibilityIdentifier("giver-home-feed-scroll")
+        .opacity(returning ? 0 : 1)
+        .allowsHitTesting(!returning)
+        .accessibilityHidden(returning)
+        .overlay { if returning { ProgressView("Returning to feed…").padding() } }
+        .background(GiverColors.bg)
         .toolbar(.hidden, for: .navigationBar)
-        .refreshable { await load() }
-        .task(id: tab.rawValue + String(canadaOnly)) { await load(clear: true) }
+        .navigationDestination(item: $threadID) { id in
+            ThreadScreen(model: model, member: member, id: id)
+        }
+        .refreshable { _ = await load() }
+        .task(id: scope + "|" + (threadID ?? "-")) {
+            guard threadID == nil else { return }
+            if let position = returnPosition, position.scope == scope {
+                await restore(position, proxy: proxy, height: geometry.size.height)
+            } else {
+                returnPosition = nil
+                _ = await load(clear: true)
+            }
+        }
         .onChange(of: model.deletedPostIDs) { _, ids in
             posts.removeAll { ids.contains($0.id) }
-            Task { await load() }
+            if returnPosition == nil { Task { await load() } }
         }
-        .onChange(of: model.muteRevision) { _, _ in Task { await load() } }
+        .onChange(of: model.muteRevision) { _, _ in if returnPosition == nil { Task { await load() } } }
         .sheet(isPresented: $compose) { ComposeScreen(model: model) { Task { await load() } } }
+        }
+        }
     }
-    private func load(clear: Bool = false) async {
-        generation += 1; let request = generation; let selection = tab
+    private func allowedAnchorIDs() -> Set<String> {
+        Set(posts.filter { $0.hidden != true && $0.removed != true &&
+            !model.deletedPostIDs.contains($0.id) && !model.blockedProfileIDs.contains($0.author.id) }.map(\.id))
+    }
+    private func openThread(_ id: String, from rowID: String, height: CGFloat) {
+        guard threadID == nil, returnPosition == nil, model.member?.id == member.id, UUID(uuidString: id) != nil else { return }
+        let allowed = allowedAnchorIDs()
+        let visible = feedViewport.frames.filter { id, rect in
+            allowed.contains(id) && rect.minY.isFinite && rect.height > 0 && rect.maxY > 0 && rect.minY < height
+        }.sorted { lhs, rhs in
+            if lhs.key == rowID { return rhs.key != rowID }
+            if rhs.key == rowID { return false }
+            return lhs.value.minY < rhs.value.minY
+        }
+        returnPosition = FeedReturnPosition(scope: scope, date: Date(),
+            candidates: visible.prefix(8).map { .init(id: $0.key, offset: $0.value.minY) })
+        threadID = id
+    }
+    private func restore(_ position: FeedReturnPosition, proxy: ScrollViewProxy, height: CGFloat) async {
+        let expectedScope = scope
+        guard position.scope == expectedScope, model.member?.id == member.id else { posts = []; returnPosition = nil; return }
+        // Keep the scroll hierarchy mounted, but don't expose old rows on Back.
+        // Never reveal stale feed data when fresh authorization/content fails.
+        guard await load() else {
+            if !Task.isCancelled, expectedScope == scope { posts = []; returnPosition = nil }
+            return
+        }
+        guard !Task.isCancelled, threadID == nil, expectedScope == scope, model.member?.id == member.id else { return }
+        returnRevision += 1 // reinitialize card content, not outer stable post IDs
+        defer { if !Task.isCancelled, expectedScope == scope, threadID == nil { returnPosition = nil } }
+        let age = Date().timeIntervalSince(position.date)
+        guard age >= 0, age <= 1800, height.isFinite, height > 0 else {
+            proxy.scrollTo("giver-home-feed-top", anchor: .top); return
+        }
+        let allowed = allowedAnchorIDs()
+        guard let anchor = position.candidates.first(where: { allowed.contains($0.id) }) else {
+            proxy.scrollTo("giver-home-feed-top", anchor: .top); return
+        }
+        do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
+        guard expectedScope == scope, threadID == nil, model.member?.id == member.id else { return }
+        if let frame = feedViewport.frames[anchor.id], abs(frame.minY - anchor.offset) <= 2 { return }
+        proxy.scrollTo(anchor.id, anchor: .top)
+        for _ in 0..<4 {
+            do { try await Task.sleep(for: .milliseconds(90)) } catch { return }
+            guard expectedScope == scope, threadID == nil, model.member?.id == member.id else { return }
+            guard let frame = feedViewport.frames[anchor.id] else { continue }
+            let delta = frame.minY - anchor.offset
+            if abs(delta) <= 2 { return }
+            if !feedViewport.adjust(by: delta) {
+                // Public SwiftUI alignment fallback if the native probe is
+                // unavailable. Never retain a global scroll view reference.
+                let available = height - frame.height
+                if abs(available) > 1 { proxy.scrollTo(anchor.id, anchor: UnitPoint(x: 0.5, y: min(2, max(-2, anchor.offset / available)))) }
+                return
+            }
+        }
+    }
+    @discardableResult private func load(clear: Bool = false) async -> Bool {
+        generation += 1; let request = generation; let selection = tab; let requestedScope = scope
         if clear { posts = [] }
         loading = true; defer { if request == generation { loading = false } }
         do {
             let result = try await model.api.feed(selection, canadaOnly: canadaOnly)
-            guard !Task.isCancelled, request == generation else { return }
+            guard !Task.isCancelled, request == generation, requestedScope == scope, model.member?.id == member.id else { return false }
             var ids = Set<String>()
-            let visible = result.filter { $0.replyToId == nil && !hiddenAuthors.contains($0.author.id) && !model.deletedPostIDs.contains($0.id) && ids.insert($0.id).inserted }
+            let visible = result.filter { $0.replyToId == nil && !hiddenAuthors.contains($0.author.id) && !model.blockedProfileIDs.contains($0.author.id) && !model.deletedPostIDs.contains($0.id) && ids.insert($0.id).inserted }
             let now = Date().timeIntervalSince1970
             seen = (UserDefaults.standard.dictionary(forKey: seenKey) as? [String: Double] ?? seen).filter { $0.value > now - 604800 && $0.value <= now }
             posts = selection == .campfire ? orderCampfire(visible, seen: Set(seen.keys)) : visible
-        } catch { if request == generation { model.present(error) } }
+            return true
+        } catch { if request == generation, !Task.isCancelled { model.present(error) }; return false }
     }
 }
 struct MediaReviewNotice: View {
@@ -1449,13 +1611,17 @@ struct PostTile: View {
     @State private var post: Post
     var didBlock: (Member) -> Void
     var didReply: () -> Void
+    var onReplyRequested: (() -> Void)?
+    var onThreadRequested: ((String) -> Void)?
     init(model: AppModel, member: Member, post: Post, autoplayOnHome: Bool = false, replyInitiallyOpen:Bool = false,
+         onReplyRequested: (() -> Void)? = nil, onThreadRequested: ((String) -> Void)? = nil,
          didBlock: @escaping (Member) -> Void = { _ in }, didReply: @escaping () -> Void = {}) {
         self.model = model; self.member = member; sourcePost = post
         self.autoplayOnHome = autoplayOnHome
         _post = State(initialValue: post)
         _replying = State(initialValue:replyInitiallyOpen)
-        self.didBlock = didBlock; self.didReply = didReply
+        self.didBlock = didBlock; self.didReply = didReply; self.onReplyRequested = onReplyRequested
+        self.onThreadRequested = onThreadRequested
     }
     @State private var replying = false
     @State private var replyIncrement = 0
@@ -1478,6 +1644,14 @@ struct PostTile: View {
                 post = sourcePost // refresh server-confirmed selection and totals without replacing the feed
             }
         }
+    }
+    private var openOriginalLabel: some View {
+        Label("Open original", systemImage: "arrow.up.right")
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(GiverColors.accent)
+            .padding(.vertical, 8)
+            .frame(minHeight: 44, alignment: .leading)
+            .contentShape(Rectangle())
     }
     private var tile: some View {
         HStack(alignment: .top, spacing: 11) {
@@ -1510,9 +1684,16 @@ struct PostTile: View {
                         }.buttonStyle(.plain).disabled(busy || follow != nil)
                     }
                     Spacer(minLength: 0)
-                    NavigationLink { AnyView(ThreadScreen(model: model, member: member, id: post.id, initialPost: post)) } label: {
-                        Text("Open").font(.caption).foregroundStyle(GiverColors.muted)
+                    Group {
+                        if let onThreadRequested {
+                            Button { onThreadRequested(post.id) } label: { Text("Open").font(.caption).foregroundStyle(GiverColors.muted) }
+                        } else {
+                            NavigationLink { AnyView(ThreadScreen(model: model, member: member, id: post.id, initialPost: post)) } label: {
+                                Text("Open").font(.caption).foregroundStyle(GiverColors.muted)
+                            }
+                        }
                     }.buttonStyle(.plain)
+                        .accessibilityIdentifier("open-post-" + post.id)
                 }
                 Text("@" + post.author.handle + (post.province.map { " · " + $0 } ?? ""))
                     .font(.caption).foregroundStyle(GiverColors.muted)
@@ -1554,7 +1735,7 @@ struct PostTile: View {
                             if ids.count == 1 { PhotoAttachment(api: model.api, id: ids[0]) }
                             else { PhotoGallery(model:model,ids:ids,sourcePostID:post.id) }
                         } else if post.photoIds?.isEmpty != false, let id = post.permittedMediaID(viewerID: member.id) {
-                            if post.mediaKind == "video" { VideoAttachment(api: model.api, id: id) }
+                            if post.mediaKind == "video" { VideoAttachment(api: model.api, id: id).id(member.id + ":" + post.id + ":" + id) }
                             else { PhotoAttachment(api: model.api, id: id) }
                         }
                     }
@@ -1590,21 +1771,18 @@ struct PostTile: View {
                                             if ids.count == 1 { PhotoAttachment(api: model.api, id: ids[0]) }
                                             else { PhotoGallery(model:model,ids:ids,sourcePostID:quoted.id) }
                                         } else if quoted.photoIds?.isEmpty != false, let id = previewID {
-                                            if quoted.mediaKind == "video" { VideoAttachment(api: model.api, id: id) }
+                                            if quoted.mediaKind == "video" { VideoAttachment(api: model.api, id: id).id(member.id + ":" + quoted.id + ":" + id) }
                                             else { PhotoAttachment(api: model.api, id: id) }
                                         }
                                     }
                                     if let originalID = post.originalQuoteNavigationID,
                                        !model.deletedPostIDs.contains(originalID) {
-                                        NavigationLink {
-                                            AnyView(ThreadScreen(model: model, member: member, id: originalID))
-                                        } label: {
-                                            Label("Open original", systemImage: "arrow.up.right")
-                                                .font(.caption.weight(.semibold))
-                                                .foregroundStyle(GiverColors.accent)
-                                                .padding(.vertical, 8)
-                                                .frame(minHeight: 44, alignment: .leading)
-                                                .contentShape(Rectangle())
+                                        Group {
+                                            if let onThreadRequested {
+                                                Button { onThreadRequested(originalID) } label: { openOriginalLabel }
+                                            } else {
+                                                NavigationLink { AnyView(ThreadScreen(model: model, member: member, id: originalID)) } label: { openOriginalLabel }
+                                            }
                                         }.buttonStyle(.plain)
                                             .accessibilityHint("Opens the original post and conversation")
                                     }
@@ -1643,7 +1821,10 @@ struct PostTile: View {
                             Label(String(post.boostCount ?? 0), systemImage: "arrow.2.squarepath")
                                 .foregroundStyle(post.boosted == true ? GiverColors.accent : GiverColors.muted)
                         }
-                        Button { replying = true; replySent = false } label: {
+                        Button {
+                            if let onReplyRequested { onReplyRequested() }
+                            else { replying = true; replySent = false }
+                        } label: {
                             Label("Reply \(post.replyCount + replyIncrement)", systemImage: "bubble")
                         }.disabled(post.hidden == true || post.removed == true).accessibilityLabel("Reply")
                         Button { update("bookmark") } label: { Image(systemName: post.bookmarked == true ? "bookmark.fill" : "bookmark") }
@@ -1659,6 +1840,12 @@ struct PostTile: View {
                     if post.canSuggestNote == true && post.hidden != true {
                         Button("Suggest a Context Note") { suggest = true }
                             .font(.caption).buttonStyle(.plain).foregroundStyle(GiverColors.accent).padding(.vertical, 6)
+                    }
+                    if let permalink = post.canonicalPermalink, model.member?.id == member.id {
+                        CopyPostLinkButton(postID: post.id, link: permalink, canCopy: {
+                            model.member?.id == member.id && !model.deletedPostIDs.contains(post.id) &&
+                            !model.blockedProfileIDs.contains(post.author.id) && post.canonicalPermalink == permalink
+                        })
                     }
                     HStack {
                         Button("Quote") { quote = true }.disabled(post.removed == true)
@@ -1780,6 +1967,8 @@ struct ComposeScreen: View {
     var cabinId: String? = nil
     var cabinName: String? = nil
     var inlineCancel: (() -> Void)? = nil
+    var onEditorFocusChange: ((Bool) -> Void)? = nil
+    var dismissKeyboardRequest: UUID? = nil
     let didPublish: () -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var bodyText = ""
@@ -1878,7 +2067,8 @@ struct ComposeScreen: View {
                     }
                     MentionTextEditor(text: $bodyText, selection: $mentionSelection,
                                       label: replyToId == nil ? "Post text" : "Reply text", enabled: !waiting,
-                                      showsDoneAccessory: inlineCancel != nil)
+                                      showsDoneAccessory: inlineCancel != nil,
+                                      onFocusChange:onEditorFocusChange,dismissKeyboardRequest:dismissKeyboardRequest)
                         .frame(height: inlineCancel == nil ? 125 : 94)
                         .padding(8).overlay(RoundedRectangle(cornerRadius: 12).stroke(GiverColors.line))
                     if !mentionQuery.isEmpty, mentionResultQuery == mentionQuery, !mentionPeople.isEmpty {
@@ -2302,9 +2492,15 @@ struct JukeboxScreen: View {
     @State private var status: String?
     @State private var activeAppleKey:String?
     @State private var discussionID:String?
-    @State private var restoreTrackID:String?
+    @State private var revealDiscussionRequest = 0
+    @State private var revealEditorID:String?
     @State private var revealReplyID:String?
     @State private var playerToken=UUID()
+    @State private var focusedReplyEditor:UUID?
+    @State private var replyKeyboardDismissRequest:UUID?
+    @State private var keyboardLayoutSettling=false
+    @State private var keyboardLayoutTask:Task<Void,Never>?
+    @State private var playerLayoutWarning=false
     @State private var viewportSize:CGSize = .zero
     @State private var presenceTab=UUID().uuidString.lowercased()
     @State private var presenceSequence=0
@@ -2315,22 +2511,56 @@ struct JukeboxScreen: View {
     }
     private var serverTime: Date { parsePostDate(data?.serverTime) ?? Date() }
     private var activeTrack:JukeboxTrack? { tracks.first{$0.appleKey == activeAppleKey && $0.appleEmbed != nil} }
+    private var activeDiscussionTrack:JukeboxTrack? { tracks.first { $0.id == discussionID && $0.validDiscussionTrack } }
     private var canPinPlayer:Bool { viewportSize.width >= 245 && viewportSize.height >= 285 }
+    // Starting a player still needs the original full-size gate. A loaded
+    // player may briefly use a compact visible surface as the keyboard opens,
+    // retaining the same WebKit identity, native controls and original 150pt
+    // minimum provider surface. No clipped mini-player or offscreen continuation.
+    // Truly undersized windows still close the player, not the reply discussion.
+    private var canKeepPinnedPlayer:Bool { viewportSize.width >= 245 && viewportSize.height >= 265 }
+    // Even during keyboard animation, never intentionally retain a player
+    // if there is no room for its 150pt surface and native control row.
+    private var canTransitionVisiblePlayer:Bool { viewportSize.width >= 245 && viewportSize.height >= 230 }
+    private var compactReplyChrome:Bool {
+        UIDevice.current.userInterfaceIdiom == .phone && model.jukeboxReplyChromeOwner == playerToken
+    }
     var body: some View {
         GeometryReader { viewport in
             VStack(spacing:0) {
-                if let track=activeTrack,let embed=track.appleEmbed,canPinPlayer,model.activeAppleMusicCard == playerToken {
-                    AppleMusicPinnedView(embed:embed,title:track.title,height:max(150,min(200,viewport.size.height-135)),close:closeApple)
+                if let track=activeTrack,let embed=track.appleEmbed,(canKeepPinnedPlayer || (keyboardLayoutSettling && canTransitionVisiblePlayer)),model.activeAppleMusicCard == playerToken {
+                    AppleMusicPinnedView(embed:embed,title:track.title,height:max(150,min(200,viewport.size.height-195)),close:closeApple,
+                                         doneTyping:compactReplyChrome && focusedReplyEditor != nil ? dismissFocusedReplyKeyboard : nil)
                         .id(track.appleKey)
                     Divider()
                 }
+                if activeAppleKey == nil && compactReplyChrome && focusedReplyEditor != nil {
+                    HStack {
+                        Spacer()
+                        Button("Done typing",action:dismissFocusedReplyKeyboard)
+                            .frame(minWidth:44,minHeight:44).contentShape(Rectangle())
+                            .accessibilityIdentifier("jukebox-done-typing")
+                    }.padding(.horizontal,8)
+                }
+                if playerLayoutWarning {
+                    Text("Not enough room to keep the player visible. Your reply is still here. Finish typing, then choose Load Apple Music player again.")
+                        .font(.caption).foregroundStyle(GiverColors.muted).padding(.horizontal,12)
+                        .accessibilityIdentifier("jukebox-player-too-small")
+                }
                 ScrollViewReader { proxy in
                     roomScroll
-                        .onChange(of:activeAppleKey) { old,new in
+                        .onChange(of:revealDiscussionRequest) { _,_ in
                             Task { @MainActor in
                                 await Task.yield()
-                                if new != nil { proxy.scrollTo("jukebox-active-discussion",anchor:.top) }
-                                else if old != nil, let restoreTrackID { proxy.scrollTo("jukebox-track-" + restoreTrackID,anchor:.top); self.restoreTrackID=nil }
+                                if discussionID != nil { proxy.scrollTo("jukebox-active-discussion",anchor:.top) }
+                            }
+                        }
+                        .onChange(of:revealEditorID) { _,id in
+                            guard let id else{return}
+                            Task { @MainActor in
+                                await Task.yield()
+                                if discussionID == id { proxy.scrollTo("jukebox-editor-" + id,anchor:.top) }
+                                if revealEditorID == id {revealEditorID=nil}
                             }
                         }
                         .onChange(of:revealReplyID) { _,id in
@@ -2346,10 +2576,15 @@ struct JukeboxScreen: View {
             .onAppear { viewportSize=viewport.size }
             .onChange(of:viewport.size) { _,size in
                 viewportSize=size
-                if activeAppleKey != nil && !canPinPlayer { closeApple();status="The screen is too small to keep the player visible. Close the keyboard or rotate and load it again." }
+                #if DEBUG
+                if ProcessInfo.processInfo.arguments.contains("--giver-preview-jukebox-apple") {
+                    print("SYNTHETIC JUKEBOX VIEWPORT: \(Int(size.width))x\(Int(size.height)) compact=\(compactReplyChrome) selected=\(activeAppleKey != nil) settling=\(keyboardLayoutSettling)")
+                }
+                #endif
+                if activeAppleKey != nil && !canKeepPinnedPlayer && (!keyboardLayoutSettling || !canTransitionVisiblePlayer) {stopPlayerForSmallViewport()}
             }
         }.background(GiverColors.bg).navigationTitle("🎵 The Jukebox").navigationBarTitleDisplayMode(.inline)
-            .toolbar(.visible,for:.navigationBar)
+            .toolbar(compactReplyChrome ? .hidden : .visible,for:.navigationBar)
             .onAppear { roomVisible=true }
             .task(id:phase) {
                 guard phase == .active,model.member?.id == member.id else{return}
@@ -2360,23 +2595,27 @@ struct JukeboxScreen: View {
                     sendPresence(.heartbeat);await load()
                 }
             }
-            .onChange(of:phase) { _,value in if value != .active { closeApple();sendPresence(.leave) } }
+            .onChange(of:phase) { _,value in if value != .active { closeApple();endReplyLayout();discussionID=nil;sendPresence(.leave) } }
             .onChange(of:model.activeAppleMusicCard) { _,value in if value != playerToken && activeAppleKey != nil { closeApple() } }
-            .onChange(of:model.member?.id) { _,_ in closeApple();activeCount=nil;presenceTab=UUID().uuidString.lowercased();presenceSequence=0 }
-            .onChange(of:model.member?.agePolicy?.access) { _,_ in closeApple();activeCount=nil;presenceTab=UUID().uuidString.lowercased();presenceSequence=0 }
+            .onChange(of:model.member?.id) { _,_ in closeApple();endReplyLayout();discussionID=nil;activeCount=nil;presenceTab=UUID().uuidString.lowercased();presenceSequence=0 }
+            .onChange(of:model.member?.agePolicy?.access) { _,_ in closeApple();endReplyLayout();discussionID=nil;activeCount=nil;presenceTab=UUID().uuidString.lowercased();presenceSequence=0 }
             .onChange(of:model.deletedPostIDs) { _,_ in revalidateSelection() }
-            .onChange(of:model.muteRevision) { _,_ in data=nil;closeApple();discussionID=nil;Task{await load()} }
-            .onDisappear { roomVisible=false;closeApple();sendPresence(.leave) }
+            .onChange(of:model.muteRevision) { _,_ in data=nil;closeApple();endReplyLayout();discussionID=nil;Task{await load()} }
+            .onDisappear { roomVisible=false;closeApple();endReplyLayout();discussionID=nil;sendPresence(.leave) }
     }
     private var roomScroll:some View {
         ScrollView {
-            LazyVStack(alignment:.leading,spacing:12) {
-                if let track=activeTrack,model.activeAppleMusicCard == playerToken {
+            // The selected discussion is one stable, non-lazy child. It does
+            // not move between cards when the player closes or the keyboard
+            // changes the available height. Only the separate queue is lazy.
+            VStack(alignment:.leading,spacing:12) {
+                if let track=activeDiscussionTrack {
                     presenceBadge
                     discussion(track).id("jukebox-active-discussion")
                 }
+                LazyVStack(alignment:.leading,spacing:12) {
                 Text("Share a song, discover an artist, take turns and talk music. Choose to load an individual Apple Music player, or open songs on their own music service. Nothing plays automatically or in sync with the queue. Giv’er doesn’t stream or store audio.").font(.footnote).foregroundStyle(GiverColors.muted)
-                if activeAppleKey == nil {presenceBadge}
+                if activeDiscussionTrack == nil {presenceBadge}
                 Text("Five-minute feature slots · One turn per member · No repeats for three hours").font(.caption).foregroundStyle(GiverColors.muted)
                 if let issue { Text(issue).foregroundStyle(GiverColors.warning) }
                 if let status { Text(status).foregroundStyle(GiverColors.accent) }
@@ -2396,8 +2635,15 @@ struct JukeboxScreen: View {
                     ForEach(past) { card($0) }
                 } else if issue == nil { ProgressView("Loading the Jukebox…") }
                 Button("Refresh") { Task { await load() } }.disabled(busy)
+                }
             }.padding(16)
-        }.scrollDismissesKeyboard(.interactively).refreshable {await load()}
+        }.accessibilityIdentifier("jukebox-discussion-scroll")
+            // A reply with the phone's scoped Done control remains editable
+            // while the room scrolls or refreshes; no scroll-driven dismissal
+            // of that actual focused keyboard. Explicit Done, system focus
+            // changes, account/route closures and tablet behavior stay intact.
+            .scrollDismissesKeyboard(compactReplyChrome && focusedReplyEditor != nil ? .never : .interactively)
+            .refreshable {await load()}
     }
     private var presenceBadge:some View {
         VStack(alignment:.leading,spacing:2) {
@@ -2428,27 +2674,101 @@ struct JukeboxScreen: View {
         guard roomVisible,phase == .active,model.member?.id == member.id,model.member?.agePolicy?.restricted != true,
               track.appleEmbed != nil,tracks.contains(where:{$0.appleKey == track.appleKey && $0.appleEmbed != nil}) else{return}
         guard canPinPlayer else{status="The screen is too small to keep the player visible. Close the keyboard or rotate and load it again.";return}
-        if activeAppleKey == nil {restoreTrackID=track.id}
+        playerLayoutWarning=false
         model.activeAppleMusicCard=playerToken
         model.activeSocialVideoCard=nil;model.activeYouTubeCard=nil
         activeAppleKey=track.appleKey
+        if track.validDiscussionTrack { openDiscussion(track) }
+    }
+    private func openDiscussion(_ track:JukeboxTrack) {
+        guard roomVisible,phase == .active,model.member?.id == member.id,model.member?.agePolicy?.restricted != true,
+              tracks.contains(where:{$0.id == track.id && $0.validDiscussionTrack}) else{return}
+        discussionID=track.id
+        revealDiscussionRequest += 1
     }
     private func closeApple() {
         activeAppleKey=nil
         if model.activeAppleMusicCard == playerToken {model.activeAppleMusicCard=nil}
     }
+    private func stopPlayerForSmallViewport() {
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("--giver-preview-jukebox-apple") {
+            print("SYNTHETIC JUKEBOX VIEWPORT FALLBACK: \(Int(viewportSize.width))x\(Int(viewportSize.height))")
+        }
+        #endif
+        closeApple()
+        playerLayoutWarning=true
+    }
+    private func beginKeyboardLayoutTransition() {
+        // UIKit keyboard + SwiftUI toolbar changes animate through intermediate
+        // geometry. Retain the already-visible player in its same view slot,
+        // never start or reload it. If the settled viewport cannot fit the
+        // original surface, stop within this bounded one-shot interval.
+        keyboardLayoutTask?.cancel()
+        keyboardLayoutSettling=true
+        keyboardLayoutTask=Task { @MainActor in
+            do {try await Task.sleep(for:.milliseconds(700))}catch{return}
+            keyboardLayoutSettling=false
+            keyboardLayoutTask=nil
+            guard roomVisible,phase == .active,model.member?.id == member.id else{return}
+            if activeAppleKey != nil && !canKeepPinnedPlayer {stopPlayerForSmallViewport()}
+        }
+    }
+    private func dismissFocusedReplyKeyboard() {
+        guard roomVisible,phase == .active,model.member?.id == member.id,
+              model.member?.agePolicy?.restricted != true,compactReplyChrome,focusedReplyEditor != nil else{return}
+        replyKeyboardDismissRequest=UUID()
+    }
+    private func replyFocusChanged(editor:UUID,focused:Bool) {
+        #if DEBUG
+        traceSyntheticJukeboxLifecycle("room focus callback focused=\(focused) matchesCurrent=\(focusedReplyEditor == editor) playerSelected=\(activeAppleKey != nil)")
+        #endif
+        guard UIDevice.current.userInterfaceIdiom == .phone else{return}
+        if focused {
+            guard roomVisible,phase == .active,model.member?.id == member.id,
+                  model.member?.agePolicy?.restricted != true,
+                  activeAppleKey != nil || playerLayoutWarning,
+                  focusedReplyEditor != editor else{return}
+            focusedReplyEditor=editor
+            replyKeyboardDismissRequest=nil
+            beginKeyboardLayoutTransition()
+            model.beginJukeboxReplyChrome(owner:playerToken,memberID:member.id)
+        } else {
+            guard focusedReplyEditor == editor else{return}
+            focusedReplyEditor=nil
+            replyKeyboardDismissRequest=nil
+            beginKeyboardLayoutTransition()
+            model.endJukeboxReplyChrome(owner:playerToken)
+        }
+    }
+    private func endReplyLayout() {
+        #if DEBUG
+        traceSyntheticJukeboxLifecycle("room explicit layout teardown focusPresent=\(focusedReplyEditor != nil)")
+        #endif
+        focusedReplyEditor=nil
+        replyKeyboardDismissRequest=nil
+        keyboardLayoutTask?.cancel();keyboardLayoutTask=nil
+        keyboardLayoutSettling=false;playerLayoutWarning=false
+        model.endJukeboxReplyChrome(owner:playerToken)
+    }
     private func revalidateSelection() {
         if activeAppleKey != nil && activeTrack == nil {closeApple()}
-        if let discussionID,!tracks.contains(where:{$0.id == discussionID && $0.validDiscussionTrack}) {self.discussionID=nil}
+        if let discussionID,!tracks.contains(where:{$0.id == discussionID && $0.validDiscussionTrack}) {self.discussionID=nil;endReplyLayout()}
     }
     private func discussion(_ track:JukeboxTrack)->some View {
-        JukeboxTrackDiscussion(model:model,member:member,track:track,onOwnReply:{id in
+        JukeboxTrackDiscussion(model:model,member:member,track:track,focusedReplyEditor:focusedReplyEditor,
+                               keyboardDismissRequest:replyKeyboardDismissRequest,onReplyFocusChanged:{id,focused in
+            replyFocusChanged(editor:id,focused:focused)
+        },onRevealEditor:{
+            guard roomVisible,phase == .active,discussionID == track.id else{return}
+            revealEditorID=track.id
+        },onOwnReply:{id in
             guard roomVisible,phase == .active else{return}
             revealReplyID=id
         },onBlocked:{author in
             hiddenAuthors.insert(author.id);revalidateSelection();Task{await load()}
         },onUnavailable:{
-            if discussionID == track.id {discussionID=nil}
+            if discussionID == track.id {discussionID=nil;endReplyLayout()}
             if activeAppleKey == track.appleKey {closeApple()}
             status="This track discussion is no longer available."
         }).id(track.id)
@@ -2485,10 +2805,10 @@ struct JukeboxScreen: View {
                     .accessibilityIdentifier("load-apple-music-player")
             }
             if activeAppleKey == track.appleKey {Text("Selected in the pinned player above.").font(.caption).foregroundStyle(GiverColors.muted)}
-            else if activeAppleKey == nil,discussionID == track.id {discussion(track)}
+            else if discussionID == track.id { Text("Discussion open above.").font(.caption).foregroundStyle(GiverColors.muted) }
             else {
                 if activeAppleKey == nil,track.validDiscussionTrack {
-                    Button("Discuss song here") {discussionID=track.id}.buttonStyle(.bordered)
+                    Button("Discuss song here") {openDiscussion(track)}.buttonStyle(.bordered)
                         .accessibilityIdentifier("discuss-jukebox-song")
                 }
                 PostTile(model:model,member:member,post:track.post,didBlock:{author in
@@ -2500,10 +2820,16 @@ struct JukeboxScreen: View {
     }
     private func load() async {
         let request=UUID();requestID=request
+        #if DEBUG
+        traceSyntheticJukeboxLifecycle("room refresh begin focusPresent=\(focusedReplyEditor != nil)")
+        #endif
         do {
             let r=try await model.api.jukebox()
             guard !Task.isCancelled,requestID==request,model.member?.id==member.id,phase == .active else{return}
             data=r;issue=nil;revalidateSelection()
+            #if DEBUG
+            traceSyntheticJukeboxLifecycle("room refresh accepted focusPresent=\(focusedReplyEditor != nil)")
+            #endif
         } catch {
             guard !Task.isCancelled,requestID==request,model.member?.id==member.id else{return}
             data=nil;closeApple();discussionID=nil
@@ -2537,6 +2863,10 @@ private struct JukeboxTrackDiscussion:View {
     @ObservedObject var model:AppModel
     let member:Member
     let track:JukeboxTrack
+    let focusedReplyEditor:UUID?
+    let keyboardDismissRequest:UUID?
+    let onReplyFocusChanged:(UUID,Bool)->Void
+    let onRevealEditor:()->Void
     let onOwnReply:(String)->Void
     let onBlocked:(Member)->Void
     let onUnavailable:()->Void
@@ -2545,12 +2875,35 @@ private struct JukeboxTrackDiscussion:View {
     @State private var issue:String?
     @State private var requestID=UUID()
     @State private var replyIDsBeforeOwnPost:Set<String>?
+    @State private var showingReply=false
+    @State private var replyFocusID=UUID()
     var body:some View {
         VStack(alignment:.leading,spacing:8) {
             Text("Discuss this song").font(.headline).accessibilityIdentifier("jukebox-discussion-title")
             Text(track.title + " · Replies stay with this track in the Music Cabin.").font(.caption).foregroundStyle(GiverColors.muted)
             if let thread {
-                PostTile(model:model,member:member,post:thread.post,replyInitiallyOpen:true,didBlock:{author in onBlocked(author);onUnavailable()},didReply:{
+                if canWriteReply(thread.post) {
+                    Button {
+                        openReply(thread.post)
+                    } label: {
+                        Label("Write a reply",systemImage:"bubble.left").frame(minHeight:44)
+                    }.buttonStyle(.borderedProminent)
+                        .accessibilityIdentifier("jukebox-write-reply-" + track.id)
+                        .accessibilityHint("Reveals the editor for this song")
+                    if showingReply {
+                        let editorID=replyFocusID
+                        ComposeScreen(model:model,replyToId:thread.post.id,inlineCancel:{
+                            onReplyFocusChanged(editorID,false);showingReply=false
+                        },onEditorFocusChange:{focused in onReplyFocusChanged(editorID,focused)},
+                                      dismissKeyboardRequest:focusedReplyEditor == editorID ? keyboardDismissRequest : nil) {
+                            onReplyFocusChanged(editorID,false)
+                            replyIDsBeforeOwnPost=Set(thread.replies.map(\.id))
+                            showingReply=false
+                            Task{await refresh()}
+                        }.id("jukebox-editor-" + track.id)
+                    }
+                }
+                PostTile(model:model,member:member,post:thread.post,onReplyRequested:{openReply(thread.post)},didBlock:{author in onBlocked(author);onUnavailable()},didReply:{
                     replyIDsBeforeOwnPost=Set(thread.replies.map(\.id))
                     Task{await refresh()}
                 })
@@ -2573,11 +2926,29 @@ private struct JukeboxTrackDiscussion:View {
                 }
             }
             .onChange(of:model.deletedPostIDs) { _,ids in if ids.contains(track.id){onUnavailable()} }
-            .onDisappear{requestID=UUID();thread=nil;replyIDsBeforeOwnPost=nil}
+            .onDisappear{
+                onReplyFocusChanged(replyFocusID,false)
+                requestID=UUID();thread=nil;replyIDsBeforeOwnPost=nil;showingReply=false
+            }
+    }
+    private func canWriteReply(_ post:Post)->Bool {
+        model.member?.id == member.id && model.member?.agePolicy?.restricted != true && phase == .active &&
+        track.validDiscussionTrack && JukeboxDiscussionPolicy.matchesTrack(post,id:track.id) &&
+        post.hidden != true && post.removed != true && !model.deletedPostIDs.contains(post.id) &&
+        !model.blockedProfileIDs.contains(post.author.id)
+    }
+    private func openReply(_ post:Post) {
+        guard canWriteReply(post) else{return}
+        if !showingReply {replyFocusID=UUID()}
+        showingReply=true
+        onRevealEditor()
     }
     private func refresh() async {
         let request=UUID();requestID=request
         guard model.member?.id == member.id,phase == .active,track.validDiscussionTrack else{return}
+        #if DEBUG
+        traceSyntheticJukeboxLifecycle("discussion refresh begin editorFocused=\(focusedReplyEditor == replyFocusID)")
+        #endif
         do {
             let result=try await model.api.thread(track.id)
             guard !Task.isCancelled,requestID == request,model.member?.id == member.id,phase == .active else{return}
@@ -2585,6 +2956,9 @@ private struct JukeboxTrackDiscussion:View {
             let direct=JukeboxDiscussionPolicy.directReplies(result.replies,id:track.id)
             thread=ThreadResponse(post:result.post,parent:nil,replies:direct)
             issue=nil
+            #if DEBUG
+            traceSyntheticJukeboxLifecycle("discussion refresh accepted editorFocused=\(focusedReplyEditor == replyFocusID)")
+            #endif
             if let prior=replyIDsBeforeOwnPost,let ownReply=direct.last(where:{$0.author.id == member.id && !prior.contains($0.id)}) {
                 replyIDsBeforeOwnPost=nil
                 onOwnReply(ownReply.id)
@@ -3045,6 +3419,50 @@ struct MessagesScreen: View {
     guard !value.isEmpty else { return }
     UIPasteboard.general.setItems([[UTType.utf8PlainText.identifier: value]], options: [.localOnly: true])
     UIAccessibility.post(notification: .announcement, argument: "Copied")
+}
+
+// Explicit local-only clipboard action for a visible server-authorized post
+// or reply. No share sheet, remote request, clipboard read or access grant.
+private struct CopyPostLinkButton: View {
+    let postID: String
+    let link: String
+    let canCopy: () -> Bool
+    @State private var copied = false
+    #if DEBUG
+    @State private var verifiedSyntheticCopy = false
+    #endif
+    var body: some View {
+        Button {
+            guard canCopy() else { return }
+            copyVisibleText(link)
+            copied = true
+            #if DEBUG
+            // Read only our just-written synthetic URL in the isolated UI fixture.
+            // No production clipboard read or value displayed/logged.
+            if ProcessInfo.processInfo.arguments.contains("--giver-preview-feed-stability") {
+                verifiedSyntheticCopy = (UIPasteboard.general.string == link)
+            }
+            #endif
+        } label: {
+            ZStack(alignment: .leading) {
+                Label("Link copied", systemImage: "checkmark").hidden().accessibilityHidden(true)
+                Label(copied ? "Link copied" : "Copy link", systemImage: copied ? "checkmark" : "link")
+            }.font(.caption.weight(.semibold)).foregroundStyle(GiverColors.muted)
+                .frame(minWidth:44,minHeight:44,alignment:.leading)
+                .contentShape(Rectangle())
+        }.buttonStyle(.plain)
+            .accessibilityIdentifier("copy-post-link-" + postID)
+            .accessibilityLabel(copied ? "Link copied" : "Copy link")
+            .accessibilityHint("Copies the post address to this device. Viewers must still have access.")
+            #if DEBUG
+            .accessibilityValue(verifiedSyntheticCopy ? "Synthetic clipboard verified" : "")
+            #endif
+            .task(id: copied) {
+                guard copied else { return }
+                do { try await Task.sleep(for: .seconds(3)); copied = false } catch {}
+            }
+            .onChange(of: link) { _, _ in copied = false }
+    }
 }
 
 private struct CopyVisibleTextButton: View {
@@ -4241,6 +4659,7 @@ struct ProfileEditor: View {
     @Environment(\.dismiss) private var dismiss
     @State private var draft: ProfileDetailsInput
     @State private var saved: ProfileDetailsInput
+    @FocusState private var displayNameFocused: Bool
     @State private var selection: PhotosPickerItem?
     @State private var preparedImage: UIImage?
     @State private var preparedBytes: Data?
@@ -4296,8 +4715,28 @@ struct ProfileEditor: View {
                 } header: { Text("Profile picture") }
                   footer: { Text("Your photo is resized on your device. Location data is not included in the saved image.") }
                 Section("Profile details") {
-                    TextField("Display name", text: $draft.displayName)
-                        .textContentType(.nickname).accessibilityIdentifier("profileDisplayName")
+                    HStack(spacing:8) {
+                        TextField("Display name", text: $draft.displayName)
+                            .textContentType(.nickname).accessibilityIdentifier("profileDisplayName")
+                            .focused($displayNameFocused)
+                            .frame(minHeight:44)
+                        // Clear only this unsaved editable draft. Keep the stable
+                        // field and explicitly focus it for the replacement.
+                        Button {
+                            draft.displayName=""
+                            displayNameFocused=true
+                        } label: {
+                            Image(systemName:"xmark.circle.fill")
+                                .font(.system(size:19))
+                                .foregroundStyle(.secondary)
+                                .frame(width:44,height:44)
+                                .contentShape(Rectangle())
+                        }.buttonStyle(.plain)
+                            .accessibilityIdentifier("clearProfileDisplayName")
+                            .accessibilityLabel("Clear display name")
+                            .accessibilityHint("Clears the unsaved name field without saving changes")
+                            .disabled(draft.displayName.isEmpty)
+                    }
                     VStack(alignment: .leading) {
                         Text("Bio").font(.caption).foregroundStyle(.secondary)
                         TextEditor(text: $draft.bio).frame(minHeight: 82).accessibilityLabel("Bio")
@@ -4592,6 +5031,7 @@ final class GiverPreviewProtocol: URLProtocol, @unchecked Sendable {
     private static var pendingHandles:Set<String> = ["mayar","marcqc"]
     private static var previewKeywords:[[String:String]] = []
     private static var previewMusicReply=false
+    private static var previewDeepThreadVisited=false
     private static var previewDeleted=false
     private static var previewLoginSignedIn=false
     private static var previewReaction: String? = ProcessInfo.processInfo.arguments.contains("--giver-preview-reaction-unknown") ? "future-kind" : nil
@@ -4645,6 +5085,8 @@ final class GiverPreviewProtocol: URLProtocol, @unchecked Sendable {
         let now = ISO8601DateFormatter().string(from: Date().addingTimeInterval(-120))
         let youtubePreview = ProcessInfo.processInfo.arguments.contains("--giver-preview-youtube")
         let socialVideoPreview = ProcessInfo.processInfo.arguments.contains("--giver-preview-social-video")
+        let feedStabilityPreview = ProcessInfo.processInfo.arguments.contains("--giver-preview-feed-stability")
+        let threadReturnPreview = ProcessInfo.processInfo.arguments.contains("--giver-preview-thread-return")
         let tikTokPreview = ProcessInfo.processInfo.arguments.contains("--giver-preview-tiktok")
         let opaqueViewerPreview = ProcessInfo.processInfo.arguments.contains("--giver-preview-opaque-viewer")
         let authorRepairPreview = ProcessInfo.processInfo.arguments.contains("--giver-preview-author-repair")
@@ -4686,6 +5128,23 @@ final class GiverPreviewProtocol: URLProtocol, @unchecked Sendable {
             "id":"00000000-0000-4000-8000-000000000002","body":"A little kindness goes a long way. Glad to have a Canadian place to connect.",
             "author":marc,"likeCount":8,"replyCount":1,"viewCount":29,"boostCount":1,"createdAt":now,"province":"Québec"
         ]
+        var scrollFixturePosts: [[String:Any]] = []
+        var scrollFixtureReply: [String:Any] = [:]
+        if feedStabilityPreview {
+            first["hidden"] = false; first["removed"] = false; first["piiFlags"] = [String]()
+            for index in 2...9 {
+                var card = second
+                card["id"] = "00000000-0000-4000-8000-" + String(format:"%012d",index)
+                card["body"] = "Synthetic feed card " + String(index) + ". " + String(repeating:"Local test only. ",count:9)
+                card["hidden"] = false; card["removed"] = false; card["piiFlags"] = [String]()
+                scrollFixturePosts.append(card)
+            }
+            scrollFixtureReply = second
+            scrollFixtureReply["id"] = "00000000-0000-4000-8000-000000000010"
+            scrollFixtureReply["replyToId"] = first["id"]
+            scrollFixtureReply["body"] = "Synthetic local reply"
+            scrollFixtureReply["hidden"] = false; scrollFixtureReply["removed"] = false; scrollFixtureReply["piiFlags"] = [String]()
+        }
         var quotedPreview = first
         let originalID = "00000000-0000-4000-8000-000000000002"
         quotedPreview["quote"] = ["id":originalID,"body":"A little kindness goes a long way. Glad to have a Canadian place to connect.", "authorHandle":"marcqc","authorName":"Marc T.","unavailable":false,"hidden":false,"removed":false]
@@ -4873,8 +5332,20 @@ final class GiverPreviewProtocol: URLProtocol, @unchecked Sendable {
             } else { status = 400; data = ["error":"Invalid fixture reaction."] }
         case "/api/feed":
             let args = ProcessInfo.processInfo.arguments
-            if args.contains("--giver-preview-media-review") { data = ["posts":[pendingMediaPreview,rejectedMediaPreview]] }
+            if feedStabilityPreview {
+                Self.profileLock.lock(); let visited = Self.previewDeepThreadVisited; Self.profileLock.unlock()
+                let fresh = threadReturnPreview && visited ? scrollFixturePosts.filter { $0["id"] as? String != "00000000-0000-4000-8000-000000000002" } : scrollFixturePosts
+                data = ["posts":[first] + fresh]
+            }
+            else if args.contains("--giver-preview-media-review") { data = ["posts":[pendingMediaPreview,rejectedMediaPreview]] }
             else { data = ["posts": args.contains("--giver-preview-quote") ? [quotedPreview,redactedPreview] : [first,second]] }
+        case "/api/posts/00000000-0000-4000-8000-000000000001" where feedStabilityPreview:
+            data = ["post":first,"replies":[scrollFixtureReply]]
+        case "/api/posts/00000000-0000-4000-8000-000000000004" where threadReturnPreview:
+            Self.profileLock.lock(); Self.previewDeepThreadVisited = true; Self.profileLock.unlock()
+            data = ["post":scrollFixturePosts.first { $0["id"] as? String == "00000000-0000-4000-8000-000000000004" } ?? first,"replies":[]]
+        case "/api/posts/00000000-0000-4000-8000-000000000010" where feedStabilityPreview:
+            data = ["post":scrollFixtureReply,"parent":first,"replies":[]]
         case "/api/posts/00000000-0000-4000-8000-000000000002":
             data = ["post":second,"replies":[]]
         case "/api/discovery":

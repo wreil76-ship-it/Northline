@@ -20,6 +20,7 @@ import UIKit
     @State private var loading = false
     @State private var errorText: String?
     @State private var approvalTask: Task<Void, Never>?
+    @State private var reservedPlayerSpace = false
     private var selected: Bool { model.activeYouTubeCard == token }
     private var automaticConsentAvailable: Bool {
         if #available(iOS 18.0, *) { return autoplayOnHome && model.youtubeEmbedsAvailable && !reduceMotion }
@@ -30,7 +31,13 @@ import UIKit
         VStack(alignment: .leading, spacing: 8) {
             Label("YouTube video", systemImage: "play.rectangle.fill")
                 .font(.subheadline.bold()).foregroundStyle(GiverColors.ink)
-            if wantsAutomatic {
+            if !wantsAutomatic {
+                Text("Load YouTube only if you choose. YouTube receives your IP address, app identity and playback activity.")
+                    .font(.caption).foregroundStyle(GiverColors.muted)
+                Link("Google privacy policy", destination: URL(string: "https://policies.google.com/privacy")!)
+                    .font(.caption)
+            }
+            if wantsAutomatic || reservedPlayerSpace {
                 if #available(iOS 18.0, *) {
                     playerSlot
                         .onScrollVisibilityChange(threshold: 0.65) { visible in
@@ -38,27 +45,33 @@ import UIKit
                             if visible { considerAutoplay() }
                             else { attempted = false; if automatic { close() } }
                         }
-                }
-            } else if selected && approved {
-                playerSlot
-            } else {
-                Text("Load YouTube only if you choose. YouTube receives your IP address, app identity and playback activity.")
-                    .font(.caption).foregroundStyle(GiverColors.muted)
-                Link("Google privacy policy", destination: URL(string: "https://policies.google.com/privacy")!)
-                    .font(.caption)
-                manualLoad
-                if automaticConsentAvailable {
-                    Button("Autoplay videos as I scroll") { confirmAutoplay = true }
-                        .font(.subheadline).buttonStyle(.bordered)
+                } else {
+                    playerSlot
                 }
             }
-            if selected && approved {
-                Button("Close player") { attempted = true; close() }.font(.caption).buttonStyle(.plain)
-            } else if wantsAutomatic && !loading && !selected {
-                manualLoad
+            ZStack(alignment: .leading) {
+                // Keep the close/load row the same height regardless of slot state.
+                manualLoad.hidden().accessibilityHidden(true).allowsHitTesting(false)
+                if selected && approved {
+                    Button("Close player") { attempted = true; close() }.font(.caption).buttonStyle(.plain)
+                        .frame(minHeight:44)
+                } else {
+                    manualLoad.frame(minHeight:44)
+                }
+            }.frame(minHeight:44)
+            if automaticConsentAvailable && !wantsAutomatic {
+                Button("Autoplay videos as I scroll") { confirmAutoplay = true }
+                    .font(.subheadline).buttonStyle(.bordered)
             }
-            if let errorText {
-                Text(errorText).font(.caption).foregroundStyle(GiverColors.muted)
+            if wantsAutomatic || reservedPlayerSpace {
+                ZStack(alignment: .topLeading) {
+                    ForEach(["This video is unavailable for in-app playback. You can open it on YouTube.",
+                             "In-app playback isn’t available right now. Open on YouTube instead.",
+                             "This video couldn’t be loaded here. Open it on YouTube."], id: \.self) { message in
+                        Text(message).hidden().accessibilityHidden(true)
+                    }
+                    if let errorText { Text(errorText) }
+                }.font(.caption).foregroundStyle(GiverColors.muted)
             }
             Link("Open on YouTube", destination: video.watchURL).font(.caption)
         }.padding(9)
@@ -70,9 +83,10 @@ import UIKit
             } message: {
                 Text("YouTube will receive your IP address, app identity and playback activity when eligible videos play in your Home feed. Sound starts muted. You can turn autoplay off in Privacy.")
             }
+            .onAppear { if wantsAutomatic { reservedPlayerSpace = true } }
             .onDisappear { viewVisible = false; attempted = false; close() }
             .onChange(of: wantsAutomatic) { _, enabled in
-                if enabled { attempted = false }
+                if enabled { reservedPlayerSpace = true; attempted = false }
                 else { viewVisible = false; if automatic { close() } }
             }
             .onChange(of: model.activeYouTubeCard) { _, value in
@@ -121,6 +135,7 @@ import UIKit
         guard model.youtubeEmbedsAvailable, !loading, scenePhase == .active,
               let accountID = model.member?.id else { return }
         if autoplay && (!wantsAutomatic || !viewVisible || model.activeYouTubeCard != nil || model.activeSocialVideoCard != nil || model.activeAppleMusicCard != nil) { return }
+        reservedPlayerSpace = true
         automatic = autoplay; attempted = true
         errorText = nil
         approved = false
