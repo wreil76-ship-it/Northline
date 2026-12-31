@@ -1,8 +1,11 @@
 import type { Metadata, Viewport } from "next";
+import { Suspense } from "react";
 import { headers } from "next/headers";
 import { AppFrame } from "@/components/AppFrame";
 import { SITE_ORIGIN } from "@/lib/public-pages";
 import { ChristmasGreeting } from "@/components/ChristmasGreeting";
+import { NewYearFireworks } from "@/components/NewYearFireworks";
+import { NEW_YEAR_END } from "@/lib/new-year";
 import { christmasActive, christmasExpiryScript } from "@/lib/christmas";
 import "./globals.css";
 import "./christmas.css";
@@ -58,6 +61,9 @@ export default async function RootLayout({ children }: { children: React.ReactNo
           <script nonce={nonce} dangerouslySetInnerHTML={{ __html: christmasExpiryScript(serverNow) }} />
           <ChristmasGreeting />
         </>}
+        {serverNow < NEW_YEAR_END && (
+          <Suspense fallback={null}><NewYearFireworks /></Suspense>
+        )}
         <AppFrame>{children}</AppFrame>
       </body>
     </html>
