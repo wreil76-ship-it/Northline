@@ -205,7 +205,7 @@ jobs:
             count: 1
             tests: >-
               testWebParityFloatingComposerRetainsFeedPositionAndDraft
-    runs-on: macos-26-intel
+    runs-on: macos-26
     timeout-minutes: 110
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
@@ -348,7 +348,7 @@ jobs:
             count: 1
             tests: >-
               testTabletJukeboxAndManualSocialPlayerIsolation
-    runs-on: macos-26-intel
+    runs-on: macos-26
     timeout-minutes: 75
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
@@ -468,7 +468,7 @@ jobs:
 
   ipad_deletion:
     name: Native 13-inch iPad / 1 account deletion
-    runs-on: macos-26-intel
+    runs-on: macos-26
     timeout-minutes: 100
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer

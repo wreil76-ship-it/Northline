@@ -17,7 +17,7 @@ jobs:
           - device: iPhone 17 Pro
             slug: medium
             pixels: 1206x2622
-    runs-on: macos-26-intel
+    runs-on: macos-26
     timeout-minutes: ${{ matrix.slug == 'medium' && 65 || 35 }}
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer

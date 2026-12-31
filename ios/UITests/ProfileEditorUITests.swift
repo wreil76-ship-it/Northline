@@ -87,6 +87,24 @@ final class ProfileEditorUITests: XCTestCase {
         let composer = app.buttons["open-public-composer"].firstMatch
         XCTAssertTrue(menu.waitForExistence(timeout:30))
         XCTAssertTrue(composer.waitForExistence(timeout:30))
+        // Query actual hittability only with a valid visible activation region.
+        // Offscreen elements can cause XCTest to throw before a scroll can run.
+        func centerInViewport(_ element:XCUIElement, _ viewport:XCUIElement)->Bool {
+            guard viewport.exists, element.exists else {return false}
+            let visible=viewport.frame.intersection(app.frame)
+            let frame=element.frame
+            return !visible.isNull && !visible.isEmpty && !frame.isNull && !frame.isEmpty
+                && visible.contains(CGPoint(x:frame.midX,y:frame.midY))
+        }
+        func actuallyHittable(_ element:XCUIElement, _ viewport:XCUIElement)->Bool {
+            centerInViewport(element,viewport) && element.isHittable
+        }
+        let alertsReady=XCTNSPredicateExpectation(predicate:NSPredicate { _,_ in
+            actuallyHittable(headerAlerts,app)
+        },object:nil)
+        guard XCTWaiter.wait(for:[alertsReady],timeout:30) == .completed else {
+            XCTFail("The actual Alerts button did not become visibly hittable."); return
+        }
         XCTAssertTrue(headerAlerts.exists && headerAlerts.isHittable)
         let logo = app.buttons["Giv’er Home"].firstMatch
         XCTAssertTrue(logo.exists && logo.isHittable)
@@ -108,6 +126,16 @@ final class ProfileEditorUITests: XCTestCase {
         let unreadAlerts=XCTNSPredicateExpectation(predicate:NSPredicate(format:"value == %@","3 unread"),object:headerAlerts)
         let unreadMessages=XCTNSPredicateExpectation(predicate:NSPredicate(format:"value == %@","2 unread"),object:tabs[2])
         XCTAssertEqual(XCTWaiter.wait(for:[unreadAlerts,unreadMessages],timeout:30),.completed)
+        // Real action verifies the accessible hit target, not just its frame.
+        headerAlerts.tap()
+        guard app.navigationBars["Alerts"].waitForExistence(timeout:30) else {
+            XCTFail("The actual Alerts button did not open Alerts."); return
+        }
+        guard actuallyHittable(logo,app) else { XCTFail("The real brand Home button is not reachable."); return }
+        logo.tap()
+        guard composer.waitForExistence(timeout:30) && actuallyHittable(composer,app) else {
+            XCTFail("Returning Home did not reveal the actual composer."); return
+        }
         for name in ["latest","following","campfire"] {
             let tab=app.buttons["feed-tab-" + name].firstMatch
             XCTAssertTrue(tab.exists && tab.isHittable)
@@ -116,7 +144,13 @@ final class ProfileEditorUITests: XCTestCase {
         let filters = app.scrollViews["home-discovery-filters"].firstMatch
         XCTAssertTrue(filters.exists)
         let location=app.buttons["home-location-toggle"].firstMatch
-        for _ in 0..<4 where !location.isHittable { filters.swipeLeft() }
+        for _ in 0..<4 {
+            if actuallyHittable(location,filters) {break}
+            filters.swipeLeft()
+        }
+        guard actuallyHittable(location,filters) else {
+            XCTFail("The actual manual location button is not reachable in the filter viewport."); return
+        }
         XCTAssertTrue(location.exists && location.isHittable);location.tap()
         let locationText=app.textFields["home-location-field"].firstMatch
         XCTAssertTrue(locationText.waitForExistence(timeout:15))
@@ -140,16 +174,28 @@ final class ProfileEditorUITests: XCTestCase {
         XCTAssertTrue(first.waitForExistence(timeout:20))
         XCTAssertTrue(second.waitForNonExistence(timeout:20),"The synthetic server honors the actual native location query.")
         let anywhere=app.buttons["Anywhere"].firstMatch
-        for _ in 0..<4 where !anywhere.isHittable { filters.swipeRight() }
+        for _ in 0..<4 {
+            if actuallyHittable(anywhere,filters) {break}
+            filters.swipeRight()
+        }
+        guard actuallyHittable(anywhere,filters) else {
+            XCTFail("The actual Anywhere button is not reachable in the filter viewport."); return
+        }
         XCTAssertTrue(anywhere.isHittable);anywhere.tap()
         XCTAssertTrue(second.waitForExistence(timeout:20))
         let feed = app.scrollViews["giver-home-feed-scroll"].firstMatch
         let anchor = app.buttons["open-post-00000000-0000-4000-8000-000000000004"].firstMatch
-        for _ in 0..<10 where !anchor.isHittable { feed.swipeUp() }
+        for _ in 0..<10 {
+            if actuallyHittable(anchor,feed) {break}
+            feed.swipeUp()
+        }
+        guard actuallyHittable(anchor,feed) else {
+            XCTFail("The real deep-feed anchor is not reachable."); return
+        }
         XCTAssertTrue(anchor.exists && anchor.isHittable)
         let position=anchor.frame.minY
         XCTAssertTrue(composer.isHittable,"The floating button remains reachable on a deep feed.")
-        XCTAssertFalse(app.buttons["feed-tab-latest"].isHittable)
+        XCTAssertFalse(actuallyHittable(app.buttons["feed-tab-latest"],feed))
         XCTAssertFalse(app.textViews["Post text"].exists)
         composer.tap()
         XCTAssertTrue(app.navigationBars["New post"].waitForExistence(timeout:20))
@@ -187,8 +233,11 @@ final class ProfileEditorUITests: XCTestCase {
             XCTAssertTrue(control.exists && control.isEnabled)
         }
         let publish=app.buttons["publish-public-draft"].firstMatch
-        for _ in 0..<8 where !publish.isHittable { app.swipeUp() }
-        guard publish.exists && publish.isHittable && publish.isEnabled else {
+        for _ in 0..<8 {
+            if actuallyHittable(publish,app) {break}
+            app.swipeUp()
+        }
+        guard actuallyHittable(publish,app) && publish.isEnabled else {
             XCTFail("The real Publish action is not reachable and enabled."); return
         }
         publish.tap()
@@ -229,7 +278,13 @@ final class ProfileEditorUITests: XCTestCase {
         XCTAssertTrue(posted.waitForExistence(timeout:30),"The actual newly returned feed includes the exact published synthetic post.")
         // The unused leading padding of a real card is a separate background
         // hit region; foreground text/media and scroll are tested elsewhere.
-        for _ in 0..<8 where !anchor.isHittable { app.swipeUp() }
+        for _ in 0..<8 {
+            if actuallyHittable(anchor,feed) {break}
+            feed.swipeUp()
+        }
+        guard actuallyHittable(anchor,feed) else {
+            XCTFail("The real conversation card anchor is not reachable after returning Home."); return
+        }
         XCTAssertTrue(anchor.exists && anchor.isHittable)
         let point=app.coordinate(withNormalizedOffset:CGVector(dx:0,dy:0))
             .withOffset(CGVector(dx:6,dy:anchor.frame.midY-app.frame.minY))
