@@ -147,6 +147,11 @@ try{
   await rp.goto(base);
   await rp.getByRole('textbox',{name:'Write a post',exact:true}).click();await rp.getByRole('button',{name:'GIF',exact:true}).first().click();
   const picker=rp.getByRole('dialog',{name:'GIF picker'});await picker.getByRole('button',{name:'Memes',exact:true}).click();
+  const choice=picker.locator('.gif-grid .panel').filter({hasText:'Original synthetic picture'}).first();
+  await choice.scrollIntoViewIfNeeded();
+  await rp.waitForFunction(()=>Array.from(document.querySelectorAll('[role=dialog] .gif-grid img')).some(img=>img.alt==='Original synthetic picture'&&img.complete&&img.naturalWidth>0&&img.getAttribute('src')?.includes('browse=1&kind=meme')));
+  assert.equal(await choice.getByRole('button',{name:'Preview Original synthetic picture',exact:true}).count(),0);
+  await choice.getByRole('button',{name:'Report this Meme',exact:true}).waitFor();
   await picker.getByRole('button',{name:'Attach Original synthetic picture',exact:true}).click();
   await rp.getByRole('textbox',{name:'Write a post',exact:true}).fill('Synthetic posted from meme picker');
   await rp.getByRole('button',{name:'Full Send',exact:true}).click();
@@ -158,12 +163,17 @@ try{
   await posted.getByRole('textbox',{name:'Write a reply',exact:true}).fill('Synthetic meme reply from picker');
   await posted.getByRole('button',{name:'GIF',exact:true}).click();
   await picker.getByRole('button',{name:'Memes',exact:true}).click();
+  const replyChoice=picker.locator('.gif-grid .panel').filter({hasText:'Original synthetic picture'}).first();
+  await replyChoice.scrollIntoViewIfNeeded();
+  await rp.waitForFunction(()=>Array.from(document.querySelectorAll('[role=dialog] .gif-grid img')).some(img=>img.alt==='Original synthetic picture'&&img.complete&&img.naturalWidth>0&&img.getAttribute('src')?.includes('browse=1&kind=meme')));
+  assert.equal(await replyChoice.getByRole('button',{name:'Preview Original synthetic picture',exact:true}).count(),0);
+  await replyChoice.getByRole('button',{name:'Report this Meme',exact:true}).waitFor();
   await picker.getByRole('button',{name:'Attach Original synthetic picture',exact:true}).click();
   const replyResponse=rp.waitForResponse(res=>res.url().endsWith('/api/posts')&&res.request().method()==='POST'&&res.status()===201);
   await posted.getByRole('button',{name:'Reply',exact:true}).click();await replyResponse;
   assert.ok((await req('browserreader','/api/posts/'+browserRoot.id)).replies.some(p=>p.body==='Synthetic meme reply from picker'&&p.communityMeme.id===pending.id));
   await reader.close();
-  console.log('Actual 390px browser: meme upload, independent still-image review, searchable picker and automatic static post without GIF playback controls.');
+  console.log('Actual 390px browser: meme upload, independent still-image review, searchable composer and reply picker automatic still display without Preview, explicit Attach, and static post without GIF playback controls.');
  }
  // Normal and child-safety reports are still exact asset referrals.
  await req('viewer','/api/reports',404,'POST',{targetType:'community_gif',gifId:id,category:'spam'});

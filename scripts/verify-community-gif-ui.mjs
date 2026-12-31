@@ -81,13 +81,14 @@ try{
  await call(draftOther,endpoint+"/"+draft,"POST",proposal,404);
  await call(draftUser,endpoint+"/"+draft,"POST",{...proposal,rights:false},400);
  const draftCtx=await browser.newContext({viewport:{width:390,height:780},serviceWorkers:"block"});
- await draftCtx.route("**/*",r=>new URL(r.request().url()).origin===base?r.continue():r.abort());
+ let draftReads=0;await draftCtx.route("**/*",r=>{const u=new URL(r.request().url());if(u.origin!==base)return r.abort();if(u.pathname===endpoint+"/"+draft&&r.request().method()==="GET")draftReads++;return r.continue();});
  await draftCtx.addCookies([{name:"nl_session",value:draftUser.token,url:base}]);
  const draftPage=await draftCtx.newPage();await draftPage.goto(base+"/community-gifs");
  await draftPage.getByRole("button",{name:"My GIFs",exact:true}).click();
  await draftPage.getByText("GIF upload · Private draft",{exact:true}).waitFor();
  await draftPage.getByText("Only you can see this draft. It has not been sent for review.",{exact:true}).waitFor();
- await draftPage.getByRole("button",{name:"Preview GIF",exact:true}).click();
+ await delay(150);assert.equal(draftReads,0,"private draft does not auto-load");
+ await draftPage.getByRole("button",{name:"Preview GIF",exact:true}).click();await draftPage.waitForFunction(id=>{const img=document.querySelector('img[src="/api/community-gifs/'+id+'"]');return img?.complete&&img.naturalWidth>0;},draft);assert.equal(draftReads,1,"private owner reveal remains deliberate");
  await draftPage.getByText("Saved privately. Submit to the community library or attach to a post to request review.",{exact:true}).waitFor();
  await draftPage.getByRole("button",{name:"Submit to community library",exact:true}).click();
  const submitButton=draftPage.getByRole("button",{name:"Submit for review",exact:true});assert.equal(await submitButton.isEnabled(),false);
@@ -107,8 +108,8 @@ try{
  await call(draftUser,endpoint+"/"+draft,"DELETE");
  await draftCtx.close();
  const ctx=await browser.newContext({viewport:{width:390,height:780},serviceWorkers:"block",reducedMotion:"no-preference"});
- let external=0,plays=0;
- await ctx.route("**/*",r=>{const u=new URL(r.request().url());if(u.origin!==base){external++;return r.abort();}if(/^\/api\/community-gifs\/[0-9a-f-]+$/.test(u.pathname)&&r.request().method()==="GET")plays++;return r.continue();});
+ let external=0,plays=0,reducedPickerQueries=[];
+ await ctx.route("**/*",r=>{const u=new URL(r.request().url());if(u.origin!==base){external++;return r.abort();}if(/^\/api\/community-gifs\/[0-9a-f-]+$/.test(u.pathname)&&r.request().method()==="GET"){plays++;if(u.searchParams.get("browse")==="1")reducedPickerQueries.push(u.search);}return r.continue();});
  await ctx.addCookies([{name:"nl_session",value:author.token,url:base}]);
  const page=await ctx.newPage();await page.goto(base);await page.getByRole("textbox",{name:"Write a post",exact:true}).click();await page.getByRole("button",{name:"GIF",exact:true}).first().click();
  const dialog=page.getByRole("dialog",{name:"GIF picker"});await dialog.getByRole("heading",{name:"Giv’er community GIFs"}).waitFor();
@@ -149,12 +150,12 @@ try{
  const blockedThread=await call(blocker,"/api/posts/"+reused.id);assert.equal(blockedThread.post.communityGif,null);await bytes(blocker,id,"",404);
 
  // Actual mobile home feed: a post-scoped approved GIF loads and loops
- // on first visible foreground entry. Picker previews stay manual.
+ // on first visible foreground entry. The approved picker now uses the same browse protection.
  const autoTarget=(await call(owner,"/api/posts","POST",{body:"Synthetic automatic playback target",communityGifId:id},201)).post;
  for(let n=0;n<4;n++)await call(owner,"/api/posts","POST",{body:("Synthetic spacer "+n+" ").repeat(32)},201);
  const autoCtx=await browser.newContext({viewport:{width:390,height:780},isMobile:true,hasTouch:true,serviceWorkers:"block",reducedMotion:"no-preference"});
- let autoReads=0,autoExternal=0;
- await autoCtx.route("**/*",r=>{const u=new URL(r.request().url());if(u.origin!==base){autoExternal++;return r.abort();}if(u.pathname===endpoint+"/"+id&&u.searchParams.get("post")===autoTarget.id&&r.request().method()==="GET")autoReads++;return r.continue();});
+ let autoReads=0,autoExternal=0,autoPickerReads=0;
+ await autoCtx.route("**/*",r=>{const u=new URL(r.request().url());if(u.origin!==base){autoExternal++;return r.abort();}if(u.pathname===endpoint+"/"+id&&u.searchParams.get("post")===autoTarget.id&&r.request().method()==="GET")autoReads++;if(u.pathname===endpoint+"/"+id&&u.searchParams.get("browse")==="1"&&r.request().method()==="GET")autoPickerReads++;return r.continue();});
  await autoCtx.addCookies([{name:"nl_session",value:bodymute.token,url:base}]);
  const autoPage=await autoCtx.newPage();await autoPage.goto(base);
  const target=autoPage.locator("article.post").filter({hasText:"Synthetic automatic playback target"});
@@ -181,6 +182,40 @@ try{
  assert.equal(autoReads,2,"explicit replay uses fresh authorization");
  await media.getByRole("button",{name:"Report this GIF",exact:true}).click();await picture.waitFor({state:"detached"});
  await media.getByLabel("Report GIF reason").selectOption("spam");await media.getByRole("button",{name:"Submit GIF report",exact:true}).click();await media.getByText("GIF reported.",{exact:true}).waitFor();
+ // Normal-motion approved picker: no load until the dialog is visible and
+ // foreground. Search/scroll do not replay or select automatically.
+ await autoPage.evaluate(()=>window.scrollTo(0,0));
+ await autoPage.getByRole("textbox",{name:"Write a post",exact:true}).click();
+ await autoPage.evaluate(()=>{Object.defineProperty(document,"visibilityState",{configurable:true,get:()=>"hidden"});document.dispatchEvent(new Event("visibilitychange"));});
+ await autoPage.getByRole("button",{name:"GIF",exact:true}).first().click();
+ const ap=autoPage.getByRole("dialog",{name:"GIF picker"});await ap.getByRole("button",{name:"Attach Happy dance",exact:true}).waitFor();
+ const am=ap.locator('.gif-grid [aria-label="Community GIF"]').first();await am.scrollIntoViewIfNeeded();await delay(200);assert.equal(autoPickerReads,0,"background picker does not fetch");
+ // Scroll only the picker while backgrounded. Restore visibility in the
+ // same browser task as the scroll, before asynchronous observer delivery.
+ await ap.getByText("Upload your own GIF",{exact:true}).click();
+ // Ensure the synthetic upload form is longer than the viewport even on
+ // unusually compact fonts, without changing any media or fetch behavior.
+ await ap.evaluate(el=>{el.querySelector("details").style.minHeight="1000px";});
+ await am.scrollIntoViewIfNeeded();await delay(100);
+ await ap.evaluate(el=>{
+   const card=el.querySelector('.gif-grid [aria-label="Community GIF"]'),edge=el.getBoundingClientRect().top+el.clientTop;
+   el.scrollTop+=card.getBoundingClientRect().bottom-edge+4;
+   const box=card.getBoundingClientRect();
+   if(!(box.bottom>0&&box.top<window.innerHeight&&box.bottom<=edge))throw new Error("Synthetic picker card must intersect the outer viewport but be clipped by the dialog");
+   delete document.visibilityState;document.dispatchEvent(new Event("visibilitychange"));
+ });
+ await delay(200);assert.equal(autoPickerReads,0,"foreground but clipped picker card is not fetched");
+ await am.scrollIntoViewIfNeeded();
+ await autoPage.waitForFunction(id=>{const img=document.querySelector('[role=dialog] img[src="/api/community-gifs/'+id+'?browse=1"]');return img?.complete&&img.naturalWidth>0;},id);
+ assert.equal(autoPickerReads,1);assert.equal(await ap.getByRole("button",{name:"Preview Happy dance",exact:true}).count(),0);
+ const pickerColors=new Set(),pickerImage=am.getByRole("img",{name:"Happy dance"});
+ for(let n=0;n<12&&pickerColors.size<2;n++){const snap=await pickerImage.screenshot();pickerColors.add(createHash("sha256").update(snap).digest("hex"));await delay(143+n*11);}
+ assert.ok(pickerColors.size>=2,"approved picker GIF actually animates without Preview");
+ await am.getByRole("button",{name:"Report this GIF",exact:true}).waitFor();
+ await ap.getByRole("textbox",{name:"Search community GIFs"}).fill("dance");await ap.getByRole("button",{name:"Search",exact:true}).click();
+ await ap.getByRole("button",{name:"Attach Happy dance",exact:true}).waitFor();await delay(150);assert.equal(autoPickerReads,1,"same result search never reloads the displayed GIF");
+ await ap.getByRole("button",{name:"Close",exact:true}).click();await ap.waitFor({state:"detached"});
+ assert.equal(await autoPage.getByRole("button",{name:"Remove GIF",exact:true}).count(),0,"opening and browsing does not attach");
  assert.equal(autoExternal,0,"automatic GIF activity did not contact third parties");await autoCtx.close();
  const blockedCtx=await browser.newContext({viewport:{width:390,height:780},serviceWorkers:"block",reducedMotion:"no-preference"});
  let blockedReads=0;await blockedCtx.route("**/*",r=>{const u=new URL(r.request().url());if(u.origin!==base)return r.abort();if(u.pathname===endpoint+"/"+id)blockedReads++;return r.continue();});
@@ -195,14 +230,28 @@ try{
  await page.evaluate(()=>window.scrollTo(0,0));
  await page.getByRole("textbox",{name:"Write a post",exact:true}).click();await page.getByRole("button",{name:"GIF",exact:true}).first().click();await dialog.getByRole("heading",{name:"Giv’er community GIFs"}).waitFor();
  await dialog.getByRole("textbox",{name:"Search community GIFs"}).fill("dance");await dialog.getByRole("button",{name:"Search",exact:true}).click();
- await dialog.getByRole("button",{name:"Attach Happy dance",exact:true}).waitFor();assert.equal(plays,0,"search does not fetch animation");
- await dialog.getByRole("button",{name:"Preview Happy dance",exact:true}).click();await dialog.locator("img").waitFor();
- assert.ok(plays>=1,"explicit preview fetches animation");
+ await dialog.getByRole("button",{name:"Attach Happy dance",exact:true}).waitFor();
+ const pm=dialog.locator('.gif-grid [aria-label="Community GIF"]').first();await pm.scrollIntoViewIfNeeded();
+ await page.waitForFunction(id=>{const img=document.querySelector('[role=dialog] img[src="/api/community-gifs/'+id+'?browse=1&still=1"]');return img?.complete&&img.naturalWidth>0;},id);
+ assert.equal(await dialog.getByRole("button",{name:"Preview Happy dance",exact:true}).count(),0);
+ assert.deepEqual(reducedPickerQueries,["?browse=1&still=1"],"reduced-motion picker fetches only the authorized first frame once");
+ await pm.getByRole("button",{name:"Report this GIF",exact:true}).waitFor();
  await dialog.getByRole("button",{name:"Attach Happy dance",exact:true}).click();await page.getByRole("button",{name:"Play GIF: Happy dance",exact:true}).first().waitFor();
  await page.getByRole("textbox",{name:"Write a post"}).fill("Synthetic web reuse");
  await page.getByRole("button",{name:"Full Send",exact:true}).first().click();
  await page.locator("article.post").filter({hasText:"Synthetic web reuse"}).waitFor();
  const browserPost=(await call(viewer,"/api/users/"+viewer.handle)).posts.find(p=>p.body==="Synthetic web reuse");assert.equal(browserPost.communityGif.id,id);
+ const replyRoot=page.locator("article.post").filter({hasText:"Synthetic web reuse"});await replyRoot.getByRole("button",{name:/^Reply [0-9]+$/}).click();
+ await replyRoot.getByRole("textbox",{name:"Write a reply",exact:true}).fill("Synthetic GIF reply picker");
+ await replyRoot.getByRole("button",{name:"GIF",exact:true}).click();
+ await dialog.getByRole("button",{name:"Attach Happy dance",exact:true}).waitFor();
+ const rm=dialog.locator('.gif-grid [aria-label="Community GIF"]').first();await rm.scrollIntoViewIfNeeded();
+ await page.waitForFunction(id=>{const img=document.querySelector('[role=dialog] img[src="/api/community-gifs/'+id+'?browse=1&still=1"]');return img?.complete&&img.naturalWidth>0;},id);
+ assert.equal(await dialog.getByRole("button",{name:"Preview Happy dance",exact:true}).count(),0);
+ await dialog.getByRole("button",{name:"Attach Happy dance",exact:true}).click();
+ const gifReply=page.waitForResponse(res=>res.url().endsWith("/api/posts")&&res.request().method()==="POST"&&res.status()===201);
+ await replyRoot.getByRole("button",{name:"Reply",exact:true}).click();await gifReply;
+ assert.ok((await call(viewer,"/api/posts/"+browserPost.id)).replies.some(p=>p.body==="Synthetic GIF reply picker"&&p.communityGif.id===id));
  assert.equal(external,0,"community library did not contact provider");
  await page.goto(base+"/community-gifs?uploader="+author.handle);await page.getByText("GIFs uploaded by @"+author.handle,{exact:false}).waitFor();
  await page.getByText("Happy dance",{exact:true}).first().waitFor();
@@ -376,7 +425,13 @@ try{
  await browseCap.route("**/*",r=>{const u=new URL(r.request().url());if(u.origin!==base)return r.abort();if(u.pathname===endpoint+"/"+twentyFifth&&u.searchParams.get("browse")==="1")browseCapReads++;return r.continue();});
  const bcp=await browseCap.newPage();await bcp.goto(base+"/community-gifs");await bcp.getByText("Synthetic quota boundary",{exact:true}).waitFor();
  const bc= bcp.locator('[aria-label="Community GIF"]').first();await bc.scrollIntoViewIfNeeded();await bc.getByText("GIF no longer available or could not load. Playback capacity may have been reached. Try again later.",{exact:true}).waitFor();
- await bcp.evaluate(()=>{window.scrollTo(0,0);document.dispatchEvent(new Event("visibilitychange"));});await bc.scrollIntoViewIfNeeded();await delay(200);assert.equal(browseCapReads,1);assert.equal(await bc.locator("img").count(),0);await browseCap.close();
+ await bcp.evaluate(()=>{window.scrollTo(0,0);document.dispatchEvent(new Event("visibilitychange"));});await bc.scrollIntoViewIfNeeded();await delay(200);assert.equal(browseCapReads,1);assert.equal(await bc.locator("img").count(),0);
+ await bcp.goto(base);await bcp.getByRole("textbox",{name:"Write a post",exact:true}).click();await bcp.getByRole("button",{name:"GIF",exact:true}).first().click();
+ const capPicker=bcp.getByRole("dialog",{name:"GIF picker"});await capPicker.getByRole("button",{name:"Attach Synthetic quota boundary",exact:true}).waitFor();
+ const capCard=capPicker.locator('.gif-grid [aria-label="Community GIF"]').first();await capCard.scrollIntoViewIfNeeded();await capCard.getByText("GIF no longer available or could not load. Playback capacity may have been reached. Try again later.",{exact:true}).waitFor();
+ assert.equal(await capCard.locator("img").count(),0);assert.equal(browseCapReads,2);await delay(200);assert.equal(browseCapReads,2,"picker cap failure does not retry");
+ await capPicker.getByRole("button",{name:"Close",exact:true}).click();await browseCap.close();
+ console.log("Actual mobile approved GIF picker: foreground/viewport and clipped-dialog loading without Preview, normal animation, reduced-motion first frame, same-result no duplicate GET, report, explicit Attach and reply, cap placeholder/no retry; private owner preview unchanged.");
  console.log("Actual standalone mobile browse: automatic approved GIF, no Preview, reduced-motion first frame, foreground/viewport gate, no duplicate scroll GET, Stop animation first frame, shared global cap placeholder and no retry.");
- console.log("Actual Chromium community GIF composer: explicit rights/listing/tag/upload, no external providers, viewport-gated autoplay/loop/stop/replay/report, reduced-motion manual mode, no retries after real member/global caps, search/preview/attach, uploader gallery, standalone reuse. API quote/reply, block, unlist source remains private-to-post, private draft review, approved follower, unauthorized reuse and child report fail closed. Member boundary 24 to 25, complete private and paused owner lists, 26th denial, global storage capacity and daily public playback cap deny further requests; separate staff review reserve still works. Reporter deletion, keyword parity, withdrawal, self-review, emergency pause management, and concurrent shared count/byte admission verified.");
+ console.log("Actual Chromium community GIF composer: explicit rights/listing/tag/upload, no external providers, viewport-gated autoplay/loop/stop/replay/report, reduced-motion manual mode, no retries after real member/global caps, search/automatic approved picker/explicit attach, uploader gallery, standalone reuse. API quote/reply, block, unlist source remains private-to-post, private draft review, approved follower, unauthorized reuse and child report fail closed. Member boundary 24 to 25, complete private and paused owner lists, 26th denial, global storage capacity and daily public playback cap deny further requests; separate staff review reserve still works. Reporter deletion, keyword parity, withdrawal, self-review, emergency pause management, and concurrent shared count/byte admission verified.");
 }catch(e){console.error(log.slice(-18000));throw e;}finally{await browser?.close();await stop();await rm(dir,{recursive:true,force:true});}

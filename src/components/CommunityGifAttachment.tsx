@@ -25,12 +25,32 @@ export function CommunityGifAttachment({gif,postId,report=true,reportOnly=false,
    if(!eligible||!media.current)return;
    const node=media.current,motion=window.matchMedia("(prefers-reduced-motion: reduce)");
    let intersecting=false;
+   // IntersectionObserver callbacks are asynchronous. A visibility event can
+   // arrive before its cached intersection reflects a scroll/resize, including
+   // clipping inside the picker. Recheck current geometry before admitting bytes.
+   function visibleGeometry(){
+     const bounds=node.getBoundingClientRect();
+     let left=Math.max(0,bounds.left),top=Math.max(0,bounds.top),right=Math.min(window.innerWidth,bounds.right),bottom=Math.min(window.innerHeight,bounds.bottom);
+     // The picker is a fixed viewport overlay; its enclosing feed ancestors
+     // do not clip the dialog. Its own scrolling surface does.
+     const picker=node.closest(".gif-picker");
+     for(let parent=node.parentElement;parent&&right>left&&bottom>top;parent=parent.parentElement){
+       const style=getComputedStyle(parent),clipX=/^(hidden|clip|scroll|auto)$/.test(style.overflowX),clipY=/^(hidden|clip|scroll|auto)$/.test(style.overflowY);
+       if(clipX||clipY){
+         const rect=parent.getBoundingClientRect(),x=rect.left+parent.clientLeft,y=rect.top+parent.clientTop;
+         if(clipX){left=Math.max(left,x);right=Math.min(right,x+parent.clientWidth);}
+         if(clipY){top=Math.max(top,y);bottom=Math.min(bottom,y+parent.clientHeight);}
+       }
+       if(parent===picker)break;
+     }
+     return right>left&&bottom>top;
+   }
    function start(){
-     if(!intersecting||document.visibilityState!=="visible"||(!browse&&!meme&&motion.matches)||attempted.current||manual.current)return;
+     if(!intersecting||document.visibilityState!=="visible"||(!browse&&!meme&&motion.matches)||attempted.current||manual.current||!visibleGeometry())return;
      attempted.current=true;if(browse&&!meme&&motion.matches)setStill(true);setMode("auto");
    }
    function onMotion(){if(!meme&&motion.matches){if(browse){setStill(true);start();}else setMode(current=>current==="auto"?"stopped":current);}else start();}
-   function checkPosition(){const bounds=node.getBoundingClientRect();intersecting=bounds.bottom>0&&bounds.right>0&&bounds.top<window.innerHeight&&bounds.left<window.innerWidth;start();}
+   function checkPosition(){intersecting=visibleGeometry();start();}
    const observer=typeof IntersectionObserver==="function"?new IntersectionObserver(entries=>{intersecting=entries.some(entry=>entry.isIntersecting);start();}):null;
    if(observer)observer.observe(node);else{window.addEventListener("scroll",checkPosition,true);window.addEventListener("resize",checkPosition);checkPosition();}
    document.addEventListener("visibilitychange",start);motion.addEventListener("change",onMotion);
