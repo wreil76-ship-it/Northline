@@ -1069,9 +1069,10 @@ private final class NoRedirects: NSObject, URLSessionTaskDelegate, Sendable {
         try Task.checkCancellation()
         return config
     }
-    func feed(_ tab: FeedTab, canadaOnly: Bool = false) async throws -> [Post] {
+    func feed(_ tab: FeedTab, canadaOnly: Bool = false, location: String = "") async throws -> [Post] {
         var query = [URLQueryItem(name: "tab", value: tab == .campfire ? "latest" : tab.rawValue)]
         if canadaOnly { query.append(URLQueryItem(name: "scope", value: "canada")) }
+        if !location.isEmpty { query.append(URLQueryItem(name: "location", value: location)) }
         let result: Feed = try await read("/api/feed", query: query)
         return result.posts.filter { $0.cabinId == nil }
     }

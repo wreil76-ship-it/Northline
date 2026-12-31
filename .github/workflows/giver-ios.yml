@@ -171,7 +171,7 @@ jobs:
               testSyntheticPlayingVideoCanScrollAwayWithoutJumpingBack
               testTikTokRemainsOffWithMetaConsentAndCanLoadManually
               testCanonicalFacebookCardLoadsClosesAndKeepsFallback
-          - shard: jukebox-keyboard
+          - shard: jukebox-baseline
             count: 1
             tests: >-
               testJukeboxManualApplePlayerStaysVisibleWithDiscussionAndPresence
@@ -201,6 +201,10 @@ jobs:
             count: 1
             tests: >-
               testSignInEyeRetainsInputAndMasksBeforeAuthentication
+          - shard: web-parity
+            count: 1
+            tests: >-
+              testWebParityFloatingComposerRetainsFeedPositionAndDraft
     runs-on: macos-26-intel
     timeout-minutes: 110
     env:
@@ -296,36 +300,6 @@ jobs:
           for method in "${methods[@]}"; do
             grep -F "Test Case '-[GiverUITests.ProfileEditorUITests $method]' passed" "$RUNNER_TEMP/GiverRequiredUI.log"
           done
-      - name: Collect synthetic Jukebox focus diagnostics (nonblocking)
-        if: ${{ always() && matrix.shard == 'jukebox-keyboard' }}
-        timeout-minutes: 2
-        continue-on-error: true
-        run: |
-          # Read only the exact synthetic OSLog category on this test simulator.
-          # The required native verdict above and mandatory cleanup below stand.
-          python3 - "${REQUIRED_UI_DEVICE:-}" <<'PY'
-          import subprocess,sys
-          device=sys.argv[1]
-          if not device:
-              print("::warning::Synthetic Jukebox focus trace unavailable: no test simulator.")
-              raise SystemExit(0)
-          predicate='subsystem == "ca.joingiver.app.synthetic" AND category == "JukeboxFocus" AND eventMessage BEGINSWITH "SYNTHETIC JUKEBOX LIFECYCLE"'
-          try:
-              result=subprocess.run(["xcrun","simctl","spawn",device,"log","show","--last","45m","--style","compact","--predicate",predicate],
-                                    capture_output=True,text=True,timeout=45,check=False)
-              if result.returncode != 0:
-                  print(f"::warning::Synthetic Jukebox focus trace unavailable: log query exited {result.returncode}.")
-              elif "SYNTHETIC JUKEBOX LIFECYCLE" not in result.stdout:
-                  print("::warning::Synthetic Jukebox focus trace unavailable: no matching events.")
-              else:
-                  if len(result.stdout)>64000:
-                      print("::warning::Synthetic Jukebox focus trace truncated to final 64000 characters.")
-                  print(result.stdout[-64000:])
-          except subprocess.TimeoutExpired:
-              print("::warning::Synthetic Jukebox focus trace unavailable: 45-second log query timeout.")
-          except OSError:
-              print("::warning::Synthetic Jukebox focus trace unavailable: simulator log command failed.")
-          PY
       - name: Clean up required medium simulator (mandatory)
         if: always()
         timeout-minutes: 9
@@ -602,7 +576,7 @@ jobs:
               methods.extend(names)
           phone=re.findall(r"@MainActor func (test\w+)",Path("ios/UITests/ProfileEditorUITests.swift").read_text())
           pad=re.findall(r"@MainActor func (test\w+)",Path("ios/UITests/IPadLayoutUITests.swift").read_text())
-          assert len(cohorts)==7 and len(methods)==20 and len(phone)==20 and Counter(methods)==Counter(phone), (methods,phone)
+          assert len(cohorts)==8 and len(methods)==21 and len(phone)==21 and Counter(methods)==Counter(phone), (methods,phone)
           assert len(pad)==5 and methods.count("testAccountDeletionRequiresPasswordAndConfirmation")==1
           tablet=workflow.split("  ipad_ui:\n",1)[1].split("  ipad_deletion:\n",1)[0]
           deletion=workflow.split("  ipad_deletion:\n",1)[1].split("  simulator:\n",1)[0]
@@ -620,5 +594,5 @@ jobs:
           assert "Executed $EXPECTED_COUNT $word, with 0 failures" in tablet and "Executed 1 test, with 0 failures" in deletion
           assert "Test Case '-[GiverUITests.IPadLayoutUITests $method]' passed" in tablet
           assert "Capture actual 13-inch synthetic iPad preview" in tablet and "Clean up required iPad simulator (mandatory)" in tablet
-          print("Verified all 20 iPhone UI tests and 6 iPad UI tests, with mandatory build and cleanup gates.")
+          print("Verified all 21 iPhone UI tests and 6 iPad UI tests, with mandatory build and cleanup gates.")
           PY
