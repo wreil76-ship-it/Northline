@@ -4,6 +4,7 @@ import UIKit
 /// Real native controls against an isolated synthetic server. The test must
 /// actually type, send, observe the posted reply and remain foregrounded.
 final class ReplySendUITests: XCTestCase {
+    override func setUpWithError() throws { continueAfterFailure = false }
     private let rootID = "00000000-0000-4000-8000-000000000001"
 
     @MainActor private func reveal(_ element: XCUIElement, in app: XCUIApplication, upward: Bool = true) -> Bool {
@@ -25,13 +26,19 @@ final class ReplySendUITests: XCTestCase {
         let editor = app.textViews["Reply text"].firstMatch
         guard editor.waitForExistence(timeout: 15), reveal(editor, in: app) else { XCTFail("Actual reply editor unavailable"); return }
         editor.tap()
+        guard app.keyboards.firstMatch.waitForExistence(timeout: 15) else { XCTFail("Actual reply keyboard did not appear"); return }
         editor.typeText(body)
         let exact = NSPredicate { _,_ in editor.exists && (editor.value as? String) == body }
         guard XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: exact, object: nil)], timeout: 20) == .completed else {
             XCTFail("Actual typed reply was not exact"); return
         }
         let publish = app.buttons["publish-public-draft"].firstMatch
-        guard reveal(publish, in: app), publish.isEnabled else { XCTFail("Real reply Send control unavailable"); return }
+        // Use the same native accessibility tap used in the passing Jukebox
+        // test, allowing XCTest to scroll the real control into view. The old
+        // fixed-coordinate swipe began within the software keyboard.
+        guard publish.waitForExistence(timeout: 20), publish.isEnabled else { XCTFail("Real reply Send control unavailable"); return }
+        XCTAssertTrue(app.keyboards.firstMatch.exists, "Submit must start with the actual reply keyboard active")
+        print("SYNTHETIC reply send frame=\(publish.frame) keyboard=\(app.keyboards.firstMatch.frame)")
         publish.tap()
     }
 
@@ -67,7 +74,7 @@ final class ReplySendUITests: XCTestCase {
         XCTAssertEqual(editor.value as? String, "Synthetic retry text reply")
         XCTAssertEqual(app.state, .runningForeground)
         let publish = app.buttons["publish-public-draft"].firstMatch
-        guard reveal(publish, in: app), publish.isEnabled else { XCTFail("Retry not available"); return }
+        guard publish.waitForExistence(timeout: 20), publish.isEnabled else { XCTFail("Retry not available"); return }
         publish.tap()
         XCTAssertTrue(app.staticTexts["Reply posted"].firstMatch.waitForExistence(timeout: 25))
         XCTAssertEqual(app.state, .runningForeground)
