@@ -1,3 +1,4 @@
+# External TestFlight candidate; unsigned, no protected credentials.
 name: Giv’er external reply repair release preflight
 on:
   push:
