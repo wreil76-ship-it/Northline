@@ -2039,7 +2039,8 @@ struct PostTile: View {
                 Label(String(post.replyCount + replyIncrement), systemImage: "bubble")
                     .frame(minWidth:44,minHeight:44).contentShape(Rectangle())
             }.disabled(post.hidden == true || post.removed == true)
-                .accessibilityLabel("Reply").accessibilityValue(String(post.replyCount + replyIncrement))
+                .accessibilityLabel("Reply").accessibilityIdentifier("reply-to-" + post.id)
+                .accessibilityValue(String(post.replyCount + replyIncrement))
             Button { update("boost") } label: {
                 Label(String(post.boostCount ?? 0), systemImage: "arrow.2.squarepath")
                     .foregroundStyle(post.boosted == true ? GiverColors.accent : GiverColors.muted)
@@ -2467,9 +2468,15 @@ struct ComposeScreen: View {
         guard !privateShareBlocked else { errorText = PublicShareProtection.warning; return }
         guard PostBodyLength.problem(bodyText) == nil else { return }
         errorText = nil
+        // Commit the current reply draft, end editing before disabling the
+        // inline UIKit editor, and avoid removing a live first responder.
+        if inlineCancel != nil {
+            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+        }
         waiting = true
         Task {
-            defer { waiting = false }
+            var completed = false
+            defer { if !completed { waiting = false } }
             do {
                 if !photoItems.isEmpty && photoData.count != photoItems.count { errorText = "Please select the photos again."; return }
                 if videoItem != nil && videoData == nil { errorText = "Please select the video again."; return }
@@ -2479,10 +2486,19 @@ struct ComposeScreen: View {
                 if let videoData, uploaded == nil { uploaded = try await model.api.uploadVideo(videoData) }
                 try await model.api.publish(bodyText, replyControl: replyControl, mediaId: uploadedPhotos.count == 1 ? uploadedPhotos[0] : uploaded, replyToId: replyToId, quoteOfId: quoteOfId, giphyId: selectedGIF?.id, photoIds: uploadedPhotos.count > 1 ? uploadedPhotos : nil, cabinId: cabinId,confirmPii:confirmPii)
                 guard model.member?.id == account, bodyText == draft else { return }
-                clearPiiConfirmation(); didPublish(); if inlineCancel == nil { dismiss() }
+                clearPiiConfirmation()
+                // Complete state updates before the parent closes the inline
+                // reply; do not write to its state afterward in defer.
+                waiting = false
+                completed = true
+                didPublish()
+                if inlineCancel == nil { dismiss() }
             } catch {
-                if (error as? APIError)?.status == 401 { if let inlineCancel { inlineCancel() } else { dismiss() }; model.present(error) }
-                else {
+                if (error as? APIError)?.status == 401 {
+                    waiting = false; completed = true
+                    if let inlineCancel { inlineCancel() } else { dismiss() }
+                    model.present(error)
+                } else {
                     guard model.member?.id == account, bodyText == draft else { return }
                     if let apiError = error as? APIError, apiError.requiresPiiConfirmation, !privateShareBlocked {
                         piiFlags = apiError.piiFlags; flaggedDraft = draft; flaggedAccount = account
@@ -5056,6 +5072,8 @@ final class GiverPreviewProtocol: URLProtocol, @unchecked Sendable {
     private static var previewMusicReply=false
     private static var previewDeepThreadVisited=false
     private static var previewParityPublished=false
+    private static var previewTextReplies: [String] = []
+    private static var previewReplyRejected = false
     private static var previewDeleted=false
     private static var previewLoginSignedIn=false
     private static var previewReaction: String? = ProcessInfo.processInfo.arguments.contains("--giver-preview-reaction-unknown") ? "future-kind" : nil
@@ -5111,6 +5129,7 @@ final class GiverPreviewProtocol: URLProtocol, @unchecked Sendable {
         let socialVideoPreview = ProcessInfo.processInfo.arguments.contains("--giver-preview-social-video")
         let feedStabilityPreview = ProcessInfo.processInfo.arguments.contains("--giver-preview-feed-stability")
         let webParityPreview = ProcessInfo.processInfo.arguments.contains("--giver-preview-web-parity")
+        let textReplyPreview = ProcessInfo.processInfo.arguments.contains("--giver-preview-text-reply")
         let threadReturnPreview = ProcessInfo.processInfo.arguments.contains("--giver-preview-thread-return")
         let tikTokPreview = ProcessInfo.processInfo.arguments.contains("--giver-preview-tiktok")
         let opaqueViewerPreview = ProcessInfo.processInfo.arguments.contains("--giver-preview-opaque-viewer")
@@ -5146,6 +5165,7 @@ final class GiverPreviewProtocol: URLProtocol, @unchecked Sendable {
             "id":"00000000-0000-4000-8000-000000000001","body":authorRepairPreview ? PublicShareProtection.placeholder : (opaqueViewerPreview ? "Shared clip: https://www.facebook.com/share/r/PrivateViewerToken123/" : (socialVideoPreview ? (tikTokPreview ? "Shared clip: https://www.tiktok.com/@synthetic/video/1234567890123456789" : "Shared clip: https://www.facebook.com/reel/123456789/") : (youtubePreview ? "A shared video for the Campfire: https://youtu.be/dQw4w9WgXcQ" : "Good morning, Giv’er! 🇨🇦 What’s everybody up to today?"))),
             "author":authorRepairPreview ? owner : maya,"likeCount":12,"replyCount":3,"viewCount":42,"boostCount":2,"createdAt":now,"province":"Ontario"
         ]
+        if textReplyPreview { first["body"] = "Synthetic reply test root"; first["replyCount"] = 0 }
         let reactionPreview = ProcessInfo.processInfo.arguments.contains("--giver-preview-reactions")
         if reactionPreview { first["body"]="Synthetic reaction fixture"; first=Self.reactionFixture(first) }
         if galleryPreview { first["body"]="Photo gallery fixture"; first["photoIds"]=galleryIDs; first["mediaReviewStatus"]="approved" }
@@ -5262,6 +5282,21 @@ final class GiverPreviewProtocol: URLProtocol, @unchecked Sendable {
             let input = (try? JSONSerialization.jsonObject(with:requestBytes()) as? [String:Any]) ?? [:]
             if input["targetType"] as? String == "profile", input["handle"] as? String == "mayar" { data = ["ok":true] }
             else { status = 400; data = ["error":"Invalid synthetic report."] }
+        case "/api/posts" where textReplyPreview && request.httpMethod == "POST":
+            let input = (try? JSONSerialization.jsonObject(with: requestBytes()) as? [String:Any]) ?? [:]
+            let body = input["body"] as? String ?? ""
+            let allowed = ["Synthetic Home text reply", "Synthetic Thread text reply", "Synthetic retry text reply"]
+            Self.profileLock.lock(); defer { Self.profileLock.unlock() }
+            if input["replyToId"] as? String != first["id"] as? String || !allowed.contains(body) || Self.previewTextReplies.contains(body) || input["mediaId"] != nil || input["giphyId"] != nil || input["quoteOfId"] != nil {
+                status = 400; data = ["error":"Unexpected or duplicate synthetic reply."]
+            } else if body == "Synthetic retry text reply" && !Self.previewReplyRejected {
+                Self.previewReplyRejected = true
+                status = 422; data = ["error":"Synthetic reply rejected once; try again."]
+            } else {
+                Self.previewTextReplies.append(body)
+                let id = "00000000-0000-4000-8000-" + String(format:"%012d", 300 + Self.previewTextReplies.count)
+                status = 201; data = ["post":["id":id,"body":body,"replyToId":first["id"] as? String ?? "","author":owner,"likeCount":0,"replyCount":0,"createdAt":now]]
+            }
         case "/api/posts" where webParityPreview && request.httpMethod == "POST":
             let input = (try? JSONSerialization.jsonObject(with:requestBytes()) as? [String:Any]) ?? [:]
             Self.profileLock.lock(); defer { Self.profileLock.unlock() }
@@ -5389,6 +5424,13 @@ final class GiverPreviewProtocol: URLProtocol, @unchecked Sendable {
             }
             else if args.contains("--giver-preview-media-review") { data = ["posts":[pendingMediaPreview,rejectedMediaPreview]] }
             else { data = ["posts": args.contains("--giver-preview-quote") ? [quotedPreview,redactedPreview] : [first,second]] }
+        case "/api/posts/00000000-0000-4000-8000-000000000001" where textReplyPreview:
+            Self.profileLock.lock(); let replies = Self.previewTextReplies; Self.profileLock.unlock()
+            var original = first; original["replyCount"] = replies.count
+            let rows: [[String:Any]] = replies.enumerated().map { index, body in
+                ["id":"00000000-0000-4000-8000-" + String(format:"%012d", 301 + index),"body":body,"replyToId":first["id"] as? String ?? "","author":owner,"likeCount":0,"replyCount":0,"createdAt":now]
+            }
+            data = ["post":original,"parent":NSNull(),"replies":rows]
         case "/api/posts/00000000-0000-4000-8000-000000000001" where feedStabilityPreview:
             data = ["post":first,"replies":[scrollFixtureReply]]
         case "/api/posts/00000000-0000-4000-8000-000000000004" where threadReturnPreview || webParityPreview:

@@ -18,21 +18,44 @@ struct MentionTextEditor: UIViewRepresentable {
         view.textColor = .label
         view.accessibilityLabel = label
         view.text = text
-        view.selectedRange = selection
+        view.selectedRange = Self.safeSelection(selection, text: text)
         view.delegate = context.coordinator
         return view
     }
 
     func updateUIView(_ view: UITextView, context: Context) {
         context.coordinator.parent = self
-        view.isEditable = enabled
-        guard view.markedTextRange == nil else { return }
+        // UIKit can synchronously call its delegate while the editor loses
+        // focus or is disabled. Suppress those callbacks for the complete
+        // programmatic update, not only for a text replacement.
         context.coordinator.setting = true
         defer { context.coordinator.setting = false }
+        if !enabled && view.isFirstResponder { view.resignFirstResponder() }
+        if view.isEditable != enabled { view.isEditable = enabled }
+        guard view.markedTextRange == nil else { return }
         if view.text != text {
             view.text = text
-            if NSMaxRange(selection) <= (text as NSString).length { view.selectedRange = selection }
+            view.selectedRange = Self.safeSelection(selection, text: text)
         }
+    }
+
+    static func dismantleUIView(_ view: UITextView, coordinator: Coordinator) {
+        // An inline reply is removed from the lazy feed immediately after
+        // a successful write; never let its responder send a stale binding
+        // update while SwiftUI tears the card down.
+        coordinator.setting = true
+        view.delegate = nil
+        if view.isFirstResponder { view.resignFirstResponder() }
+    }
+
+    private static func safeSelection(_ selection: NSRange, text: String) -> NSRange {
+        let count = (text as NSString).length
+        guard selection.location != NSNotFound, selection.location >= 0,
+              selection.location <= count, selection.length >= 0,
+              selection.length <= count - selection.location else {
+            return NSRange(location: count, length: 0)
+        }
+        return selection
     }
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
@@ -43,12 +66,17 @@ struct MentionTextEditor: UIViewRepresentable {
         init(_ parent: MentionTextEditor) { self.parent = parent }
         func textViewDidChange(_ textView: UITextView) {
             guard !setting else { return }
-            parent.text = textView.text ?? ""
-            parent.selection = textView.markedTextRange == nil ? textView.selectedRange : NSRange(location: 0, length: 0)
+            let updatedText = textView.text ?? ""
+            let updatedSelection = textView.markedTextRange == nil
+                ? MentionTextEditor.safeSelection(textView.selectedRange, text: updatedText)
+                : NSRange(location: 0, length: 0)
+            if parent.text != updatedText { parent.text = updatedText }
+            if parent.selection != updatedSelection { parent.selection = updatedSelection }
         }
         func textViewDidChangeSelection(_ textView: UITextView) {
             guard !setting, textView.markedTextRange == nil else { return }
-            parent.selection = textView.selectedRange
+            let updated = MentionTextEditor.safeSelection(textView.selectedRange, text: textView.text ?? "")
+            if parent.selection != updated { parent.selection = updated }
         }
     }
 }
