@@ -1,0 +1,100 @@
+name: Giv’er owner-only TestFlight reply-fix candidate
+on:
+  push:
+    tags:
+      - 'giver-owner-v1.0-rc13-reply-fix'
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: giver-owner-profile-testflight
+  cancel-in-progress: false
+
+jobs:
+  owner-reply-fix-testflight:
+    if: github.repository == 'wreil76-ship-it/Northline' && github.ref == 'refs/tags/giver-owner-v1.0-rc13-reply-fix' && github.run_attempt == 1
+    environment: giver-testflight
+    runs-on: macos-26-intel
+    timeout-minutes: 35
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 3
+      - name: Require the approved reply-fix source
+        run: |
+          set -eu
+          approved="37839204ca191e72399aeea3ead8fa308d98a7c4"
+          test "$(git rev-parse HEAD^)" = "$approved"
+          test "$(git rev-parse HEAD^^)" = "ac01b5109fc7ae4694a9c0f4e8b0349fda88baee"
+          test "$(git diff --name-only HEAD^^ HEAD^)" = ".github/workflows/giver-ios-reply-archive.yml"
+          set -- $(git rev-list --parents -n 1 HEAD)
+          test "$#" = 2
+          expected="$(printf '%s\n' '.github/workflows/giver-owner-reply-fix-testflight.yml' 'ios/scripts/upload-owner-reply-fix-testflight.sh' | LC_ALL=C sort)"
+          actual="$(git diff --name-only "$approved" HEAD | LC_ALL=C sort)"
+          test "$actual" = "$expected"
+          echo "Exact approved native candidate verified: $approved"
+      - name: Verify exact approved CI evidence before any signing
+        env:
+          ACTIONS_READ_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import json, os, urllib.request
+          repository = 'wreil76-ship-it/Northline'
+          base = 'https://api.github.com/repos/' + repository + '/actions/runs/'
+          headers = {'Authorization': 'Bearer ' + os.environ.pop('ACTIONS_READ_TOKEN'),
+                     'Accept': 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28'}
+          def read(path):
+              req = urllib.request.Request(base + path, headers=headers)
+              with urllib.request.urlopen(req, timeout=30) as response:
+                  return json.load(response)
+          def require_run(run_id, workflow_id, sha):
+              run = read(str(run_id))
+              if run.get('id') != run_id or run.get('head_sha') != sha or run.get('event') != 'push' or run.get('workflow_id') != workflow_id or run.get('status') != 'completed' or run.get('conclusion') != 'success':
+                  raise SystemExit('Exact required CI evidence is not successful.')
+              return read(str(run_id) + '/jobs?filter=latest&per_page=100')['jobs']
+          def require_job(jobs, name, job_id, steps):
+              matches = [job for job in jobs if job.get('name') == name and job.get('id') == job_id]
+              if len(matches) != 1 or matches[0].get('status') != 'completed' or matches[0].get('conclusion') != 'success':
+                  raise SystemExit('Exact required CI job has not completed successfully.')
+              results = {s.get('name'):s.get('conclusion') for s in matches[0].get('steps', [])}
+              if any(results.get(name) != 'success' for name in steps):
+                  raise SystemExit('A required approved CI step has not passed.')
+          phone = require_run(53093846645, 476362393, 'ac01b5109fc7ae4694a9c0f4e8b0349fda88baee')
+          require_job(phone, "Native focused iPhone reply send", 164411277184, ["Test Swift API contracts","Compile for iPhone Simulator","Actual native text reply send, error retry and existing Jukebox reply","Clean up required medium simulator (mandatory)"])
+          preflight = require_run(53096885269, 476404056, '37839204ca191e72399aeea3ead8fa308d98a7c4')
+          require_job(preflight, "Native focused iPad reply send", 164420771327, ["Test Swift API contracts","Compile for iPad Simulator","Actual native text reply send, error retry and existing Jukebox reply","Clean up required large iPad simulator (mandatory)"])
+          require_job(preflight, "universal_unsigned_archive", 164420771545, ["Verify universal app icon asset","Preflight universal iPhone and iPad archive without credentials"])
+          print('Verified all exact-source focused native reply gates and universal archive.')
+          PY
+      - name: Prepare the project
+        run: |
+          xcodebuild -version
+          sdk="$(xcrun --sdk iphoneos --show-sdk-version)"
+          test "${sdk%%.*}" -ge 26
+          HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
+          xcodegen generate --spec ios/project.yml --project ios
+      - name: Sign and upload owner-only internal candidate
+        env:
+          GIVER_SIGNING_MATERIAL: ${{ secrets.GIVER_SIGNING_MATERIAL }}
+          GIVER_ASC_PRIVATE_KEY: ${{ secrets.GIVER_ASC_PRIVATE_KEY }}
+          GIVER_ASC_KEY_ID: ${{ vars.GIVER_ASC_KEY_ID }}
+          GIVER_ASC_ISSUER_ID: ${{ vars.GIVER_ASC_ISSUER_ID }}
+        run: |
+          python3 - <<'PY'
+          import json, os, subprocess
+          try:
+              signing = json.loads(os.environ.pop("GIVER_SIGNING_MATERIAL"))
+              expected = {"team_id","certificate_p12","certificate_password","certificate_sha1","profile","profile_uuid"}
+              if set(signing) != expected or signing["team_id"] != "FF84V4LXD3":
+                  raise ValueError()
+              signing.update(private_key=os.environ.pop("GIVER_ASC_PRIVATE_KEY"),key_id=os.environ.pop("GIVER_ASC_KEY_ID"),issuer_id=os.environ.pop("GIVER_ASC_ISSUER_ID"))
+              if not all(signing[k] for k in signing):
+                  raise ValueError()
+          except (KeyError,ValueError,TypeError,AttributeError):
+              raise SystemExit("Missing or invalid protected signing configuration.")
+          os.environ["GIVER_TESTFLIGHT_AUTH"] = json.dumps(signing)
+          subprocess.run(["bash","ios/scripts/upload-owner-reply-fix-testflight.sh"],check=True)
+          PY
