@@ -1,7 +1,7 @@
-export const MAX_VIDEO_MIB = 40;
+export const MAX_VIDEO_MIB = 150;
 export const MAX_VIDEO_BYTES = MAX_VIDEO_MIB * 1024 * 1024;
 export const MAX_VIDEO_DURATION = 180;
-export const VIDEO_UPLOAD_DEADLINE_MS = 90_000;
+export const VIDEO_UPLOAD_DEADLINE_MS = 240_000;
 // Keep the current playback cap: older Android builds reject files over 8 MiB.
 export const VIDEO_STORED_BYTES = 8 * 1024 * 1024;
 export const VIDEO_PROCESS_DEADLINE_MS = 50_000;
