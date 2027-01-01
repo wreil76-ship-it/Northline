@@ -1,7 +1,7 @@
 // Actual mobile-sized browser with isolated local app and synthetic video only.
 import assert from "node:assert/strict";
 import { spawn, execFileSync } from "node:child_process";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, stat, writeFile, truncate } from "node:fs/promises";
 import { createServer } from "node:net";
 import { createRequire } from "node:module";
 import { join, resolve } from "node:path";
@@ -35,13 +35,23 @@ try {
   let videoRequests=0;
   page.on("request",r=>{if(r.method()==="POST"&&new URL(r.url()).pathname==="/api/videos")videoRequests++;});
   const ff=(seconds,name)=>{const file=join(dir,name);execFileSync("ffmpeg",["-nostdin","-v","error","-y","-f","lavfi","-i","testsrc2=size=320x240:rate=2","-t",String(seconds),"-c:v","libx264","-threads","1","-pix_fmt","yuv420p",file]);return file;};
-  const tooLong=ff(181,"too-long.mp4"),good=ff(150,"good.mp4");
+  const tooLong=ff(181,"too-long.mp4");
+  const good=join(dir,"phone-minute.mp4"), seg=join(dir,"segment.mp4");
+  execFileSync("ffmpeg",["-nostdin","-v","error","-y","-f","lavfi","-i","testsrc2=size=1920x1080:rate=30","-t","6","-c:v","libx264","-preset","ultrafast","-threads","1","-b:v","12M","-minrate","12M","-maxrate","12M","-bufsize","12M","-x264-params","nal-hrd=cbr:force-cfr=1","-pix_fmt","yuv420p",seg]);
+  execFileSync("ffmpeg",["-nostdin","-v","error","-y","-stream_loop","10","-i",seg,"-t","60","-c","copy",good]);
+  const goodSize=(await stat(good)).size;
+  assert.ok(goodSize>40*1024*1024 && goodSize<=150*1024*1024,`phone fixture is ${goodSize} bytes`);
+  const tooLarge=join(dir,"too-large.mp4"); await writeFile(tooLarge,""); await truncate(tooLarge,150*1024*1024+1);
   await page.goto(base);
   const composer=page.locator(".composer").first();
   const draft=composer.getByRole("textbox",{name:"Write a post",exact:true});
   await draft.click();await draft.fill("Synthetic draft retained");
-  assert.ok(await composer.getByText(/180 seconds, 40 MB and 1080p/).isVisible());
+  assert.ok(await composer.getByText(/180 seconds, 150 MB and 1080p/).isVisible());
   const file=composer.locator('input[type="file"]');
+  await file.setInputFiles(tooLarge);
+  await composer.getByRole("alert").filter({hasText:"Videos must be 150 MB or smaller."}).waitFor({timeout:15000});
+  assert.equal(videoRequests,0,"Oversize video must not be uploaded");
+  assert.equal(await draft.inputValue(),"Synthetic draft retained");
   await file.setInputFiles(tooLong);
   await composer.getByRole("alert").filter({hasText:"Choose a video no longer than 180 seconds."}).waitFor({timeout:15000});
   assert.equal(await composer.getByRole("button",{name:"Full Send",exact:true}).isDisabled(),true);
@@ -49,7 +59,7 @@ try {
   await composer.getByRole("button",{name:"Remove",exact:true}).click();
   assert.equal(await draft.inputValue(),"Synthetic draft retained");
   await file.setInputFiles(good);
-  await page.waitForFunction(()=>{const video=document.querySelector('video[aria-label="Video preview"]');return video && video.readyState>=1 && video.duration>=149.4;});
+  await page.waitForFunction(()=>{const video=document.querySelector('video[aria-label="Video preview"]');return video && video.readyState>=1 && video.duration>=59.4;});
   const result=page.waitForResponse(r=>r.request().method()==="POST"&&new URL(r.url()).pathname==="/api/videos",{timeout:120000});
   const posted=page.waitForResponse(r=>r.request().method()==="POST"&&new URL(r.url()).pathname==="/api/posts",{timeout:120000});
   await composer.getByRole("button",{name:"Full Send",exact:true}).click();
@@ -63,7 +73,7 @@ try {
   await page.locator("article.post").getByText("Synthetic draft retained",{exact:true}).waitFor();
   assert.equal(videoRequests,1);
   assert.equal(await draft.inputValue(),"");
-  console.log("PASS: mobile composer rejects 181 seconds before upload, preserves draft, and publishes 150 seconds through real UI.");
+  console.log("PASS: mobile composer rejects >150 MB and 181 seconds before upload, preserves draft, and publishes a high-bitrate 60s clip above the old 40 MB limit through real UI.");
 } finally {
   await browser?.close();
   if(app.exitCode===null&&app.signalCode===null){app.kill("SIGTERM");await new Promise(r=>app.once("exit",r));}

@@ -122,13 +122,13 @@ Use **Add a photo or video** in the web composer. Each post may include one
 uploaded attachment or a GIPHY GIF. JPEG, PNG, WebP and GIF image uploads
 are limited to 4 MB and re-encoded without file metadata.
 
-Video uploads accept MP4, MOV and WebM clips up to 180 seconds, 40 MB and 1080p
+Video uploads accept MP4, MOV and WebM clips up to 180 seconds, 150 MB and 1080p
 portrait or landscape. The Docker image installs FFmpeg from Debian; local
 development needs `ffmpeg` and `ffprobe` available in `/usr/bin` or `/bin`.
 Videos are re-encoded as H.264/AAC MP4 without original file metadata. A clip
 plays only when a viewer chooses to play it, and byte ranges are authorized the
 same way as a full playback request. The one-machine install processes one clip
-at a time and shares the existing media storage cap. Clips longer than 60 seconds are capped at 480p (landscape or portrait), 24 fps and a tighter bitrate to preserve the existing 8 MiB output limit, compatibility with existing Android players, and the existing processing timeout. Uploads have a bounded 90-second deadline; the web composer checks available local duration metadata and retains the draft on errors. Larger uploads or high
+at a time and shares the existing media storage cap. Clips longer than 60 seconds are capped at 480p (landscape or portrait), 24 fps and a tighter bitrate to preserve the existing 8 MiB output limit, compatibility with existing Android players, and the existing processing timeout. The larger source is streamed to a private temporary file and discarded after conversion. Uploads have a bounded 240-second deadline; the web composer checks available local duration metadata and retains the draft on errors. Larger uploads or high
 traffic will need a separate conversion worker and storage plan.
 
 ## Optional email password recovery

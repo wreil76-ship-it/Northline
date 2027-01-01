@@ -21,6 +21,7 @@ const input = join(temp, "source.mov");
 const webm = join(temp, "source.webm");
 const thirtyFile = join(temp, "thirty.mp4");
 const minuteFile = join(temp, "minute.mp4");
+const largeSegment = join(temp, "large-segment.mov");
 const oversizedResolutionFile = join(temp, "resolution.mp4");
 const longFile = join(temp, "long.mp4");
 const segmentFile = join(temp, "segment.mp4");
@@ -71,7 +72,13 @@ try {
     "-metadata", `comment=${marker}`, input);
   ff("-f", "lavfi", "-i", "color=size=100x70:rate=5", "-t", "1", "-c:v", "libvpx", "-threads", "1", webm);
   ff("-f", "lavfi", "-i", "color=size=100x70:rate=2", "-t", "30", "-c:v", "libx264", "-threads", "1", thirtyFile);
-  ff("-f", "lavfi", "-i", "testsrc2=size=640x360:rate=15", "-t", "60", "-c:v", "libx264", "-preset", "ultrafast", "-threads", "1", "-b:v", "1200k", "-maxrate", "1200k", "-bufsize", "1200k", "-pix_fmt", "yuv420p", minuteFile);
+  // A high-bitrate minute from a phone can easily exceed 40 MiB. A short
+  // moving 1080p segment with constant-rate filler exercises large real
+  // media input without relying on private footage or a giant test encode.
+  ff("-f", "lavfi", "-i", "testsrc2=size=1920x1080:rate=30", "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo",
+    "-t", "6", "-c:v", "libx264", "-preset", "ultrafast", "-threads", "1", "-b:v", "19M", "-minrate", "19M", "-maxrate", "19M", "-bufsize", "19M",
+    "-x264-params", "nal-hrd=cbr:force-cfr=1", "-pix_fmt", "yuv420p", "-c:a", "aac", "-metadata", `comment=${marker}`, largeSegment);
+  ff("-stream_loop", "10", "-i", largeSegment, "-t", "60", "-c", "copy", "-metadata", `comment=${marker}`, minuteFile);
   ff("-f", "lavfi", "-i", "color=size=1922x1080:rate=2", "-t", "1", "-c:v", "libx264", "-threads", "1", oversizedResolutionFile);
   ff("-f", "lavfi", "-i", "color=size=100x70:rate=2", "-t", "181", "-c:v", "libx264", "-threads", "1", longFile);
   // High-resolution moving synthetic video with silent audio and embedded synthetic metadata;
@@ -88,7 +95,7 @@ try {
   const upload = (api, body = bytes, headers = {}) => api("/api/videos", { method: "POST", body, headers });
   assert.ok([401, 403].includes((await upload(unauthenticated)).status));
   assert.equal((await upload(alice, bytes, { "x-csrf-token": "wrong" })).status, 403);
-  assert.equal((await upload(alice, Buffer.alloc(40 * 1024 * 1024 + 1))).status, 413);
+  assert.equal((await upload(alice, Buffer.alloc(150 * 1024 * 1024 + 1))).status, 413);
   assert.equal((await upload(alice, Buffer.from("ordinary text, not a clip"))).status, 400);
   const tooLong = await upload(alice, await readFile(longFile));
   assert.equal(tooLong.status, 400);
@@ -98,7 +105,10 @@ try {
   assert.match(await resolution.text(), /1080p/);
   const thirty = await upload(alice, await readFile(thirtyFile));
   assert.equal(thirty.status, 201, await thirty.text());
-  const minute = await upload(alice, await readFile(minuteFile));
+  const largeMinute = await readFile(minuteFile);
+  assert.ok(largeMinute.length > 120 * 1024 * 1024 && largeMinute.length <= 150 * 1024 * 1024, `large one-minute source must be >120 and <=150 MiB: ${largeMinute.length}`);
+  const minuteStart = performance.now();
+  const minute = await upload(alice, largeMinute);
   assert.equal(minute.status, 201, await minute.clone().text());
   const minuteId = (await minute.json()).id;
   const minutePost = await sendJson(alice, "/api/posts", { body: "Minute clip", mediaId: minuteId });
@@ -108,6 +118,8 @@ try {
   await writeFile(resultFile, minuteStored);
   const minuteProbe = JSON.parse(execFileSync("ffprobe", ["-v", "error", "-show_format", "-of", "json", resultFile]));
   assert.ok(Number(minuteProbe.format.duration) >= 59.4 && Number(minuteProbe.format.duration) <= 60.1, "minute clip was not fully preserved");
+  assert.ok(!minuteStored.includes(marker));
+  console.log(`High-bitrate 60s: ${largeMinute.length} input bytes, ${minuteStored.length} stored bytes, ${Math.round(performance.now()-minuteStart)}ms end-to-end local`);
   for (const [file, seconds] of [[extendedFile, 150], [maxFile, 180]]) {
     const source = await readFile(file);
     assert.ok(source.length > 20 * 1024 * 1024 && source.length <= 40 * 1024 * 1024, "extended input must exercise the raised input size");
@@ -181,7 +193,7 @@ try {
   assert.equal(image.post.mediaKind, "image");
   assert.equal((await alice(`/api/media/${imageId}`)).headers.get("content-type"), "image/webp");
 
-  console.log("Passed 30, 60, 150 and 180 second uploads, 181 second and 1080p/40 MB rejection, stored 8 MiB cap, MOV/WebM encoding, metadata stripping, silent audio stream, playback ranges, private access and photo regression.");
+  console.log("Passed 30, 60, 150 and 180 second uploads, 181 second and 1080p/150 MB rejection, stored 8 MiB cap, MOV/WebM encoding, metadata stripping, silent audio stream, playback ranges, private access and photo regression.");
 } finally {
   child.kill();
   if (child.exitCode === null && child.signalCode === null) await new Promise((resolve) => child.once("exit", resolve));
