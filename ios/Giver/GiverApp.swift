@@ -1264,7 +1264,12 @@ struct SelectedVideo: Transferable {
     static var transferRepresentation: some TransferRepresentation {
         FileRepresentation(importedContentType: .movie) { source in
             let size = try source.file.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
-            guard size > 0, size <= GiverVideoLimits.maxUploadBytes else { throw APIError(status: 413, message: "Videos must be 20 MB or smaller.") }
+            guard size > 0, size <= GiverVideoLimits.maxUploadBytes else { throw APIError(status: 413, message: GiverVideoLimits.sizeMessage) }
+            // Early feedback for readable local metadata; the server still validates every clip.
+            let asset = AVURLAsset(url: source.file)
+            if let duration = try? await asset.load(.duration), GiverVideoLimits.tooLong(duration.seconds) {
+                throw APIError(status: 400, message: GiverVideoLimits.durationMessage)
+            }
             return SelectedVideo(data: try Data(contentsOf: source.file))
         }
     }
@@ -2386,7 +2391,7 @@ struct ComposeScreen: View {
                     Button { gifPicker = true } label: { Label("Add GIF", systemImage: "photo.stack").frame(minHeight:44) }
                         .accessibilityIdentifier("composer-add-gif").disabled(preparingMedia || !photoItems.isEmpty || videoItem != nil)
                     if preparingMedia { ProgressView("Preparing attachment…") }
-                    Text("Up to four photos, 4 MB each; videos up to \(GiverVideoLimits.maxDurationSeconds) seconds, 20 MB and 1080p. Metadata is stripped on upload.").font(.caption).foregroundStyle(GiverColors.muted)
+                    Text("Up to four photos, 4 MB each; videos up to \(GiverVideoLimits.maxDurationSeconds) seconds, \(GiverVideoLimits.maxUploadMiB) MB and 1080p. Longer clips are compressed for playback. Metadata is stripped on upload.").font(.caption).foregroundStyle(GiverColors.muted)
                     Picker("Replies", selection: replyControlBinding) {
                         Text("Everyone").tag("everyone")
                         Text("People I follow").tag("following")

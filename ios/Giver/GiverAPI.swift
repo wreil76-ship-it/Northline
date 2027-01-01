@@ -4,8 +4,15 @@ import FoundationNetworking
 #endif
 
 enum GiverVideoLimits {
-    static let maxDurationSeconds = 60
-    static let maxUploadBytes = 20 * 1024 * 1024
+    static let maxDurationSeconds = 180
+    static let maxUploadMiB = 40
+    static let maxUploadBytes = maxUploadMiB * 1024 * 1024
+    static let uploadTimeout: TimeInterval = 165
+    static var sizeMessage: String { "Videos must be \(maxUploadMiB) MB or smaller." }
+    static var durationMessage: String { "Choose a video no longer than \(maxDurationSeconds) seconds." }
+    static func tooLong(_ seconds: Double) -> Bool {
+        seconds.isFinite && seconds > Double(maxDurationSeconds) + 0.03
+    }
 }
 
 struct Member: Decodable, Identifiable {
@@ -725,7 +732,7 @@ private final class NoRedirects: NSObject, URLSessionTaskDelegate, Sendable {
         configuration.urlCache = nil
         configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
         configuration.timeoutIntervalForRequest = 25
-        configuration.timeoutIntervalForResource = 150
+        configuration.timeoutIntervalForResource = 180
         session = URLSession(configuration: configuration, delegate: NoRedirects(), delegateQueue: nil)
     }
 
@@ -1404,13 +1411,13 @@ private final class NoRedirects: NSObject, URLSessionTaskDelegate, Sendable {
     }
     func uploadVideo(_ data: Data) async throws -> String {
         guard !data.isEmpty, data.count <= GiverVideoLimits.maxUploadBytes else {
-            throw APIError(status: 413, message: "Videos must be 20 MB or smaller.")
+            throw APIError(status: 413, message: GiverVideoLimits.sizeMessage)
         }
         if csrf == nil { _ = try await viewer() }
         guard let csrf else { throw APIError(status: 401, message: "Sign in to continue.") }
         var request = URLRequest(url: base.appendingPathComponent("api").appendingPathComponent("videos"))
         request.httpMethod = "POST"; request.httpBody = data
-        request.timeoutInterval = 120
+        request.timeoutInterval = GiverVideoLimits.uploadTimeout
         request.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         request.setValue(base.absoluteString, forHTTPHeaderField: "Origin")
