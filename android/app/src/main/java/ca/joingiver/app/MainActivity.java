@@ -369,7 +369,7 @@ public final class MainActivity extends ComponentActivity {
             screen=root;owner=owner();this.key=key;this.draft=draft;this.changed=changed;holder=column();add(box,holder);
             choose=button("Choose photos (up to 4)",()->choosePostPhotos(this),false);add(box,choose);
             chooseVideo=button("Choose a video",()->choosePostVideo(this),false);add(box,chooseVideo);
-            add(box,label("Selected photos or one video stay in this draft until Full Send. Video limit: 60 seconds, 20 MB, 1080p. Giv’er processes media and strips metadata before sharing.",13,MUTED));
+            add(box,label("Selected photos or one video stay in this draft until Full Send. Video limit: "+(PostVideo.MAX_DURATION/1000)+" seconds, "+PostVideo.MAX_MIB+" MB, 1080p. Longer clips are compressed for playback. Giv’er processes media and strips metadata before sharing.",13,MUTED));
             photoDrafts.add(this);
             PhotoDraftSnapshot saved=preservedPhotoDrafts.remove(key);
             if(saved!=null&&owner.equals(saved.owner)&&routeKey.equals(saved.route)){items.addAll(saved.photos);video=saved.video;draft.setText(saved.text);update();}
@@ -646,7 +646,7 @@ public final class MainActivity extends ComponentActivity {
         if(!"content".equals(uri.getScheme())){status.setText("Choose a video using the device picker.");return;}
         final PostVideo.Prepared[] selected={null};
         load(()->{try(java.io.InputStream input=getContentResolver().openInputStream(uri)){selected[0]=PostVideo.prepare(input);}
-            catch(java.io.IOException|RuntimeException e){throw new GiverApi.Failure(400,"Choose a readable video up to 60 seconds, 20 MB and 1080p.");}return new JSONObject();
+            catch(java.io.IOException|RuntimeException e){throw new GiverApi.Failure(400,PostVideo.LIMIT_MESSAGE);}return new JSONObject();
          },ignored->{if(draft.current()&&!draft.hasMedia()){draft.video=selected[0];draft.changed.run();draft.update();status.setText("Video preview ready. Full Send shares it.");}});
     }
     private String uploadDraftVideo(PostVideo.Prepared video,String draftOwner)throws Exception{
