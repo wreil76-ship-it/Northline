@@ -97,7 +97,7 @@ final class GiverApi {
             return requestBytes("POST",path,body.toByteArray(),"multipart/form-data; boundary="+boundary,csrf);
         }
         @Override public JSONObject uploadPostVideo(byte[] clip,String csrf)throws Exception{
-            if(clip==null||clip.length==0||clip.length>20*1024*1024)throw new Failure(413,"Videos must be 20 MB or smaller.");
+            if(clip==null||clip.length==0||clip.length>PostVideo.MAX_BYTES)throw new Failure(413,PostVideo.SIZE_MESSAGE);
             return requestBytes("POST","/api/videos",clip,"application/octet-stream",csrf);
         }
         private JSONObject requestBytes(String method,String path,byte[] bytes,String contentType,String csrf)throws Exception {
@@ -110,7 +110,7 @@ final class GiverApi {
             connection.setInstanceFollowRedirects(false);
             connection.setUseCaches(false);
             connection.setConnectTimeout(12000);
-            connection.setReadTimeout(path.equals("/api/videos")?75000:20000);
+            connection.setReadTimeout(path.equals("/api/videos")?165000:20000);
             connection.setRequestMethod(method);
             connection.setRequestProperty("Accept", "application/json");
             connection.setRequestProperty("Cache-Control", "no-store");
@@ -248,7 +248,7 @@ final class GiverApi {
         return photos;
     }
     JSONObject uploadPostVideo(byte[] clip)throws Exception{
-        if(clip==null||clip.length==0||clip.length>20*1024*1024)throw new Failure(413,"Videos must be 20 MB or smaller.");
+        if(clip==null||clip.length==0||clip.length>PostVideo.MAX_BYTES)throw new Failure(413,PostVideo.SIZE_MESSAGE);
         if(csrf==null)me();if(csrf==null||csrf.isEmpty())throw new Failure(401,"Sign in to continue.");
         try{JSONObject result=transport.uploadPostVideo(clip,csrf);
             if(!Contract.validId(result.optString("id"))||!"video".equals(result.optString("mediaKind")))throw new IOException("Invalid video upload response.");

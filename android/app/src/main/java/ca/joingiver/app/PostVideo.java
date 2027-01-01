@@ -7,8 +7,10 @@ import android.os.Build;
 import java.io.*;
 
 final class PostVideo {
-    static final int MAX_BYTES=20*1024*1024;
-    static final long MAX_DURATION=60_000;
+    static final int MAX_MIB=40, MAX_BYTES=MAX_MIB*1024*1024;
+    static final long MAX_DURATION=180_000;
+    static final String SIZE_MESSAGE="Videos must be "+MAX_MIB+" MB or smaller.";
+    static final String LIMIT_MESSAGE="Choose a video up to "+(MAX_DURATION/1000)+" seconds, "+MAX_MIB+" MB and 1080p.";
     static final int MAX_PIXELS=1920*1080;
     static final class Prepared {
         final byte[] bytes;final long duration;final int width,height;final Bitmap thumbnail;
@@ -29,19 +31,37 @@ final class PostVideo {
     static boolean validLimits(long bytes,long millis,int width,int height){
         return bytes>0&&bytes<=MAX_BYTES&&millis>0&&millis<=MAX_DURATION&&width>=2&&height>=2&&width<=1920&&height<=1920&&(long)width*height<=MAX_PIXELS;
     }
-    static Prepared prepare(InputStream input)throws IOException{
-        if(input==null)throw new IOException("Video unavailable.");
-        ByteArrayOutputStream out=new ByteArrayOutputStream();byte[] buffer=new byte[16*1024];int n,total=0;
-        while((n=input.read(buffer))!=-1){if((total+=n)>MAX_BYTES)throw new IOException("Videos must be 20 MB or smaller.");out.write(buffer,0,n);}
-        byte[] bytes=out.toByteArray();
+    static byte[] readBounded(InputStream input,int limit)throws IOException{
+        if(input==null||limit<1||limit>MAX_BYTES)throw new IOException("Video unavailable.");
+        // Chunked admission avoids ByteArrayOutputStream's excess doubling allocation.
+        // Release chunks as we copy the admitted input into the final exact-size array.
+        byte[] bytes;
+        try{
+            java.util.ArrayList<byte[]> chunks=new java.util.ArrayList<>();
+            int total=0;
+            while(true){
+                byte[] buffer=new byte[Math.min(256*1024,limit-total+1)];int filled=0;
+                while(filled<buffer.length){int n=input.read(buffer,filled,buffer.length-filled);if(n<0)break;if(n==0)throw new IOException("Video unavailable.");filled+=n;}
+                if(filled==0)break;
+                byte[] chunk=filled==buffer.length?buffer:java.util.Arrays.copyOf(buffer,filled);
+                if((total+=chunk.length)>limit)throw new IOException(SIZE_MESSAGE);
+                chunks.add(chunk);
+            }
+            bytes=new byte[total];int offset=0;
+            for(int i=0;i<chunks.size();i++){byte[] chunk=chunks.set(i,null);System.arraycopy(chunk,0,bytes,offset,chunk.length);offset+=chunk.length;}
+        }catch(OutOfMemoryError ex){throw new IOException("Not enough memory to prepare this video. Try a smaller clip.",ex);}
         if(bytes.length==0)throw new IOException("Choose a video.");
+        return bytes;
+    }
+    static Prepared prepare(InputStream input)throws IOException{
+        byte[] bytes=readBounded(input,MAX_BYTES);
         MediaMetadataRetriever retriever=new MediaMetadataRetriever();MemorySource source=new MemorySource(bytes);
         try{
             retriever.setDataSource(source);
             long duration=Long.parseLong(retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION));
             int width=Integer.parseInt(retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH));
             int height=Integer.parseInt(retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT));
-            if(!validLimits(bytes.length,duration,width,height))throw new IOException("Choose a video up to 60 seconds, 20 MB and 1080p.");
+            if(!validLimits(bytes.length,duration,width,height))throw new IOException(LIMIT_MESSAGE);
             Bitmap thumb=null;
             try{
                 if(Build.VERSION.SDK_INT>=27)thumb=retriever.getScaledFrameAtTime(0,MediaMetadataRetriever.OPTION_CLOSEST_SYNC,320,180);

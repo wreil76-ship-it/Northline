@@ -59,6 +59,12 @@ public class GiverApiTest {
         try{client.jukeboxPresence(tab,0,"heartbeat");fail("Invalid sequence");}catch(IllegalArgumentException expected){}
         assertEquals(n,fake.requests.size());
     }
+    @Test public void videoPreparationBoundsInputBeforeMetadataDecode()throws Exception {
+        byte[] exact=new byte[512*1024];exact[0]=9;exact[exact.length-1]=11;
+        assertArrayEquals(exact,PostVideo.readBounded(new java.io.ByteArrayInputStream(exact),exact.length));
+        try{PostVideo.readBounded(new java.io.ByteArrayInputStream(new byte[exact.length+1]),exact.length);fail("Over-limit upload");}catch(java.io.IOException expected){assertEquals(PostVideo.SIZE_MESSAGE,expected.getMessage());}
+        try{PostVideo.readBounded(new java.io.ByteArrayInputStream(new byte[0]),exact.length);fail("Empty upload");}catch(java.io.IOException expected){}
+    }
     @Test public void selectedVideoUsesAuthenticatedCanonicalUploadAndBoundedRanges()throws Exception {
         Synthetic fake=new Synthetic();GiverApi client=new GiverApi(fake);client.login("testactor","synthetic");
         byte[] synthetic={1,2,3,4,5};assertEquals(ID,client.uploadPostVideo(synthetic).optString("id"));
@@ -75,8 +81,8 @@ public class GiverApiTest {
         try{client.publishCabin("books","",false,java.util.Collections.singletonList(ACTOR),ID);fail("Mixed cabin media");}catch(GiverApi.Failure expected){}
         try{client.uploadPostVideo(new byte[0]);fail("Empty upload");}catch(GiverApi.Failure expected){}
         assertEquals(count,fake.requests.size());
-        assertTrue(PostVideo.validLimits(20*1024*1024,60_000,1920,1080));assertTrue(PostVideo.validLimits(10,1000,1080,1920));
-        assertFalse(PostVideo.validLimits(20*1024*1024+1,1000,320,180));assertFalse(PostVideo.validLimits(100,60_001,320,180));assertFalse(PostVideo.validLimits(100,1000,1920,1920));
+        assertTrue(PostVideo.validLimits(40*1024*1024,180_000,1920,1080));assertTrue(PostVideo.validLimits(29*1024*1024,150_000,1920,1080));assertTrue(PostVideo.validLimits(10,1000,1080,1920));
+        assertFalse(PostVideo.validLimits(40*1024*1024+1,1000,320,180));assertFalse(PostVideo.validLimits(100,180_001,320,180));assertFalse(PostVideo.validLimits(100,1000,1920,1920));
         JSONObject row=GiverApi.json("id",ACTOR,"author",GiverApi.json("id",ACTOR),"hidden",false,"removed",false,"mediaKind","video","mediaId",ID,"mediaReviewStatus","pending");
         assertNull(PostVideo.visibleVideoId(row,ID,"viewer",false));assertEquals(ID,PostVideo.visibleVideoId(row,ACTOR,"actor",false));
         assertNull(PostVideo.visibleVideoId(row.put("removed",true),ACTOR,"actor",false));
