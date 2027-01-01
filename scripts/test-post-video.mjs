@@ -23,6 +23,9 @@ const thirtyFile = join(temp, "thirty.mp4");
 const minuteFile = join(temp, "minute.mp4");
 const oversizedResolutionFile = join(temp, "resolution.mp4");
 const longFile = join(temp, "long.mp4");
+const segmentFile = join(temp, "segment.mp4");
+const extendedFile = join(temp, "extended.mp4");
+const maxFile = join(temp, "max.mp4");
 const resultFile = join(temp, "output.mp4");
 const marker = "SYNTHETIC_PRIVATE_METADATA_41";
 const ff = (...args) => execFileSync("ffmpeg", ["-nostdin", "-v", "error", "-y", ...args]);
@@ -70,7 +73,13 @@ try {
   ff("-f", "lavfi", "-i", "color=size=100x70:rate=2", "-t", "30", "-c:v", "libx264", "-threads", "1", thirtyFile);
   ff("-f", "lavfi", "-i", "testsrc2=size=640x360:rate=15", "-t", "60", "-c:v", "libx264", "-preset", "ultrafast", "-threads", "1", "-b:v", "1200k", "-maxrate", "1200k", "-bufsize", "1200k", "-pix_fmt", "yuv420p", minuteFile);
   ff("-f", "lavfi", "-i", "color=size=1922x1080:rate=2", "-t", "1", "-c:v", "libx264", "-threads", "1", oversizedResolutionFile);
-  ff("-f", "lavfi", "-i", "color=size=100x70:rate=2", "-t", "61", "-c:v", "libx264", "-threads", "1", longFile);
+  ff("-f", "lavfi", "-i", "color=size=100x70:rate=2", "-t", "181", "-c:v", "libx264", "-threads", "1", longFile);
+  // High-resolution moving synthetic video with silent audio and embedded synthetic metadata;
+  // loop a short segment to exercise the entire 150/180-second conversion.
+  ff("-f", "lavfi", "-i", "testsrc2=size=1920x1080:rate=30", "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo",
+    "-t", "15", "-c:v", "libx264", "-preset", "ultrafast", "-threads", "1", "-b:v", "1500k", "-maxrate", "1500k", "-bufsize", "1500k", "-pix_fmt", "yuv420p", "-c:a", "aac", "-metadata", `comment=${marker}`, segmentFile);
+  ff("-stream_loop", "11", "-i", segmentFile, "-t", "150", "-c", "copy", "-metadata", `comment=${marker}`, extendedFile);
+  ff("-stream_loop", "12", "-i", segmentFile, "-t", "180", "-c", "copy", "-metadata", `comment=${marker}`, maxFile);
   const bytes = await readFile(input);
   const unauthenticated = client();
   const alice = await signup("alice");
@@ -79,11 +88,11 @@ try {
   const upload = (api, body = bytes, headers = {}) => api("/api/videos", { method: "POST", body, headers });
   assert.ok([401, 403].includes((await upload(unauthenticated)).status));
   assert.equal((await upload(alice, bytes, { "x-csrf-token": "wrong" })).status, 403);
-  assert.equal((await upload(alice, Buffer.alloc(20 * 1024 * 1024 + 1))).status, 413);
+  assert.equal((await upload(alice, Buffer.alloc(40 * 1024 * 1024 + 1))).status, 413);
   assert.equal((await upload(alice, Buffer.from("ordinary text, not a clip"))).status, 400);
   const tooLong = await upload(alice, await readFile(longFile));
   assert.equal(tooLong.status, 400);
-  assert.match(await tooLong.text(), /60 seconds/);
+  assert.match(await tooLong.text(), /180 seconds/);
   const resolution = await upload(alice, await readFile(oversizedResolutionFile));
   assert.equal(resolution.status, 400);
   assert.match(await resolution.text(), /1080p/);
@@ -99,6 +108,26 @@ try {
   await writeFile(resultFile, minuteStored);
   const minuteProbe = JSON.parse(execFileSync("ffprobe", ["-v", "error", "-show_format", "-of", "json", resultFile]));
   assert.ok(Number(minuteProbe.format.duration) >= 59.4 && Number(minuteProbe.format.duration) <= 60.1, "minute clip was not fully preserved");
+  for (const [file, seconds] of [[extendedFile, 150], [maxFile, 180]]) {
+    const source = await readFile(file);
+    assert.ok(source.length > 20 * 1024 * 1024 && source.length <= 40 * 1024 * 1024, "extended input must exercise the raised input size");
+    const began = performance.now();
+    const uploaded = await upload(alice, source);
+    assert.equal(uploaded.status, 201, await uploaded.clone().text());
+    const { id: extendedId } = await uploaded.json();
+    assert.equal((await sendJson(alice, "/api/posts", { body: "Extended synthetic clip", mediaId: extendedId })).status, 201);
+    const stored = Buffer.from(await (await bob(`/api/media/${extendedId}`)).arrayBuffer());
+    assert.ok(stored.length > 100 && stored.length <= 8 * 1024 * 1024);
+    assert.ok(!stored.includes(marker));
+    await writeFile(resultFile, stored);
+    const extendedProbe = JSON.parse(execFileSync("ffprobe", ["-v", "error", "-show_streams", "-show_format", "-of", "json", resultFile]));
+    assert.ok(Number(extendedProbe.format.duration) >= seconds - 0.6 && Number(extendedProbe.format.duration) <= seconds + 0.1);
+    assert.equal(extendedProbe.streams[0].codec_name, "h264");
+    assert.ok(extendedProbe.streams[0].height <= 480 && extendedProbe.streams[0].width <= 854);
+    assert.equal(extendedProbe.streams[1].codec_name, "aac");
+    assert.equal((await bob(`/api/media/${extendedId}`, { headers: { range: "bytes=0-1" } })).status, 206);
+    console.log(`Extended ${seconds}s: ${source.length} input bytes, ${stored.length} stored bytes, ${Math.round(performance.now()-began)}ms end-to-end local`);
+  }
   const convertedWebm = await upload(alice, await readFile(webm));
   assert.equal(convertedWebm.status, 201, await convertedWebm.text());
   const video = await upload(alice);
@@ -152,7 +181,7 @@ try {
   assert.equal(image.post.mediaKind, "image");
   assert.equal((await alice(`/api/media/${imageId}`)).headers.get("content-type"), "image/webp");
 
-  console.log("Passed 30 and 60 second uploads, 61 second and 1080p/20 MB rejection, stored 8 MiB cap, MOV/WebM encoding, metadata stripping, silent audio stream, playback ranges, private access and photo regression.");
+  console.log("Passed 30, 60, 150 and 180 second uploads, 181 second and 1080p/40 MB rejection, stored 8 MiB cap, MOV/WebM encoding, metadata stripping, silent audio stream, playback ranges, private access and photo regression.");
 } finally {
   child.kill();
   if (child.exitCode === null && child.signalCode === null) await new Promise((resolve) => child.once("exit", resolve));

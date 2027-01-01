@@ -9,7 +9,7 @@ import type { GiphyGif } from "@/lib/giphy-client";
 import { GifPicker } from "./GifPicker";
 import { MentionTextarea } from "./MentionTextarea";
 import type { Post } from "./PostCard";
-import { MAX_VIDEO_BYTES, MAX_VIDEO_DURATION, VIDEO_ACCEPT } from "@/lib/video-limits";
+import { MAX_VIDEO_BYTES, MAX_VIDEO_DURATION, MAX_VIDEO_MIB, VIDEO_ACCEPT, VIDEO_TOO_LONG, VIDEO_TOO_LARGE, VIDEO_UPLOAD_DEADLINE_MS, VIDEO_PROCESS_DEADLINE_MS, videoDurationTooLong } from "@/lib/video-limits";
 import {protectPublicLinks,PUBLIC_LINK_WARNING} from "@/lib/public-link-privacy";
 import {findPrivateShare,validConvertedUrl,CONVERSION_CONSENT,CONVERSION_FAILURE} from "@/lib/share-conversion";
 
@@ -37,7 +37,7 @@ export function Composer({
   const [body, setBody] = useState("");
   const [expanded, setExpanded] = useState(!compact);
   const [replyControl, setReplyControl] = useState(defaultReplyControl || "everyone");
-  const [selected, setSelected] = useState<{ file: File; video: boolean; preview: string; uploadedId?: string }[]>([]);
+  const [selected, setSelected] = useState<{ file: File; video: boolean; preview: string; uploadedId?: string; duration?: number }[]>([]);
   const previewURLs = useRef(new Set<string>());
   const [uploading, setUploading] = useState(false);
   const locked = useRef(false);
@@ -72,6 +72,7 @@ export function Composer({
       setPii([]);setConversionStatus("Direct public link ready. Review it before posting.");
     }catch{setError(CONVERSION_FAILURE);}finally{locked.current=false;setConverting(false);}
   }
+  const durationError = selected.some(item => item.video && videoDurationTooLong(item.duration ?? NaN)) ? VIDEO_TOO_LONG : "";
   const dirty = Boolean(body.trim() || selected.length || gif || communityGif);
   useEffect(() => { onDraftStateChange?.({ dirty, busy: busy||converting }); }, [dirty, busy, converting, onDraftStateChange]);
 
@@ -104,7 +105,7 @@ export function Composer({
     if (selected.length + next.length > 4) { setError("You can attach up to four photos."); return; }
     for (const {file,video} of next) {
       if (file.size > (video ? MAX_VIDEO_BYTES : 4 * 1024 * 1024)) {
-        setError(video ? "Videos must be 20 MB or smaller." : "Each photo must be 4 MB or smaller.");
+        setError(video ? VIDEO_TOO_LARGE : "Each photo must be 4 MB or smaller.");
         return;
       }
     }
@@ -119,9 +120,16 @@ export function Composer({
 
   async function upload(file: File, video: boolean) {
     if (video) {
-      return api<{ id: string }>("/api/videos", {
-        method: "POST", headers: { "content-type": "application/octet-stream" }, body: file,
-      });
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), VIDEO_UPLOAD_DEADLINE_MS + VIDEO_PROCESS_DEADLINE_MS + 25_000);
+      try {
+        return await api<{ id: string }>("/api/videos", {
+          method: "POST", headers: { "content-type": "application/octet-stream" }, body: file, signal: controller.signal,
+        });
+      } catch (err) {
+        if (controller.signal.aborted) throw new Error("Video upload timed out. Your draft is still here; try again on a faster connection.");
+        throw err;
+      } finally { clearTimeout(timer); }
     }
     const form = new FormData();
     form.set("file", file);
@@ -139,6 +147,7 @@ export function Composer({
 
   async function submit(confirmPii = false) {
     if (locked.current) return;
+    if(durationError){setError(durationError);return;}
     if(blockedLink){setError(PUBLIC_LINK_WARNING);return;}
     locked.current = true;
     onDraftStateChange?.({ dirty, busy: true });
@@ -216,7 +225,10 @@ export function Composer({
       {selected.length ? <>
         <div className={selected.length > 1 ? "photo-grid" : "media"}>
           {selected.map((item,index) => <div className="photo-preview" key={item.preview}>
-            {item.video ? <video className="post-video" src={item.preview} controls playsInline preload="metadata" aria-label="Video preview" /> : <img src={item.preview} alt={selected.length === 1 ? "Photo preview" : `Photo ${index+1} preview`} />}
+            {item.video ? <video className="post-video" src={item.preview} controls playsInline preload="metadata" aria-label="Video preview" onLoadedMetadata={event => {
+              const duration = event.currentTarget.duration;
+              setSelected(items => items.map(entry => entry.preview === item.preview ? {...entry,duration} : entry));
+            }} /> : <img src={item.preview} alt={selected.length === 1 ? "Photo preview" : `Photo ${index+1} preview`} />}
             <button className="ghost" type="button" disabled={busy} onClick={() => removePhoto(item.preview)} aria-label={selected.length === 1 ? "Remove" : `Remove photo ${index+1}`}>Remove</button>
           </div>)}
         </div>
@@ -227,7 +239,7 @@ export function Composer({
           This may include personal information ({pii.join(", ")}). Publishing it can put someone at risk.
         </p>
       ) : null}
-      {error ? <p className="small error" role="alert">{error}</p> : null}
+      {durationError || error ? <p className="small error" role="alert">{durationError || error}</p> : null}
       {uploading ? <p className="small muted" role="status">{selected[0]?.video ? "Uploading and processing video… Keep this page open." : "Uploading photos…"}</p> : null}
       <label className="composer-file small">
         Add photos or a video
@@ -239,7 +251,7 @@ export function Composer({
             choose(files);
           }} />
       </label>
-      <p className="small muted" id={mediaHintId}>Up to four photos, 4 MB each, or one video or GIF. Videos up to {MAX_VIDEO_DURATION} seconds, 20 MB and 1080p.</p>
+      <p className="small muted" id={mediaHintId}>Up to four photos, 4 MB each, or one video or GIF. Videos up to {MAX_VIDEO_DURATION} seconds, {MAX_VIDEO_MIB} MB and 1080p. Longer clips are compressed for playback.</p>
       <div className="spread composer-actions" style={{ marginTop: 10 }}>
         <div className="row">
           <button
@@ -262,11 +274,11 @@ export function Composer({
           {compact && !dirty && !busy && !converting ? <button type="button" className="ghost" onClick={() => { setExpanded(false); requestAnimationFrame(() => expandButton.current?.focus({preventScroll:true})); }}>Collapse</button> : null}
           {onCancel ? <button className="ghost" type="button" disabled={busy} onClick={cancel}>Cancel</button> : null}
           {pii.length > 0 ? (
-            <button className="danger" type="button" disabled={busy||converting||blockedLink} onClick={() => submit(true)}>
+            <button className="danger" type="button" disabled={busy||converting||blockedLink||Boolean(durationError)} onClick={() => submit(true)}>
               Post anyway
             </button>
           ) : (
-            <button className="primary" type="button" disabled={busy||converting||blockedLink} onClick={() => submit(false)}>
+            <button className="primary" type="button" disabled={busy||converting||blockedLink||Boolean(durationError)} onClick={() => submit(false)}>
               {busy ? "Posting…" : replyToId ? "Reply" : quote ? "Post quote" : "Full Send"}
             </button>
           )}
