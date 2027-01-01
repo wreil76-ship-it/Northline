@@ -1,0 +1,75 @@
+name: Video verify scheduled encrypted backup
+on:
+  push:
+    branches: [giver-video-180-release-once]
+    paths: ['.github/workflows/giver-video-180-verify-backup.yml']
+permissions:
+  contents: read
+concurrency:
+  group: giver-video-180-once
+  cancel-in-progress: false
+jobs:
+  verify:
+    if: github.repository == 'wreil76-ship-it/Northline' && github.ref == 'refs/heads/giver-video-180-release-once' && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: giver-video-180-once
+    steps:
+      - name: Install verified Fly CLI
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/giver-cli"
+          cd "$RUNNER_TEMP/giver-cli"
+          curl --retry 2 -fsSLO https://github.com/superfly/flyctl/releases/download/v0.5.46/flyctl_0.5.46_Linux_x86_64.tar.gz
+          curl --retry 2 -fsSLO https://github.com/superfly/flyctl/releases/download/v0.5.46/flyctl_0.5.46_checksums.txt
+          grep 'flyctl_0.5.46_Linux_x86_64.tar.gz$' flyctl_0.5.46_checksums.txt | sha256sum -c -
+          tar xzf flyctl_0.5.46_Linux_x86_64.tar.gz flyctl
+      - name: Read back the already-scheduled snapshot; never create another
+        shell: bash
+        env:
+          FLY_API_TOKEN: ${{ secrets.GIVER_VIDEO_FLY_DEPLOY_TOKEN }}
+          NO_COLOR: '1'
+        run: |
+          set -euo pipefail
+          test -n "$FLY_API_TOKEN"
+          F="$RUNNER_TEMP/giver-cli/flyctl"
+          V=vol_vpmk0wk6d59pexyv
+          status="$("$F" status -a northline)"
+          printf '%s\n' "$status"
+          printf '%s\n' "$status" | grep -E '8d97944a192298.*91[[:space:]]*│[[:space:]]*iad[[:space:]]*│[[:space:]]*started'
+          volume="$("$F" volumes list -a northline)"
+          printf '%s\n' "$volume"
+          printf '%s\n' "$volume" | grep -E 'vol_vpmk0wk6d59pexyv.*giver_data.*5GB.*true.*8d97944a192298'
+          # The initial command confirmed it scheduled a snapshot at 03:47:50 UTC.
+          # Its CLI printed no ID despite --json; this is a read-only verification.
+          for i in $(seq 1 30); do
+            "$F" volumes snapshots list "$V" -a northline --json | tee "$RUNNER_TEMP/video-snapshots.json"
+            if python3 - "$RUNNER_TEMP/video-snapshots.json" <<'PY'
+          import datetime,json,sys
+          raw=json.load(open(sys.argv[1]))
+          def walk(x):
+              if isinstance(x,list):
+                  for y in x: yield from walk(y)
+              elif isinstance(x,dict):
+                  if str(x.get("id","")).startswith("vs_"): yield x
+                  for y in x.values(): yield from walk(y)
+          matches=[]
+          for s in walk(raw):
+              at=s.get("created_at") or s.get("createdAt")
+              if not at: continue
+              try: t=datetime.datetime.fromisoformat(at.replace("Z","+00:00"))
+              except ValueError: continue
+              if t>=datetime.datetime.fromisoformat("2027-01-01T03:47:45+00:00") and t<=datetime.datetime.now(datetime.timezone.utc):
+                  matches.append(s)
+          if len(matches)==1 and str(matches[0].get("status","")).lower()=="created":
+              print("VERIFIED_FRESH_SNAPSHOT="+matches[0]["id"])
+              sys.exit(0)
+          print("Waiting for exactly one completed new snapshot.")
+          sys.exit(1)
+          PY
+            then exit 0; fi
+            sleep 15
+          done
+          echo "Snapshot not verified; do not deploy." >&2
+          exit 1
