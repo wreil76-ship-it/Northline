@@ -1,0 +1,59 @@
+name: Video one-time encrypted backup
+on:
+  push:
+    branches: [giver-video-180-release-once]
+    paths: ['.github/workflows/giver-video-180-backup-once.yml']
+permissions:
+  contents: read
+concurrency:
+  group: giver-video-180-once
+  cancel-in-progress: false
+jobs:
+  backup:
+    if: github.repository == 'wreil76-ship-it/Northline' && github.ref == 'refs/heads/giver-video-180-release-once' && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: giver-video-180-once
+    steps:
+      - name: Install verified Fly CLI
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/giver-cli"
+          cd "$RUNNER_TEMP/giver-cli"
+          curl --retry 2 -fsSLO https://github.com/superfly/flyctl/releases/download/v0.5.46/flyctl_0.5.46_Linux_x86_64.tar.gz
+          curl --retry 2 -fsSLO https://github.com/superfly/flyctl/releases/download/v0.5.46/flyctl_0.5.46_checksums.txt
+          grep 'flyctl_0.5.46_Linux_x86_64.tar.gz$' flyctl_0.5.46_checksums.txt | sha256sum -c -
+          tar xzf flyctl_0.5.46_Linux_x86_64.tar.gz flyctl
+      - name: Verify live v91 and create one new encrypted source snapshot
+        shell: bash
+        env:
+          FLY_API_TOKEN: ${{ secrets.GIVER_VIDEO_FLY_DEPLOY_TOKEN }}
+          NO_COLOR: '1'
+        run: |
+          set -euo pipefail
+          test -n "$FLY_API_TOKEN"
+          F="$RUNNER_TEMP/giver-cli/flyctl"
+          V=vol_vpmk0wk6d59pexyv
+          status="$("$F" status -a northline)"
+          printf '%s\n' "$status"
+          printf '%s\n' "$status" | grep -E '8d97944a192298.*91[[:space:]]*│[[:space:]]*iad[[:space:]]*│[[:space:]]*started'
+          volume="$("$F" volumes list -a northline)"
+          printf '%s\n' "$volume"
+          printf '%s\n' "$volume" | grep -E 'vol_vpmk0wk6d59pexyv.*giver_data.*5GB.*true.*8d97944a192298'
+          result="$("$F" volumes snapshots create "$V" -a northline --json)"
+          printf '%s\n' "$result"
+          ids="$(printf '%s\n' "$result" | grep -oE 'vs_[A-Za-z0-9]+' | sort -u)"
+          test "$(printf '%s\n' "$ids" | wc -l)" -eq 1
+          test -n "$ids"
+          echo "FRESH_SNAPSHOT_ID=$ids"
+          for i in $(seq 1 40); do
+            snap="$("$F" volumes snapshots list "$V" -a northline)"
+            if printf '%s\n' "$snap" | grep -E "$ids.*created"; then
+              echo "VERIFIED_FRESH_SNAPSHOT=$ids"
+              exit 0
+            fi
+            sleep 15
+          done
+          echo "Fresh snapshot not yet verified; do not deploy." >&2
+          exit 1
