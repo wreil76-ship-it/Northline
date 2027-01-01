@@ -51,9 +51,16 @@ try {
   await file.setInputFiles(good);
   await page.waitForFunction(()=>{const video=document.querySelector('video[aria-label="Video preview"]');return video && video.readyState>=1 && video.duration>=149.4;});
   const result=page.waitForResponse(r=>r.request().method()==="POST"&&new URL(r.url()).pathname==="/api/videos",{timeout:120000});
+  const posted=page.waitForResponse(r=>r.request().method()==="POST"&&new URL(r.url()).pathname==="/api/posts",{timeout:120000});
   await composer.getByRole("button",{name:"Full Send",exact:true}).click();
   assert.equal((await result).status(),201);
-  await page.getByText("Synthetic draft retained",{exact:true}).waitFor();
+  const published=await posted;
+  assert.equal(published.status(),201);
+  const payload=await published.json();
+  assert.equal(payload.post.body,"Synthetic draft retained");
+  assert.equal(payload.post.mediaKind,"video");
+  await page.waitForFunction(()=>document.querySelector('textarea[aria-label="Write a post"]')?.value==="");
+  await page.locator("article.post").getByText("Synthetic draft retained",{exact:true}).waitFor();
   assert.equal(videoRequests,1);
   assert.equal(await draft.inputValue(),"");
   console.log("PASS: mobile composer rejects 181 seconds before upload, preserves draft, and publishes 150 seconds through real UI.");
