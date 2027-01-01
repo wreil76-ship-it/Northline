@@ -1,0 +1,55 @@
+name: Giv’er external reply repair release preflight
+on:
+  push:
+    branches: [dot/giver-ios-external-reply-100-18-3]
+    paths: [.github/workflows/giver-ios-external-reply-preflight.yml]
+permissions:
+  contents: read
+jobs:
+  universal_unsigned_archive:
+    runs-on: macos-26
+    timeout-minutes: 45
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Verify Apple upload toolchain
+        run: |
+          xcodebuild -version
+          sdk="$(xcrun --sdk iphoneos --show-sdk-version)"
+          test "${sdk%%.*}" -ge 26
+      - name: Verify universal app icon asset
+        run: |
+          icon=ios/Giver/Assets.xcassets/AppIcon.appiconset/AppIcon.png
+          sips -g pixelWidth -g pixelHeight -g hasAlpha "$icon"
+          sips -g pixelWidth "$icon" | grep -q 'pixelWidth: 1024'
+          sips -g pixelHeight "$icon" | grep -q 'pixelHeight: 1024'
+          sips -g hasAlpha "$icon" | grep -q 'hasAlpha: no'
+      - name: Generate Xcode project
+        run: |
+          HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
+          xcodegen generate --spec ios/project.yml --project ios
+      - name: Preflight universal iPhone and iPad archive without credentials
+        run: |
+          xcodebuild -project ios/Giver.xcodeproj -scheme Giver \
+            -destination 'generic/platform=iOS' -configuration Release \
+            -archivePath "$RUNNER_TEMP/Giver.xcarchive" CODE_SIGNING_ALLOWED=NO CURRENT_PROJECT_VERSION=100.18.3 archive
+          test -f "$RUNNER_TEMP/Giver.xcarchive/Products/Applications/Giver.app/Giver"
+          manifest="$RUNNER_TEMP/Giver.xcarchive/Products/Applications/Giver.app/PrivacyInfo.xcprivacy"
+          test -f "$manifest"
+          plutil -lint "$manifest"
+          /usr/libexec/PlistBuddy -c "Print :NSPrivacyAccessedAPITypes" "$manifest" | grep -F CA92.1
+          /usr/libexec/PlistBuddy -c "Print :NSPrivacyAccessedAPITypes" "$manifest" | grep -F C617.1
+          python3 - "$RUNNER_TEMP/Giver.xcarchive/Products/Applications/Giver.app/Info.plist" <<'PY'
+          import plistlib,sys
+          with open(sys.argv[1],"rb") as f: p=plistlib.load(f)
+          assert p["CFBundleIdentifier"]=="ca.joingiver.app", p.get("CFBundleIdentifier")
+          assert p["CFBundleVersion"]=="100.18.3", p.get("CFBundleVersion")
+          assert p["CFBundleShortVersionString"]=="1.0", p.get("CFBundleShortVersionString")
+          assert set(p["UIDeviceFamily"])=={1,2}, p.get("UIDeviceFamily")
+          assert p["MinimumOSVersion"]=="17.0", p.get("MinimumOSVersion")
+          expected={"UIInterfaceOrientationPortrait","UIInterfaceOrientationPortraitUpsideDown","UIInterfaceOrientationLandscapeLeft","UIInterfaceOrientationLandscapeRight"}
+          assert set(p["UISupportedInterfaceOrientations~ipad"])==expected, p.get("UISupportedInterfaceOrientations~ipad")
+          assert not p.get("UIRequiresFullScreen",False), "No compatibility-only iPad mode"
+          print("Universal application metadata verified: device families 1 and 2; native iPad orientations; same bundle and minimum OS.")
+          PY
