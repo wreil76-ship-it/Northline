@@ -1,0 +1,53 @@
+name: Video one-time website release
+on:
+  push:
+    branches: [giver-video-150-release-once]
+    paths: ['.github/workflows/giver-video-150-deploy-once.yml']
+permissions:
+  contents: read
+concurrency:
+  group: giver-video-150-once
+  cancel-in-progress: false
+jobs:
+  release:
+    if: github.repository == 'wreil76-ship-it/Northline' && github.ref == 'refs/heads/giver-video-150-release-once' && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    environment: giver-video-150-once
+    steps:
+      - name: Fetch exact already-tested release and verified Fly CLI
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/giver-source" "$RUNNER_TEMP/giver-cli"
+          curl --retry 2 -fsSL 'https://codeload.github.com/wreil76-ship-it/Northline/tar.gz/04f0ee7e52e73dbf7fcaf95c33fde6e58d18f79f' -o "$RUNNER_TEMP/giver-source.tgz"
+          echo "2ca0729fdd9b5f94094a0130ad1a709bd786bf168c1e07072d3207f67034538f  $RUNNER_TEMP/giver-source.tgz" | sha256sum -c -
+          tar xzf "$RUNNER_TEMP/giver-source.tgz" --strip-components=1 -C "$RUNNER_TEMP/giver-source"
+          cd "$RUNNER_TEMP/giver-cli"
+          curl --retry 2 -fsSLO https://github.com/superfly/flyctl/releases/download/v0.5.46/flyctl_0.5.46_Linux_x86_64.tar.gz
+          curl --retry 2 -fsSLO https://github.com/superfly/flyctl/releases/download/v0.5.46/flyctl_0.5.46_checksums.txt
+          grep 'flyctl_0.5.46_Linux_x86_64.tar.gz$' flyctl_0.5.46_checksums.txt | sha256sum -c -
+          tar xzf flyctl_0.5.46_Linux_x86_64.tar.gz flyctl
+          ./flyctl version
+          docker version --format '{{.Server.Version}}'
+      - name: Verify original machine and encrypted snapshot, release only tested website
+        shell: bash
+        env:
+          FLY_API_TOKEN: ${{ secrets.GIVER_VIDEO_FLY_DEPLOY_TOKEN }}
+          NO_COLOR: '1'
+        run: |
+          set -euo pipefail
+          test -n "$FLY_API_TOKEN"
+          F="$RUNNER_TEMP/giver-cli/flyctl"
+          status="$("$F" status -a northline)"
+          printf '%s\n' "$status"
+          printf '%s\n' "$status" | grep -E '8d97944a192298.*92[[:space:]]*│[[:space:]]*iad[[:space:]]*│[[:space:]]*started'
+          volume="$("$F" volumes list -a northline)"
+          printf '%s\n' "$volume"
+          printf '%s\n' "$volume" | grep -E 'vol_vpmk0wk6d59pexyv.*giver_data.*5GB.*true.*8d97944a192298'
+          "$F" volumes snapshots list vol_vpmk0wk6d59pexyv -a northline | grep -E 'vs_1MwOpmw5P1QYFpa1vX8R.*created'
+          cd "$RUNNER_TEMP/giver-source"
+          "$F" deploy -a northline --local-only --ha=false --strategy rolling
+          "$F" status -a northline
+          "$F" volumes list -a northline
+          curl -fsS --retry 5 --retry-delay 3 https://joingiver.ca/api/health
