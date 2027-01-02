@@ -1,0 +1,24 @@
+name: Giv’er member invite attribution
+on:
+  pull_request:
+    paths:
+      - 'src/**'
+      - 'migrations/**'
+      - 'scripts/verify-member-invites.mjs'
+      - '.github/workflows/giver-member-invites.yml'
+permissions:
+  contents: read
+jobs:
+  private-invite-attribution:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - run: npm ci && npm run typecheck && npm run build
+      - name: Install isolated browser driver
+        run: |
+          mkdir -p "$RUNNER_TEMP/giver-invite-browser"
+          npm install --prefix "$RUNNER_TEMP/giver-invite-browser" --no-save --package-lock=false playwright@1.64.1
+          "$RUNNER_TEMP/giver-invite-browser/node_modules/.bin/playwright" install chromium --with-deps
+      - name: Test local signup, attribution, consent, account safety and deletion
+        run: PLAYWRIGHT_DRIVER_PATH="$RUNNER_TEMP/giver-invite-browser" node scripts/verify-member-invites.mjs

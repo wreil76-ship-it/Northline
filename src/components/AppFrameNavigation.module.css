@@ -90,8 +90,8 @@
 .desktopAccountRow > :global(.mechip) { flex:1; min-width:0; min-height:44px; margin:0; padding:3px; background:transparent; border:0; border-radius:8px; }
 .desktopAccountPanel { display:flex; flex-direction:column; min-width:0; border-top:1px solid var(--line); margin-top:4px; padding-top:4px; }
 .desktopAccountPanel[hidden] { display:none; }
-.desktopAccountPanel > button { display:flex; align-items:center; justify-content:flex-start; gap:5px; min-height:44px; min-width:44px; width:100%; padding:5px 6px; text-align:start; background:transparent; color:var(--text); border:0; border-radius:8px; }
-.desktopAccountPanel > button:hover, .desktopAccountRow > :global(.mechip):hover { background:var(--bg-soft); }
+.desktopAccountPanel > button, .desktopAccountPanel > a { display:flex; align-items:center; justify-content:flex-start; gap:5px; min-height:44px; min-width:44px; width:100%; padding:5px 6px; text-align:start; background:transparent; color:var(--text); border:0; border-radius:8px; text-decoration:none; }
+.desktopAccountPanel > button:hover, .desktopAccountPanel > a:hover, .desktopAccountRow > :global(.mechip):hover { background:var(--bg-soft); }
 .desktopAccountPanel > button .icon { width:18px; height:18px; }
 .desktopAccountCard :is(a,button):focus-visible { outline:2px solid var(--text); outline-offset:-2px; }
 .desktopAccountPanel > button:disabled { opacity:.65; cursor:default; }

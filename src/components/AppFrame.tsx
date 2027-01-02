@@ -17,6 +17,7 @@ import { AgeSafetyPanel } from "./AgeSafetyPanel";
 import { EngagementTracker } from "./EngagementTracker";
 import type { AgePolicy } from "@/lib/age-policy";
 import navigationStyles from "./AppFrameNavigation.module.css";
+import { inviteCode } from "@/lib/invite-code";
 
 export type Me = {
   id: string;
@@ -224,6 +225,18 @@ export function AppFrame({ children }: { children: React.ReactNode }) {
       window.dispatchEvent(new Event(NOTIFICATIONS_CHANGED_EVENT));
     }
   }, [accountId, notificationUnread]);
+
+  useEffect(() => {
+    if (!me) return;
+    function discardInvite() {
+      if (window.location.pathname === "/" && window.location.hash.startsWith("#invite=")) {
+        window.history.replaceState(window.history.state,"",window.location.pathname+window.location.search);
+      }
+    }
+    discardInvite();
+    window.addEventListener("hashchange",discardInvite);
+    return () => window.removeEventListener("hashchange",discardInvite);
+  },[me,pathname]);
 
   const value = useMemo(() => ({ me, refresh }), [me]);
 
@@ -487,6 +500,7 @@ function DesktopAccountMenu({ me, pathname, theme, onToggleTheme, onSignOut }: {
     </div>
     <div className={navigationStyles.desktopAccountPanel} id={id} aria-label="Account options" role="group" hidden={!open} ref={panel}>
       <button type="button" ref={first} onClick={() => { onToggleTheme(); close(true); }}><NavigationIcon name={theme === "dark" ? "sun" : "moon"}/>{theme === "dark" ? "Light mode" : "Dark mode"}</button>
+      <Link href="/invites" onClick={() => close()} aria-current={pathname === "/invites" ? "page" : undefined}>Invite friends</Link>
       <button type="button" onClick={() => void signOut()} disabled={signingOut}>{signingOut ? "Signing out…" : "Sign out"}</button>
       {notice ? <p className={navigationStyles.menuNotice} role="alert">{notice}</p> : null}
     </div>
@@ -576,6 +590,7 @@ function MobileShellHeader({ me, pathname, theme, alertCount, alertLabel, onTogg
             <span><strong>{me.displayName}</strong><small>@{me.handle}</small></span>
           </Link>
           <div className={navigationStyles.menuGroup}>
+            {menuLink("/invites", "Invite friends")}
             {menuLink("/settings", "Privacy")}
             {menuLink("/safety", "Safety Center")}
             {menuLink("/charter", "Charter")}
@@ -626,6 +641,8 @@ function Landing({
   const [notice, setNotice] = useState("");
   const [recoveryCodes, setRecoveryCodes] = useState<string[]>([]);
   const [agePolicy, setAgePolicy] = useState<boolean | null>(null);
+  const [incomingInvite,setIncomingInvite] = useState<string|null>(null);
+  const [creditInvite,setCreditInvite] = useState(false);
   const authRef = useRef<HTMLElement>(null);
   const [form, setForm] = useState({
     login: "",
@@ -642,6 +659,20 @@ function Landing({
   useEffect(() => { api<{enabled:boolean;signupPaused?:boolean}>("/api/age/policy").then(x=>setAgePolicy(x.signupPaused ? null : x.enabled)).catch(()=>setAgePolicy(null)); }, []);
   useEffect(() => {
     if (new URLSearchParams(window.location.search).get("recover") === "code") setMode("reset");
+    function readInvite() {
+      if (window.location.pathname !== "/" || !window.location.hash.startsWith("#invite=")) return;
+      const candidate = inviteCode(window.location.hash.slice("#invite=".length));
+      if (candidate) {
+        setIncomingInvite(candidate);
+        setCreditInvite(false);
+        setMode("up");
+      } else {
+        window.history.replaceState(window.history.state,"",window.location.pathname+window.location.search);
+      }
+    }
+    readInvite();
+    window.addEventListener("hashchange",readInvite);
+    return () => window.removeEventListener("hashchange",readInvite);
   }, []);
 
   useEffect(() => {
@@ -662,6 +693,13 @@ function Landing({
     }
   }
 
+  function clearInvite() {
+    setIncomingInvite(null);setCreditInvite(false);
+    if (window.location.pathname === "/" && window.location.hash.startsWith("#invite=")) {
+      window.history.replaceState(window.history.state,"",window.location.pathname+window.location.search);
+    }
+  }
+
   async function signup() {
     setError("");
     setNotice("");
@@ -669,9 +707,13 @@ function Landing({
       await ensureCsrf();
       const data = await api<{ recoveryCodes: string[] }>("/api/auth/signup", {
         method: "POST",
-        body: JSON.stringify(agePolicy ? form : {...form, eligibility: undefined}),
+        body: JSON.stringify({
+          ...(agePolicy ? form : {...form, eligibility: undefined}),
+          ...(incomingInvite && creditInvite ? {inviteCode:incomingInvite,creditInvite:true} : {}),
+        }),
       });
       setForm(current=>({...current,eligibility:"",password:""}));
+      clearInvite();
       setRecoveryCodes(data.recoveryCodes ?? []);
       setMode("codes");
     } catch (err) {
@@ -756,6 +798,10 @@ function Landing({
             <input className="field" placeholder="Email" value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} />
             <input className="field" type="password" placeholder="Password, 10+ characters with a letter and number" value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} />
             <input className="field" placeholder="Location, optional" value={form.location} onChange={(e) => setForm({ ...form, location: e.target.value })} />
+            {incomingInvite ? <fieldset><legend>Invitation (optional)</legend>
+              <label><input type="checkbox" checked={creditInvite} onChange={event=>setCreditInvite(event.target.checked)}/> Give the member who shared this link credit for my signup</label>
+              <p className="small muted">They see only a count, not your name or profile. You can join without giving credit.</p>
+            </fieldset> : null}
             </> : null}{agePolicy && form.eligibility==="ineligible" ? <p role="status">You cannot create an account at this time.</p> : null}
             <button className="primary" type="submit" disabled={agePolicy === null || (agePolicy && form.eligibility!=="adult")}>Sign up</button>
           </form>
@@ -797,6 +843,7 @@ function Landing({
             onClick={() => {
               setError("");
               setNotice("");
+              if (mode === "up") clearInvite();
               setMode(mode === "up" ? "in" : mode === "reset" ? "in" : "up");
             }}
           >
