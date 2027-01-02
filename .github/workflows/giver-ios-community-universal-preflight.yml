@@ -1,0 +1,179 @@
+name: Giv’er community media universal preflight
+on:
+  push:
+    branches: [dot/giver-ios-community-preflight-100-18-4-hit-target]
+    paths: [.github/workflows/giver-ios-community-universal-preflight.yml]
+permissions:
+  contents: read
+jobs:
+  universal_unsigned_archive:
+    runs-on: macos-26
+    timeout-minutes: 45
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Verify Apple upload toolchain
+        run: |
+          xcodebuild -version
+          sdk="$(xcrun --sdk iphoneos --show-sdk-version)"
+          test "${sdk%%.*}" -ge 26
+      - name: Verify universal app icon asset
+        run: |
+          icon=ios/Giver/Assets.xcassets/AppIcon.appiconset/AppIcon.png
+          sips -g pixelWidth -g pixelHeight -g hasAlpha "$icon"
+          sips -g pixelWidth "$icon" | grep -q 'pixelWidth: 1024'
+          sips -g pixelHeight "$icon" | grep -q 'pixelHeight: 1024'
+          sips -g hasAlpha "$icon" | grep -q 'hasAlpha: no'
+      - name: Generate Xcode project
+        run: |
+          HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
+          xcodegen generate --spec ios/project.yml --project ios
+      - name: Preflight universal iPhone and iPad archive without credentials
+        run: |
+          xcodebuild -project ios/Giver.xcodeproj -scheme Giver \
+            -destination 'generic/platform=iOS' -configuration Release \
+            -archivePath "$RUNNER_TEMP/Giver.xcarchive" CODE_SIGNING_ALLOWED=NO CURRENT_PROJECT_VERSION=100.18.4 archive
+          test -f "$RUNNER_TEMP/Giver.xcarchive/Products/Applications/Giver.app/Giver"
+          manifest="$RUNNER_TEMP/Giver.xcarchive/Products/Applications/Giver.app/PrivacyInfo.xcprivacy"
+          test -f "$manifest"
+          plutil -lint "$manifest"
+          /usr/libexec/PlistBuddy -c "Print :NSPrivacyAccessedAPITypes" "$manifest" | grep -F CA92.1
+          /usr/libexec/PlistBuddy -c "Print :NSPrivacyAccessedAPITypes" "$manifest" | grep -F C617.1
+          python3 - "$RUNNER_TEMP/Giver.xcarchive/Products/Applications/Giver.app/Info.plist" <<'PY'
+          import plistlib,sys
+          with open(sys.argv[1],"rb") as f: p=plistlib.load(f)
+          assert p["CFBundleIdentifier"]=="ca.joingiver.app", p.get("CFBundleIdentifier")
+          assert p["CFBundleVersion"]=="100.18.4", p.get("CFBundleVersion")
+          assert p["CFBundleShortVersionString"]=="1.0", p.get("CFBundleShortVersionString")
+          assert set(p["UIDeviceFamily"])=={1,2}, p.get("UIDeviceFamily")
+          assert p["MinimumOSVersion"]=="17.0", p.get("MinimumOSVersion")
+          expected={"UIInterfaceOrientationPortrait","UIInterfaceOrientationPortraitUpsideDown","UIInterfaceOrientationLandscapeLeft","UIInterfaceOrientationLandscapeRight"}
+          assert set(p["UISupportedInterfaceOrientations~ipad"])==expected, p.get("UISupportedInterfaceOrientations~ipad")
+          assert not p.get("UIRequiresFullScreen",False), "No compatibility-only iPad mode"
+          print("Universal application metadata verified: device families 1 and 2; native iPad orientations; same bundle and minimum OS.")
+          PY
+
+
+  ipad_reply_ui:
+    name: Native focused iPad community media and compact composer
+    runs-on: macos-26
+    timeout-minutes: 95
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Verify Apple upload toolchain
+        run: |
+          xcodebuild -version
+          sdk="$(xcrun --sdk iphoneos --show-sdk-version)"
+          test "${sdk%%.*}" -ge 26
+      - name: Test Swift API contracts
+        run: swift test --package-path ios
+      - name: Generate Xcode project
+        run: |
+          HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
+          xcodegen generate --spec ios/project.yml --project ios
+      - name: Compile for iPad Simulator
+        run: xcodebuild -project ios/Giver.xcodeproj -scheme Giver -destination 'generic/platform=iOS Simulator' -configuration Debug -derivedDataPath "$RUNNER_TEMP/GiverPreviewBuild" CODE_SIGNING_ALLOWED=NO build
+      - name: Boot fresh large iPad simulator for required UI tests
+        timeout-minutes: 40
+        run: |
+          set -euo pipefail
+          device="$(python3 - <<'PY'
+          import json,os,subprocess,sys,uuid
+          def checked(args,timeout):
+              subprocess.run(args,check=True,timeout=timeout,stdout=sys.stderr)
+          def read_json(args,timeout):
+              return json.loads(subprocess.check_output(args,timeout=timeout))
+          def existing_device(identifier):
+              devices=read_json(["xcrun","simctl","list","devices","--json"],120)["devices"]
+              return next((v for values in devices.values() for v in values if v["udid"]==identifier),None)
+          def remove_exact_device(identifier):
+              state=existing_device(identifier)
+              if state is not None:
+                  if state["state"] != "Shutdown":
+                      checked(["xcrun","simctl","shutdown",identifier],90)
+                  checked(["xcrun","simctl","delete",identifier],90)
+              if existing_device(identifier) is not None:
+                  raise RuntimeError("Failed startup simulator was not deleted; refusing fresh recovery")
+          types=read_json(["xcrun","simctl","list","devicetypes","--json"],90)["devicetypes"]
+          runtimes=read_json(["xcrun","simctl","list","runtimes","--json"],90)["runtimes"]
+          candidates=[d for d in types if "iPad Pro" in d["name"] and "13-inch" in d["name"]]
+          assert candidates, "No 13-inch iPad Pro simulator available"
+          dev=candidates[0]["identifier"]
+          rt=next(x["identifier"] for x in runtimes if x.get("isAvailable") and x["name"]=="iOS 26.5")
+          for attempt in range(2):
+              device=subprocess.check_output(["xcrun","simctl","create",f"Giver-Required-UI-{attempt+1}",dev,rt],timeout=90).decode().strip()
+              uuid.UUID(device)
+              # Register the exact current UDID for the mandatory cleanup even
+              # if initialization fails. The previous device must be absent
+              # before a new device can be registered.
+              with open(os.environ["GITHUB_ENV"],"a",encoding="utf-8") as env:
+                  env.write(f"REQUIRED_UI_DEVICE={device}\n")
+              print(f"Initializing fresh iPad simulator attempt {attempt+1}: {device}",file=sys.stderr,flush=True)
+              checked(["xcrun","simctl","boot",device],90)
+              try:
+                  checked(["xcrun","simctl","bootstatus",device,"-b"],720)
+              except subprocess.TimeoutExpired:
+                  if attempt != 0:
+                      raise
+                  print("First bootstatus exceeded 720s; no native tests have run. Removing exact failed device before one fresh initialization.",file=sys.stderr,flush=True)
+                  remove_exact_device(device)
+                  print("Exact failed simulator verified absent; starting one fresh initialization.",file=sys.stderr,flush=True)
+                  continue
+              print(f"Bootstatus succeeded on attempt {attempt+1}.",file=sys.stderr,flush=True)
+              print(device)
+              break
+          PY
+          )"
+          test -n "$device"
+          xcrun simctl status_bar "$device" override --time "9:41" --dataNetwork wifi --wifiMode active --wifiBars 3 --cellularMode active --cellularBars 4 --batteryState discharging --batteryLevel 100
+          sleep 25
+          xcrun simctl install "$device" "$RUNNER_TEMP/GiverPreviewBuild/Build/Products/Debug-iphonesimulator/Giver.app"
+      - name: Actual iPad GIF and meme rendering, reduced motion, compact composer, reply and Jukebox
+        timeout-minutes: 35
+        run: |
+          set -euo pipefail
+          : "${REQUIRED_UI_DEVICE:?The simulator was not created.}"
+          xcodebuild -project ios/Giver.xcodeproj -scheme Giver \
+            -destination "platform=iOS Simulator,id=$REQUIRED_UI_DEVICE" \
+            -derivedDataPath "$RUNNER_TEMP/GiverPreviewBuild" -configuration Debug \
+            -parallel-testing-enabled NO \
+            -only-testing:GiverUITests/CommunityAssetUITests/testCommunityGifAnimatesInHomeAndConversationAndMemeDisplays \
+            -only-testing:GiverUITests/CommunityAssetUITests/testCommunityGifReducedMotionShowsStillWithoutAnimation \
+            -only-testing:GiverUITests/ReplySendUITests/testHomeAndThreadTextRepliesRemainForegrounded \
+            -only-testing:GiverUITests/ReplySendUITests/testRejectedTextReplyPreservesDraftAndCanRetry \
+            -only-testing:GiverUITests/ReplySendUITests/testReplyCompactAttachmentMenuAndNoIdleExplanations \
+            -only-testing:GiverUITests/ProfileEditorUITests/testNewPostRequiresExplicitPiiConfirmation \
+            -only-testing:GiverUITests/ProfileEditorUITests/testJukeboxManualApplePlayerStaysVisibleWithDiscussionAndPresence \
+            CODE_SIGNING_ALLOWED=NO test | tee "$RUNNER_TEMP/GiverReplyUI.log"
+          grep -F "Test Case '-[GiverUITests.ReplySendUITests testHomeAndThreadTextRepliesRemainForegrounded]' passed" "$RUNNER_TEMP/GiverReplyUI.log"
+          grep -F "Test Case '-[GiverUITests.ReplySendUITests testRejectedTextReplyPreservesDraftAndCanRetry]' passed" "$RUNNER_TEMP/GiverReplyUI.log"
+          grep -F "Test Case '-[GiverUITests.ProfileEditorUITests testJukeboxManualApplePlayerStaysVisibleWithDiscussionAndPresence]' passed" "$RUNNER_TEMP/GiverReplyUI.log"
+          grep -F "Test Case '-[GiverUITests.ReplySendUITests testReplyCompactAttachmentMenuAndNoIdleExplanations]' passed" "$RUNNER_TEMP/GiverReplyUI.log"
+          grep -F "Test Case '-[GiverUITests.ProfileEditorUITests testNewPostRequiresExplicitPiiConfirmation]' passed" "$RUNNER_TEMP/GiverReplyUI.log"
+          grep -F "Test Case '-[GiverUITests.CommunityAssetUITests testCommunityGifAnimatesInHomeAndConversationAndMemeDisplays]' passed" "$RUNNER_TEMP/GiverReplyUI.log"
+          grep -F "Test Case '-[GiverUITests.CommunityAssetUITests testCommunityGifReducedMotionShowsStillWithoutAnimation]' passed" "$RUNNER_TEMP/GiverReplyUI.log"
+          grep -F "Executed 7 tests, with 0 failures" "$RUNNER_TEMP/GiverReplyUI.log"
+      - name: Clean up required large iPad simulator (mandatory)
+        if: always()
+        timeout-minutes: 9
+        run: |
+          set -euo pipefail
+          if [ -n "${REQUIRED_UI_DEVICE:-}" ]; then
+            python3 - "$REQUIRED_UI_DEVICE" <<'PY'
+          import json,subprocess,sys
+          device=sys.argv[1]
+          def get():
+              d=json.loads(subprocess.check_output(["xcrun","simctl","list","devices","--json"],timeout=120))["devices"]
+              return next((v for values in d.values() for v in values if v["udid"]==device),None)
+          state=get()
+          if state is not None:
+              if state["state"] != "Shutdown":
+                  subprocess.run(["xcrun","simctl","shutdown",device],timeout=90,check=True)
+              subprocess.run(["xcrun","simctl","delete",device],timeout=90,check=True)
+          if get() is not None:
+              raise RuntimeError("Required UI test simulator was not deleted")
+          PY
+          fi
