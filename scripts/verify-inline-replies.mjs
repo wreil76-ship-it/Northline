@@ -87,6 +87,13 @@ try {
   function card(text){return page.locator("article.post").filter({hasText:text});}
   function region(handle){return page.getByRole("region",{name:"Reply to @"+handle,exact:true});}
   function replyButton(post){return post.getByRole("button",{name:/^Reply \d+$/});}
+  async function assertReplyReady(post,handle) {
+    await region(handle).waitFor({state:"hidden"});
+    const button=replyButton(post);
+    // Do not let a permanently disabled post action get masked by a reload.
+    await page.waitForFunction(el=>!el.disabled,await button.elementHandle(),{timeout:10000});
+    assert.equal(await button.getAttribute("aria-expanded"),"false");
+  }
   async function open(post,handle) {
     const button=replyButton(post);
     await button.scrollIntoViewIfNeeded();
@@ -159,6 +166,7 @@ try {
   assert.equal(plain.post.replyToId,rootPost);
   await root.getByText("Reply posted.",{exact:true}).waitFor();
   await root.getByRole("button",{name:"Reply 2",exact:true}).waitFor();
+  await assertReplyReady(root,"author");
   assert.equal(page.url(),initialURL);
   assert.equal(await page.getByText("Inline text fixture reply",{exact:true}).count(),0,"Home must not show reply cards");
 
@@ -170,6 +178,7 @@ try {
   const gifReply=await submit(box,201,rootPost);
   assert.equal(gifReply.post.giphyId,gifId);
   await root.getByRole("button",{name:"Reply 3",exact:true}).waitFor();
+  await assertReplyReady(root,"author");
 
   box=await open(root,"author");
   const draft=box.getByRole("textbox",{name:"Write a reply"});
@@ -211,8 +220,36 @@ try {
   await box.getByRole("button",{name:"Reply",exact:true}).waitFor();
   assert.equal(await box.getByRole("button",{name:"Post anyway",exact:true}).count(),0);
   assert.equal(await box.getByText(/This may include personal information/).count(),0);
-  page.once("dialog",d=>d.accept());
+  const retried=await submit(box,201,rootPost);
+  assert.equal(retried.post.body,"Edited safe draft");
+  await root.getByRole("button",{name:"Reply 6",exact:true}).waitFor();
+  await assertReplyReady(root,"author");
+  assert.equal(page.url(),initialURL);
+
+  // Hold a real GIF reply request briefly to prove actions are locked during
+  // submission but unlocked again after a delayed response without reloading.
+  let releaseRequest;
+  const requestGate=new Promise(resolve=>{releaseRequest=resolve;});
+  await page.route(base+"/api/posts",async route=>{
+    if(route.request().method()==="POST") await requestGate;
+    await route.continue();
+  });
+  box=await open(root,"author");
+  await box.getByRole("button",{name:"Add GIF",exact:true}).click();
+  await page.getByRole("dialog",{name:"GIF picker"}).getByRole("button",{name:"Synthetic maple GIF",exact:true}).click();
+  await box.getByText("GIF attachment",{exact:true}).waitFor();
+  const response=page.waitForResponse(r=>r.url()===base+"/api/posts"&&r.request().method()==="POST");
+  await box.getByRole("button",{name:"Reply",exact:true}).click();
+  assert.equal(await replyButton(root).isDisabled(),true);
+  releaseRequest();
+  assert.equal((await response).status(),201);
+  await root.getByRole("button",{name:"Reply 7",exact:true}).waitFor();
+  await assertReplyReady(root,"author");
+  await page.unroute(base+"/api/posts");
+  box=await open(root,"author");
   await box.getByRole("button",{name:"Cancel",exact:true}).click();
+  await assertReplyReady(root,"author");
+  assert.equal(page.url(),initialURL);
 
   const restricted=card("Restricted fixture post");
   box=await open(restricted,"restricted");
