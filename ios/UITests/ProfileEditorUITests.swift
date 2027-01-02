@@ -296,35 +296,33 @@ final class ProfileEditorUITests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = ["--giver-preview","--giver-preview-social-video","--giver-preview-feed-stability"]
         app.launch()
-        let load = app.buttons["social-video-load"].firstMatch
-        XCTAssertTrue(load.waitForExistence(timeout:20))
-        for _ in 0..<8 where !load.isHittable { app.swipeUp() }
-        XCTAssertTrue(load.isHittable); load.tap()
-        let play = app.webViews.buttons["Play synthetic video"].firstMatch
-        XCTAssertTrue(play.waitForExistence(timeout:15))
+        let open = app.buttons["native-provider-handoff-Facebook"].firstMatch
+        XCTAssertTrue(open.waitForExistence(timeout:20))
+        XCTAssertFalse(app.webViews.firstMatch.exists)
+        for _ in 0..<8 where !open.isHittable { app.swipeUp() }
+        XCTAssertTrue(open.isHittable); open.tap()
+        let destination=app.staticTexts["native-provider-fixture-opened"].firstMatch
+        XCTAssertTrue(destination.waitForExistence(timeout:10))
+        XCTAssertEqual(destination.label,"https://www.facebook.com/reel/123456789/")
         // Drag on the outer feed margin, not a provider control.
         func advance() {
             app.coordinate(withNormalizedOffset: CGVector(dx:0.07,dy:0.76))
                 .press(forDuration:0.08,thenDragTo:app.coordinate(withNormalizedOffset:CGVector(dx:0.07,dy:0.28)))
         }
-        for _ in 0..<8 where !play.isHittable { advance() }
-        XCTAssertTrue(play.isHittable); play.tap()
-        let playing = app.webViews.staticTexts["Synthetic video playing"].firstMatch
-        XCTAssertTrue(playing.waitForExistence(timeout:10),"Local, silent clip must actually enter playing state")
         let anchor = app.buttons["open-post-00000000-0000-4000-8000-000000000004"].firstMatch
         for _ in 0..<12 {
             if anchor.exists && anchor.isHittable { break }
             advance()
         }
-        XCTAssertTrue(anchor.exists && anchor.isHittable,"Must be able to scroll past a playing card into several following cards")
+        XCTAssertTrue(anchor.exists && anchor.isHittable,"Must be able to scroll past an external handoff card into several following cards")
         RunLoop.current.run(until:Date().addingTimeInterval(0.65))
         let y = anchor.frame.minY
         for _ in 0..<5 {
             RunLoop.current.run(until:Date().addingTimeInterval(0.6))
-            XCTAssertTrue(anchor.exists && anchor.isHittable,"Feed must not return to the video during deferred provider callbacks")
+            XCTAssertTrue(anchor.exists && anchor.isHittable,"Feed must not jump back to the external card")
             XCTAssertEqual(anchor.frame.minY,y,accuracy:12)
         }
-        XCTAssertFalse(app.webViews.staticTexts["Synthetic video playing"].exists,"A fully off-screen player is unloaded by the existing lifecycle")
+        XCTAssertFalse(app.webViews.firstMatch.exists,"No in-app provider player is constructed")
     }
 
     @MainActor func testCopyPostLinkInFeedThreadAndReplyUsesLocalClipboard() {
@@ -521,10 +519,20 @@ final class ProfileEditorUITests: XCTestCase {
         let confirm = app.buttons["confirm-old-share-repair"].firstMatch
         XCTAssertTrue(confirm.waitForExistence(timeout:15))
         XCTAssertTrue(app.staticTexts["repair-verified-url"].exists)
-        XCTAssertFalse(app.buttons["social-video-load"].exists)
+        XCTAssertFalse(app.buttons["native-provider-handoff-Facebook"].exists)
+        XCTAssertFalse(app.webViews.firstMatch.exists)
         if !confirm.isHittable { app.swipeUp() }
         confirm.tap()
-        XCTAssertTrue(app.buttons["social-video-load"].waitForExistence(timeout:15))
+        let open=app.buttons["native-provider-handoff-Facebook"].firstMatch
+        XCTAssertTrue(open.waitForExistence(timeout:15))
+        XCTAssertFalse(app.webViews.firstMatch.exists)
+        XCTAssertFalse(app.staticTexts["native-provider-fixture-opened"].exists)
+        if !open.isHittable { app.swipeUp() }
+        open.tap()
+        let destination=app.staticTexts["native-provider-fixture-opened"].firstMatch
+        XCTAssertTrue(destination.waitForExistence(timeout:10))
+        XCTAssertEqual(destination.label,"https://www.facebook.com/reel/123456789/")
+        XCTAssertFalse(app.webViews.firstMatch.exists)
         XCTAssertFalse(repair.exists)
     }
 
@@ -1073,7 +1081,9 @@ final class ProfileEditorUITests: XCTestCase {
         let notice = app.staticTexts.containing(NSPredicate(format:"label CONTAINS %@", "Link hidden to protect personal information")).firstMatch
         if !notice.waitForExistence(timeout:12) { app.swipeUp() }
         XCTAssertTrue(notice.waitForExistence(timeout:10))
-        XCTAssertFalse(app.buttons["social-video-load"].exists)
+        XCTAssertFalse(app.buttons["native-provider-handoff-Facebook"].exists)
+        XCTAssertFalse(app.webViews.firstMatch.exists)
+        XCTAssertFalse(app.staticTexts["native-provider-fixture-opened"].exists)
         XCTAssertFalse(app.buttons["repair-old-share"].exists)
         XCTAssertFalse(app.staticTexts.containing(NSPredicate(format:"label CONTAINS %@", "PrivateViewerToken123")).firstMatch.exists)
     }
