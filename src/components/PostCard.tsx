@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { FounderBadge } from "@/components/FounderBadge";
-import { useEffect, useId, useRef, useState, type MouseEvent, type KeyboardEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useRef, useState, type MouseEvent, type KeyboardEvent, type ReactNode } from "react";
 import { api } from "@/lib/client";
 import { CHILD_SAFETY_REPORT_CATEGORY, CHILD_SAFETY_REPORT_WARNING, REPORT_CATEGORIES } from "@/lib/report-categories";
 import {CommunityGifAttachment,type CommunityGif} from "./CommunityGifAttachment";
@@ -167,6 +167,7 @@ export function PostCard({
   const [composeStatus, setComposeStatus] = useState("");
   const [quoteLink, setQuoteLink] = useState<string | null>(null);
   const draft = useRef({ dirty: false, busy: false });
+  const acceptsDraftUpdates = useRef(Boolean(replyInitiallyOpen));
   const [composerBusy, setComposerBusy] = useState(false);
   const replyButton = useRef<HTMLButtonElement>(null);
   const menuButton = useRef<HTMLButtonElement>(null);
@@ -392,10 +393,16 @@ export function PostCard({
     });
   }
 
-  function rememberDraft(state: { dirty: boolean; busy: boolean }) {
+  const setDraftState = useCallback((state: { dirty: boolean; busy: boolean }) => {
     draft.current = state;
     setComposerBusy(state.busy);
-  }
+  }, []);
+
+  const rememberDraft = useCallback((state: { dirty: boolean; busy: boolean }) => {
+    // A closing composer may still have a queued effect from its busy render.
+    // The closed editor must never re-lock the post's actions.
+    if (acceptsDraftUpdates.current) setDraftState(state);
+  }, [setDraftState]);
 
   function startCompose(mode: "reply" | "quote") {
     if (!canComposeInline || draft.current.busy) return;
@@ -405,7 +412,8 @@ export function PostCard({
     }
     if (composeMode && draft.current.dirty &&
         !window.confirm("Discard this draft before switching?")) return;
-    rememberDraft({ dirty: false, busy: false });
+    setDraftState({ dirty: false, busy: false });
+    acceptsDraftUpdates.current = true;
     setComposeStatus("");
     setQuoteLink(null);
     setFocusComposer(true);
@@ -414,7 +422,8 @@ export function PostCard({
 
   function closeComposer() {
     const button = composeMode === "quote" ? menuButton : replyButton;
-    rememberDraft({ dirty: false, busy: false });
+    acceptsDraftUpdates.current = false;
+    setDraftState({ dirty: false, busy: false });
     setComposeMode(null);
     setFocusComposer(false);
     window.requestAnimationFrame(() => {
