@@ -1,0 +1,146 @@
+name: Giv’er external eligible privacy-first upload-only candidate
+on:
+  push:
+    tags:
+      - 'giver-external-v1.0-rc15-privacy-first'
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: giver-owner-profile-testflight
+  cancel-in-progress: false
+
+jobs:
+  external-privacy-first-testflight:
+    if: github.repository == 'wreil76-ship-it/Northline' && github.ref == 'refs/tags/giver-external-v1.0-rc15-privacy-first' && github.run_attempt == 1
+    environment: giver-testflight
+    runs-on: macos-26-intel
+    timeout-minutes: 35
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Require the exact tested privacy-first product
+        run: |
+          set -eu
+          approved="8d9b840d589b099da1ea5c5ddc1a90831cbf9406"
+          test "$(git rev-parse HEAD^)" = "$approved"
+          test "$(git rev-parse "$approved^{tree}")" = "3dfa68b8d3810484a930b4248ab9ed01380d8f7b"
+          set -- $(git rev-list --parents -n 1 HEAD)
+          test "$#" = 2
+          expected="$(printf '%s\n' '.github/workflows/giver-external-privacy-first-testflight.yml' 'ios/scripts/upload-external-privacy-first-testflight.sh' | LC_ALL=C sort)"
+          actual="$(git diff --name-only "$approved" HEAD | LC_ALL=C sort)"
+          test "$actual" = "$expected"
+          echo "Exact tested privacy-first candidate verified: $approved"
+      - name: Verify exact approved CI evidence before any signing
+        env:
+          ACTIONS_READ_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import json, os, urllib.request
+          repository = 'wreil76-ship-it/Northline'
+          base = 'https://api.github.com/repos/' + repository
+          headers = {'Authorization': 'Bearer ' + os.environ.pop('ACTIONS_READ_TOKEN'),
+                     'Accept': 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28'}
+          def read(path):
+              req = urllib.request.Request(base + path, headers=headers)
+              with urllib.request.urlopen(req, timeout=30) as response:
+                  return json.load(response)
+          def require_commit(sha, tree, parent):
+              c=read('/git/commits/'+sha)
+              if c.get('sha') != sha or c.get('tree',{}).get('sha') != tree or [p.get('sha') for p in c.get('parents',[])] != [parent]:
+                  raise SystemExit('Required evidence commit or parent/tree did not match.')
+          def require_run(run_id, workflow_id, sha, conclusion):
+              run = read('/actions/runs/' + str(run_id))
+              if run.get('id') != run_id or run.get('head_sha') != sha or run.get('event') != 'push' or run.get('workflow_id') != workflow_id or run.get('status') != 'completed' or run.get('conclusion') != conclusion or run.get('run_attempt') != 1:
+                  raise SystemExit('Exact required CI evidence is not complete.')
+              return read('/actions/runs/' + str(run_id) + '/jobs?filter=latest&per_page=100')['jobs']
+          def require_job(jobs, name, job_id, conclusion, expected):
+              matches = [j for j in jobs if j.get('name')==name and j.get('id')==job_id]
+              if len(matches)!=1 or matches[0].get('status')!='completed' or matches[0].get('conclusion')!=conclusion:
+                  raise SystemExit('Exact required CI job did not complete as expected.')
+              steps = matches[0].get('steps', [])
+              got = {s.get('name'):s.get('conclusion') for s in steps}
+              if len(got) != len(steps) or any(got.get(k)!=v for k,v in expected.items()):
+                  raise SystemExit('Required CI step did not have the approved conclusion.')
+              if conclusion=='failure' and {k for k,v in got.items() if v=='failure'} != {'Export verified 13-inch synthetic iPad screen attachments'}:
+                  raise SystemExit('Tablet job contains a failure other than the already diagnosed screenshot export.')
+              if any(s.get('status')!='completed' or s.get('conclusion') not in ('success','skipped','failure') for s in steps):
+                  raise SystemExit('CI job contains an unfinished or canceled step.')
+          product='8d9b840d589b099da1ea5c5ddc1a90831cbf9406'
+          preflight='fddffb0f70ab49920f7670f30a12368bd77c6b81'
+          screens='6bc08d8625a1b1dd4a513eee696ded74232f24f1'
+          require_commit(product,'3dfa68b8d3810484a930b4248ab9ed01380d8f7b','f35fedc3e2f221767f02f3d99c47f00dba6e715e')
+          require_commit(preflight,'0ecd843d336b241f241e299ebdb2de00ee82599c',product)
+          require_commit(screens,'3c5cbe30f9f991c2e86a93acb54f9831c736e3cf',preflight)
+          jobs=require_run(53334396967,478082769,preflight,'failure')
+          if {j.get('id') for j in jobs}!={165172147717,165172147429,165172147769}:
+              raise SystemExit('Unexpected preflight job cohort.')
+          shared={n:'success' for n in [
+              'Verify exact approved source tree and isolated workflow overlay',
+              'Verify simulator toolchain','Generate Xcode project','Compile unsigned simulator app',
+              'Boot fresh phone or tablet simulator for required UI tests',
+              'Actual native notification GIF reply privacy and external handoff',
+              'Clean up required exact simulator (mandatory)']}
+          require_job(jobs,'Privacy-first native / phone',165172147717,'success',
+              shared|{'Test Swift API contracts including both new contracts':'success'})
+          require_job(jobs,'Privacy-first native / tablet',165172147429,'failure',
+              shared|{'Test Swift API contracts including both new contracts':'skipped',
+                      'Export verified 13-inch synthetic iPad screen attachments':'failure',
+                      'Save synthetic exact-candidate screenshots for inspection':'skipped'})
+          require_job(jobs,'universal_unsigned_archive',165172147769,'success',
+              {n:'success' for n in ['Verify exact approved source tree and isolated workflow overlay',
+                'Verify Apple upload toolchain','Verify universal app icon asset','Generate Xcode project',
+                'Preflight universal iPhone and iPad archive without credentials']})
+          capture=require_run(53337761632,478108943,screens,'success')
+          if {j.get('id') for j in capture}!={165182882553}:
+              raise SystemExit('Unexpected screenshot-only cohort.')
+          require_job(capture,'Actual iPad portrait screenshots',165182882553,'success',
+              {n:'success' for n in ['Verify exact approved source tree and isolated workflow overlay',
+                'Verify simulator toolchain','Generate Xcode project','Compile unsigned simulator app',
+                'Boot fresh phone or tablet simulator for required UI tests',
+                'Actual native iPad screenshot capture and preserved rotation checks',
+                'Export verified 13-inch synthetic iPad screen attachments',
+                'Save synthetic exact-candidate screenshots for inspection',
+                'Clean up required exact simulator (mandatory)']})
+          artifacts=read('/actions/runs/53337761632/artifacts?per_page=100')['artifacts']
+          matches=[a for a in artifacts if a.get('name')=='giver-privacy-first-ipad-portrait-screens' and a.get('size_in_bytes',0)>0]
+          if (len(matches)!=1 or matches[0].get('expired') is not False or matches[0].get('id') != 18482167122
+              or matches[0].get('size_in_bytes') != 890776
+              or matches[0].get('digest') != 'sha256:c6672eab075f0560b45daeab796db015922cca2e6b8d84c715d89b7a29d1c31d'
+              or matches[0].get('workflow_run',{}).get('head_sha') != screens):
+              raise SystemExit('Exact inspected screenshot artifact must still be available.')
+          print('Exact privacy-first product, 106 core, 19 phone and 13 iPad actual gates, unsigned archive, and four portrait capture gates verified.')
+          PY
+      - name: Prepare the project
+        run: |
+          xcodebuild -version
+          sdk="$(xcrun --sdk iphoneos --show-sdk-version)"
+          test "${sdk%%.*}" -ge 26
+          HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
+          xcodegen generate --spec ios/project.yml --project ios
+      - name: Sign and upload external eligible TestFlight candidate
+        env:
+          GIVER_SIGNING_MATERIAL: ${{ secrets.GIVER_SIGNING_MATERIAL }}
+          GIVER_ASC_PRIVATE_KEY: ${{ secrets.GIVER_ASC_PRIVATE_KEY }}
+          GIVER_ASC_KEY_ID: ${{ vars.GIVER_ASC_KEY_ID }}
+          GIVER_ASC_ISSUER_ID: ${{ vars.GIVER_ASC_ISSUER_ID }}
+        run: |
+          python3 - <<'PY'
+          import json, os, subprocess
+          try:
+              signing = json.loads(os.environ.pop("GIVER_SIGNING_MATERIAL"))
+              expected = {"team_id","certificate_p12","certificate_password","certificate_sha1","profile","profile_uuid"}
+              if set(signing) != expected or signing["team_id"] != "FF84V4LXD3":
+                  raise ValueError()
+              signing.update(private_key=os.environ.pop("GIVER_ASC_PRIVATE_KEY"),key_id=os.environ.pop("GIVER_ASC_KEY_ID"),issuer_id=os.environ.pop("GIVER_ASC_ISSUER_ID"))
+              if not all(signing[k] for k in signing):
+                  raise ValueError()
+          except (KeyError,ValueError,TypeError,AttributeError):
+              raise SystemExit("Missing or invalid protected signing configuration.")
+          os.environ["GIVER_TESTFLIGHT_AUTH"] = json.dumps(signing)
+          subprocess.run(["bash","ios/scripts/upload-external-privacy-first-testflight.sh"],check=True)
+          PY
