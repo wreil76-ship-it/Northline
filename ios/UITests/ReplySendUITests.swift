@@ -42,6 +42,37 @@ final class ReplySendUITests: XCTestCase {
         publish.tap()
     }
 
+    @MainActor func testReplyCompactAttachmentMenuAndNoIdleExplanations() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["--giver-preview", "--giver-preview-text-reply"]
+        app.launch()
+        let reply = app.buttons["reply-to-" + rootID].firstMatch
+        guard reply.waitForExistence(timeout: 30), reveal(reply, in: app) else {
+            XCTFail("The reply control is not available"); return
+        }
+        reply.tap()
+        let editor = app.textViews["Reply text"].firstMatch
+        XCTAssertTrue(editor.waitForExistence(timeout: 15))
+        let media = app.buttons["composer-add-media"].firstMatch
+        let gif = app.buttons["composer-add-gif"].firstMatch
+        guard media.waitForExistence(timeout: 20), reveal(media, in: app) else {
+            XCTFail("Combined photo/video control is not accessible"); return
+        }
+        XCTAssertTrue(media.isEnabled)
+        XCTAssertTrue(gif.exists && gif.isEnabled)
+        XCTAssertEqual(media.frame.midY, gif.frame.midY, accuracy: 3, "Both media controls must share a compact row")
+        XCTAssertFalse(app.staticTexts.containing(NSPredicate(format: "label BEGINSWITH %@", "Up to four photos,")).firstMatch.exists)
+        XCTAssertFalse(app.staticTexts.containing(NSPredicate(format: "label BEGINSWITH %@", "If a post may contain personal information,")).firstMatch.exists)
+        XCTAssertFalse(app.buttons["composer-add-photos"].exists)
+        XCTAssertFalse(app.buttons["composer-add-video"].exists)
+        let publish = app.buttons["publish-public-draft"].firstMatch
+        XCTAssertTrue(publish.exists && !publish.isEnabled, "The empty reply still cannot publish")
+        media.tap()
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "identifier == %@ OR label == %@", "composer-add-photos", "Photos")).firstMatch.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "identifier == %@ OR label == %@", "composer-add-video", "Video")).firstMatch.exists)
+        XCTAssertEqual(app.state, .runningForeground)
+    }
+
     @MainActor func testHomeAndThreadTextRepliesRemainForegrounded() throws {
         let app = XCUIApplication()
         app.launchArguments = ["--giver-preview", "--giver-preview-text-reply"]

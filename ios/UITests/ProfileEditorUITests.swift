@@ -228,7 +228,7 @@ final class ProfileEditorUITests: XCTestCase {
             XCTFail("Reopening must retain the exact unsent text."); return
         }
         XCTAssertEqual(editor.value as? String,draft,"Reopening must retain the unsent text.")
-        for attachment in ["composer-add-photos","composer-add-video","composer-add-gif"] {
+        for attachment in ["composer-add-media","composer-add-gif"] {
             let control=app.buttons[attachment].firstMatch
             XCTAssertTrue(control.exists && control.isEnabled)
         }

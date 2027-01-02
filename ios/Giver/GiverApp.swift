@@ -2219,6 +2219,8 @@ struct ComposeScreen: View {
         nonmutating set { if retainsDraft { draftStorage.selectedGIF = newValue } else { localSelectedGIF = newValue } }
     }
     @State private var gifPicker = false
+    @State private var showPhotoPicker = false
+    @State private var showVideoPicker = false
     private let gifPreviewClient = NativeGiphyClient.shared
     @State private var localUploaded: String? = nil
     private var uploaded: String? {
@@ -2271,6 +2273,8 @@ struct ComposeScreen: View {
                 selectedGIF = gif
             }
         }
+        .photosPicker(isPresented: $showPhotoPicker, selection: photoItemsBinding, maxSelectionCount: 4, selectionBehavior: .ordered, matching: .images)
+        .photosPicker(isPresented: $showVideoPicker, selection: videoItemBinding, matching: .videos)
         .onChange(of:bodyText) { _,_ in clearPiiConfirmation() }
         .onChange(of:replyControl) { _,_ in clearPiiConfirmation() }
         .onChange(of:photoItems) { _,_ in clearPiiConfirmation() }
@@ -2376,25 +2380,13 @@ struct ComposeScreen: View {
                             photoItems = []; videoItem = nil; photos = []; photoData = []; uploadedPhotos = []; videoData = nil; uploaded = nil; preparingMedia = false; selectedGIF = nil
                         }
                     }
-                    PhotosPicker(selection: photoItemsBinding, maxSelectionCount: 4, selectionBehavior: .ordered, matching: .images) {
-                        Label("Add up to four photos", systemImage: "photo.on.rectangle").frame(minHeight:44)
-                    }.accessibilityIdentifier("composer-add-photos")
-                        .disabled(preparingMedia || videoItem != nil || selectedGIF != nil)
-                    PhotosPicker(selection: videoItemBinding, matching: .videos) {
-                        Label("Add video", systemImage: "video").frame(minHeight:44)
-                    }.accessibilityIdentifier("composer-add-video")
-                        .disabled(preparingMedia || !photoItems.isEmpty || selectedGIF != nil)
-                    Button { gifPicker = true } label: { Label("Add GIF", systemImage: "photo.stack").frame(minHeight:44) }
-                        .accessibilityIdentifier("composer-add-gif").disabled(preparingMedia || !photoItems.isEmpty || videoItem != nil)
+                    attachmentControls
                     if preparingMedia { ProgressView("Preparing attachment…") }
-                    Text("Up to four photos, 4 MB each; videos up to \(GiverVideoLimits.maxDurationSeconds) seconds, 20 MB and 1080p. Metadata is stripped on upload.").font(.caption).foregroundStyle(GiverColors.muted)
                     Picker("Replies", selection: replyControlBinding) {
                         Text("Everyone").tag("everyone")
                         Text("People I follow").tag("following")
                         Text("Mentioned only").tag("mentioned")
                     }.pickerStyle(.menu)
-                    Text("If a post may contain personal information, Giv’er asks you to review it before publishing. Sharing private links remains blocked.")
-                        .font(.caption).foregroundStyle(GiverColors.muted)
                     if let problem = PostBodyLength.problem(bodyText) { Text(problem).foregroundStyle(.red) }
                     else if let errorText { Text(errorText).foregroundStyle(.red) }
                     if confirmationAvailable {
@@ -2411,6 +2403,36 @@ struct ComposeScreen: View {
                     }
         }.padding(inlineCancel == nil ? 18 : 10).disabled(waiting)
             .background(GiverColors.bg, in: RoundedRectangle(cornerRadius: 12))
+    }
+    private var attachmentControls: some View {
+        HStack(alignment: .center, spacing: 16) {
+            Menu {
+                Button {
+                    showPhotoPicker = true
+                } label: {
+                    Label("Photos", systemImage: "photo.on.rectangle")
+                }
+                .accessibilityIdentifier("composer-add-photos")
+                .disabled(videoItem != nil)
+                Button {
+                    showVideoPicker = true
+                } label: {
+                    Label("Video", systemImage: "video")
+                }
+                .accessibilityIdentifier("composer-add-video")
+                .disabled(!photoItems.isEmpty)
+            } label: {
+                Label("Add photo/video", systemImage: "photo.on.rectangle")
+                    .frame(minHeight: 44)
+            }
+            .accessibilityIdentifier("composer-add-media")
+            .disabled(preparingMedia || selectedGIF != nil)
+            Button { gifPicker = true } label: {
+                Label("Add GIF", systemImage: "photo.stack").frame(minHeight: 44)
+            }
+            .accessibilityIdentifier("composer-add-gif")
+            .disabled(preparingMedia || !photoItems.isEmpty || videoItem != nil)
+        }.font(.subheadline)
     }
     private func preparePhotos() async {
         let items = photoItems
