@@ -5159,9 +5159,11 @@ final class GiverPreviewProtocol: URLProtocol, @unchecked Sendable {
             let authorized=url.lastPathComponent == expectedID && request.httpMethod == "GET" &&
                 params.count == 2 && params.contains(.init(name:"post",value:postID)) &&
                 params.contains(.init(name:"kind",value:kind)) && request.value(forHTTPHeaderField:"Accept") == "image/webp"
+            // Synthetic full-frame red/blue GIF and green PNG normalized by
+            // the actual server's sharp WebP settings (900ms/700ms frames).
             let encoded=kind == "gif" ?
-                "UklGRoQAAABXRUJQVlA4WAoAAAACAAAAHwAAFwAAQU5JTQYAAAAAAAAAAABBTk1GKAAAAAAAAAAAAB8AABcAAMIBAAJWUDhMDwAAAC8fwAUABxD9j/4HIqL/AQBBTk1GKAAAAAAAAAAAAB8AABcAAMIBAABWUDhMDwAAAC8fwAUABxDR//4HIqL/AQA=" :
-                "UklGRhwAAABXRUJQVlA4TA8AAAAvH8AFAAfQ/4j+ByKi/wEA"
+                "UklGRuAAAABXRUJQVlA4WAoAAAACAAAAHwAAFwAAQU5JTQYAAAD/////AABBTk1GWAAAAAAAAAAAAB8AABcAAIQDAAJWUDggQAAAAFADAJ0BKiAAGAA+qU6iTCYkIyIoCADAFQllAHYABMUXaTHAAP7tkD//WqhU8Ae//+wd/+g7/9B3+qZ/gPDYAABBTk1GVAAAAAAAAAAAAB8AABcAALwCAABWUDggPAAAANQCAJ0BKiAAGAA+qU6iTAKAgAABUJZQDKAPgE4D+gAA/vLrf/9g7//0Hf/+g7/VM+WZwr2X/2GFR3oAAA==" :
+                "UklGRlIAAABXRUJQVlA4IEYAAADwAwCdASogABgAPmEsk0akIqGhKAgAgAwJZQDIEoB+AH4AAuiNqVRAAP7nMP/+1oITDn+sl//f6rxfwP/cb/QBHNa8BAAA"
             let response=HTTPURLResponse(url:url,statusCode:authorized ? 200 : 404,httpVersion:nil,
                 headerFields:["Content-Type":authorized ? "image/webp" : "application/json","Cache-Control":"private, no-store"])!
             client.urlProtocol(self,didReceive:response,cacheStoragePolicy:.notAllowed)

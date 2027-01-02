@@ -270,7 +270,11 @@ struct NativeCommunityAttachment: View {
     @State private var requestID=UUID()
     private var effectiveReduceMotion:Bool {
         #if DEBUG
-        if ProcessInfo.processInfo.arguments.contains("--giver-preview-community-reduced-motion") { return true }
+        // The two isolated preview test modes deliberately represent the two
+        // motion settings, regardless of the CI host's accessibility preset.
+        if ProcessInfo.processInfo.arguments.contains("--giver-preview-community-media") {
+            return ProcessInfo.processInfo.arguments.contains("--giver-preview-community-reduced-motion")
+        }
         #endif
         return reduceMotion
     }
@@ -286,7 +290,7 @@ struct NativeCommunityAttachment: View {
     private var accessiblePlayback:String {
         #if DEBUG
         if ProcessInfo.processInfo.arguments.contains("--giver-preview-community-media") {
-            return playing ? "Playing frame \(frameIndex)" : "Still frame \(frameIndex)"
+            return playing ? "Playing frame \(frameIndex) of \(frameCount)" : "Still frame \(frameIndex) of \(frameCount)"
         }
         #endif
         return playing ? "Playing" : "Still"
