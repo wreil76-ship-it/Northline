@@ -579,6 +579,7 @@ struct GiverHome: View {
     }()
     @State private var alerts = 0
     @State private var messages = 0
+    @State private var badgeGeneration = UUID()
     @State private var profile = false
     @State private var signingOut = false
     @ObservedObject private var push = NativePushCoordinator.shared
@@ -882,10 +883,13 @@ struct GiverHome: View {
     }
 
     private func refreshBadges() async {
+        let generation = UUID()
+        badgeGeneration = generation
+        let account = member.id
         async let nextAlerts = try? model.api.alertCount()
         async let nextMessages = try? model.api.dmCount()
         let (alertValue, messageValue) = await (nextAlerts, nextMessages)
-        guard !Task.isCancelled else { return }
+        guard !Task.isCancelled, badgeGeneration == generation, model.member?.id == account else { return }
         if let alertValue { alerts = alertValue }
         if let messageValue { messages = messageValue }
     }
@@ -1254,6 +1258,35 @@ struct VideoAttachment: View {
             player?.pause(); player = nil
             if let file { try? FileManager.default.removeItem(at: file) }
             file = nil; requested = false
+        }
+    }
+}
+
+// Never rasterize an original GIF through UIImage. Import an explicitly
+// selected GIF as a bounded file, retaining no filename or file URL.
+#if DEBUG
+// Original synthetic two-frame GIF; never accesses device photos or the network.
+enum NativeOriginalGIFFixture {
+    static let data = Data(base64Encoded:"R0lGODlhAQABAIAAAAAAAP///yH5BAAKAAAALAAAAAABAAEAAAICRAEAIfkEAAoAAAAsAAAAAAEAAQAAAgJMAQA7")!
+    static let assetID = "00000000-0000-4000-8000-000000000401"
+}
+#endif
+struct SelectedGIF: Transferable {
+    let data: Data
+    static var transferRepresentation: some TransferRepresentation {
+        FileRepresentation(importedContentType: .gif) { source in
+            let handle = try FileHandle(forReadingFrom: source.file)
+            defer { try? handle.close() }
+            var data = Data()
+            while data.count <= NativeComposerGIFDraft.maxBytes {
+                let remaining = NativeComposerGIFDraft.maxBytes + 1 - data.count
+                guard let part = try handle.read(upToCount: min(64 * 1024, remaining)), !part.isEmpty else { break }
+                data.append(part)
+            }
+            guard NativeComposerGIFDraft.acceptsOriginal(data) else {
+                throw APIError(status: 400, message: "Choose an original GIF no larger than 4 MiB.")
+            }
+            return SelectedGIF(data: data)
         }
     }
 }
@@ -2126,6 +2159,7 @@ final class ComposeDraft: ObservableObject {
     @Published var uploadedPhotos: [String] = []
     @Published var videoData: Data? = nil
     @Published var selectedGIF: GiphyItem? = nil
+    @Published var rawGIF: NativeComposerGIFDraft? = nil
     @Published var uploaded: String? = nil
     @Published var replyControl: String = "everyone"
     var configured = false
@@ -2141,6 +2175,7 @@ final class ComposeDraft: ObservableObject {
         uploadedPhotos = []
         videoData = nil
         selectedGIF = nil
+        rawGIF = nil
         uploaded = nil
         replyControl = "everyone"
         configured = false; preparedPhotoItems = nil; preparedVideoItem = nil
@@ -2231,6 +2266,11 @@ struct ComposeScreen: View {
         get { retainsDraft ? draftStorage.selectedGIF : localSelectedGIF }
         nonmutating set { if retainsDraft { draftStorage.selectedGIF = newValue } else { localSelectedGIF = newValue } }
     }
+    @State private var localRawGIF: NativeComposerGIFDraft? = nil
+    private var rawGIF: NativeComposerGIFDraft? {
+        get { retainsDraft ? draftStorage.rawGIF : localRawGIF }
+        nonmutating set { if retainsDraft { draftStorage.rawGIF = newValue } else { localRawGIF = newValue } }
+    }
     @State private var gifPicker = false
     @State private var showPhotoPicker = false
     @State private var showVideoPicker = false
@@ -2282,11 +2322,11 @@ struct ComposeScreen: View {
         }
         .sheet(isPresented: $gifPicker) {
             NativeGIFPicker(api: model.api) { gif in
-                photoItems = []; videoItem = nil; photos = []; photoData = []; uploadedPhotos = []; videoData = nil; uploaded = nil; preparingMedia = false
+                photoItems = []; videoItem = nil; photos = []; photoData = []; uploadedPhotos = []; videoData = nil; uploaded = nil; preparingMedia = false; rawGIF = nil
                 selectedGIF = gif
             }
         }
-        .photosPicker(isPresented: $showPhotoPicker, selection: photoItemsBinding, maxSelectionCount: 4, selectionBehavior: .ordered, matching: .images)
+        .photosPicker(isPresented: $showPhotoPicker, selection: photoItemsBinding, maxSelectionCount: 4, selectionBehavior: .ordered, matching: .images, preferredItemEncoding: .current)
         .photosPicker(isPresented: $showVideoPicker, selection: videoItemBinding, matching: .videos)
         .onChange(of:bodyText) { _,_ in clearPiiConfirmation() }
         .onChange(of:replyControl) { _,_ in clearPiiConfirmation() }
@@ -2388,11 +2428,33 @@ struct ComposeScreen: View {
                         NativeGiphyAttribution(gif: selectedGIF)
                         NativeGiphyCredit()
                     }
-                    if !photoData.isEmpty || videoData != nil || selectedGIF != nil {
+                    if rawGIF != nil {
+                        Text("GIF attachment").font(.subheadline.bold())
+                        Text("Your GIF is not added to the public GIF library. Attaching it to a post requests safety review before other members can see it.").font(.caption).foregroundStyle(GiverColors.muted)
+                        Toggle("I made this GIF or have permission to share it.", isOn: Binding(
+                            get: { rawGIF?.rights == true },
+                            set: { allowed in
+                                guard var current = rawGIF else { return }
+                                current.rights = allowed; rawGIF = current; clearPiiConfirmation()
+                            }
+                        ))
+                        .accessibilityIdentifier("composer-gif-rights")
+                    }
+                    if !photoItems.isEmpty || !photoData.isEmpty || videoData != nil || selectedGIF != nil || rawGIF != nil {
                         Button("Remove attachment") {
-                            photoItems = []; videoItem = nil; photos = []; photoData = []; uploadedPhotos = []; videoData = nil; uploaded = nil; preparingMedia = false; selectedGIF = nil
+                            photoItems = []; videoItem = nil; photos = []; photoData = []; uploadedPhotos = []; videoData = nil; uploaded = nil; preparingMedia = false; selectedGIF = nil; rawGIF = nil
                         }
                     }
+                    #if DEBUG
+                    if ProcessInfo.processInfo.arguments.contains("--giver-preview"),
+                       ProcessInfo.processInfo.arguments.contains("--giver-preview-ordinary-gif") {
+                        Button("Use synthetic original GIF") {
+                            guard !preparingMedia, rawGIF == nil, photoItems.isEmpty, videoItem == nil, selectedGIF == nil else { return }
+                            rawGIF = NativeComposerGIFDraft(data:NativeOriginalGIFFixture.data)
+                            clearPiiConfirmation()
+                        }.accessibilityIdentifier("fixture-select-original-gif")
+                    }
+                    #endif
                     attachmentControls
                     if preparingMedia { ProgressView("Preparing attachment…") }
                     Picker("Replies", selection: replyControlBinding) {
@@ -2404,7 +2466,7 @@ struct ComposeScreen: View {
                     else if let errorText { Text(errorText).foregroundStyle(.red) }
                     if confirmationAvailable {
                         Text("This may include personal information (" + piiFlags.map { $0 == "phone" ? "possible phone number" : $0 == "sin" ? "possible SIN-like number" : "possible street address" }.joined(separator:", ") + "). Publishing it can put someone at risk. Edit the post or confirm only if safe to share.").font(.caption).foregroundStyle(GiverColors.warning)
-                        Button("Confirm and publish",role:.destructive) { submit(confirmPii:true) }.buttonStyle(.bordered).accessibilityIdentifier("confirm-pii-publish").disabled(waiting || preparingMedia || privateShareBlocked)
+                        Button("Confirm and publish",role:.destructive) { submit(confirmPii:true) }.buttonStyle(.bordered).accessibilityIdentifier("confirm-pii-publish").disabled(waiting || preparingMedia || privateShareBlocked || rawGIF?.rights == false)
                     }
                     // Keep the visible trailing pill itself as the accessible
                     // button; blank layout space is not a publish hit target.
@@ -2412,7 +2474,7 @@ struct ComposeScreen: View {
                         Spacer(minLength: 0)
                         Button { submit() } label: { GiverPill(title: waiting ? "Posting…" : "Full Send", selected: true) }
                             .accessibilityIdentifier("publish-public-draft")
-                            .disabled(waiting || preparingMedia || privateShareBlocked || (bodyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && photoData.isEmpty && videoData == nil && selectedGIF == nil && quoteOfId == nil))
+                            .disabled(waiting || preparingMedia || privateShareBlocked || rawGIF?.rights == false || (!photoItems.isEmpty && rawGIF == nil && photoData.count != photoItems.count) || (bodyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && photoData.isEmpty && videoData == nil && selectedGIF == nil && rawGIF == nil && quoteOfId == nil))
                     }
         }.padding(inlineCancel == nil ? 18 : 10).disabled(waiting)
             .background(GiverColors.bg, in: RoundedRectangle(cornerRadius: 12))
@@ -2439,28 +2501,57 @@ struct ComposeScreen: View {
                     .frame(minHeight: 44)
             }
             .accessibilityIdentifier("composer-add-media")
-            .disabled(preparingMedia || selectedGIF != nil)
+            .disabled(preparingMedia || selectedGIF != nil || rawGIF != nil)
             Button { gifPicker = true } label: {
                 Label("Add GIF", systemImage: "photo.stack").frame(minHeight: 44)
             }
             .accessibilityIdentifier("composer-add-gif")
-            .disabled(preparingMedia || !photoItems.isEmpty || videoItem != nil)
+            .disabled(preparingMedia || !photoItems.isEmpty || videoItem != nil || rawGIF != nil)
         }.font(.subheadline)
     }
     private func preparePhotos() async {
         let items = photoItems
         if retainsDraft && draftStorage.preparedPhotoItems == items &&
-           photoData.count == items.count && photos.count == items.count { return }
+           ((photoData.count == items.count && photos.count == items.count) || (items.count == 1 && rawGIF != nil)) { return }
         if retainsDraft { draftStorage.preparedPhotoItems = nil }
-        photos = []; photoData = []; uploadedPhotos = []
+        photos = []; photoData = []; uploadedPhotos = []; rawGIF = nil
         guard !items.isEmpty else { preparingMedia = false; return }
         errorText = nil; preparingMedia = true
         defer { if !Task.isCancelled { preparingMedia = false } }
         var prepared: [UIImage] = []
         var bytes: [Data] = []
         for item in items.prefix(4) {
-            guard let data = try? await item.loadTransferable(type: Data.self), !Task.isCancelled,
-                  let image = UIImage(data: data), image.size.width > 0, image.size.height > 0 else {
+            // The provider may supply a rendered still if asked for generic Data.
+            // For a declared GIF require its original file representation.
+            let declaredGIF = item.supportedContentTypes.contains { $0.conforms(to: .gif) }
+            let data: Data
+            if declaredGIF {
+                guard items.count == 1, videoItem == nil, selectedGIF == nil else { errorText = "Choose one GIF with no other attachments."; return }
+                do {
+                    guard let original = try await item.loadTransferable(type: SelectedGIF.self), !Task.isCancelled, items == photoItems else {
+                        if !Task.isCancelled { errorText = "Could not open the original GIF. Try Giv’er in Safari to upload it." }
+                        return
+                    }
+                    data = original.data
+                } catch {
+                    if !Task.isCancelled, items == photoItems { errorText = error.localizedDescription }
+                    return
+                }
+            } else {
+                guard let original = try? await item.loadTransferable(type: Data.self), !Task.isCancelled, items == photoItems else {
+                    if !Task.isCancelled { errorText = "Could not open a selected photo. Please select the photos again." }
+                    return
+                }
+                data = original
+            }
+            if NativeComposerGIFDraft.hasGIFHeader(data) {
+                guard items.count == 1, videoItem == nil, selectedGIF == nil else { errorText = "Choose one GIF with no other attachments."; return }
+                guard data.count <= NativeComposerGIFDraft.maxBytes else { errorText = "GIFs must be 4 MiB or smaller."; return }
+                rawGIF = NativeComposerGIFDraft(data: data)
+                if retainsDraft { draftStorage.preparedPhotoItems = items }
+                return
+            }
+            guard !declaredGIF, let image = UIImage(data: data), image.size.width > 0, image.size.height > 0 else {
                 if !Task.isCancelled { errorText = "Could not open a selected photo. Please select the photos again." }
                 return
             }
@@ -2497,8 +2588,9 @@ struct ComposeScreen: View {
         piiFlags = []; flaggedDraft = nil; flaggedAccount = nil
     }
     private func submit(confirmPii: Bool = false) {
-        guard !waiting, let account = model.member?.id, model.member?.agePolicy?.restricted != true else { return }
+        guard !waiting, !preparingMedia, let account = model.member?.id, model.member?.agePolicy?.restricted != true else { return }
         guard !confirmPii || confirmationAvailable else { return }
+        guard rawGIF?.rights != false else { errorText = "Confirm that you have permission to share this GIF."; return }
         let draft = bodyText
         guard !privateShareBlocked else { errorText = PublicShareProtection.warning; return }
         guard PostBodyLength.problem(bodyText) == nil else { return }
@@ -2513,13 +2605,21 @@ struct ComposeScreen: View {
             var completed = false
             defer { if !completed { waiting = false } }
             do {
-                if !photoItems.isEmpty && photoData.count != photoItems.count { errorText = "Please select the photos again."; return }
+                if rawGIF == nil && !photoItems.isEmpty && photoData.count != photoItems.count { errorText = "Please select the photos again."; return }
                 if videoItem != nil && videoData == nil { errorText = "Please select the video again."; return }
+                if var animation = rawGIF {
+                    guard animation.rights, photoData.isEmpty, uploadedPhotos.isEmpty, videoItem == nil, videoData == nil, selectedGIF == nil else { errorText = "Choose one GIF with no other attachments."; return }
+                    if animation.uploadedID == nil {
+                        animation.uploadedID = try await model.api.uploadPrivateGIF(animation.data, rights: animation.rights)
+                        guard model.member?.id == account, bodyText == draft else { return }
+                        rawGIF = animation
+                    }
+                }
                 while uploadedPhotos.count < photoData.count {
                     uploadedPhotos.append(try await model.api.uploadPhoto(photoData[uploadedPhotos.count]))
                 }
                 if let videoData, uploaded == nil { uploaded = try await model.api.uploadVideo(videoData) }
-                try await model.api.publish(bodyText, replyControl: replyControl, mediaId: uploadedPhotos.count == 1 ? uploadedPhotos[0] : uploaded, replyToId: replyToId, quoteOfId: quoteOfId, giphyId: selectedGIF?.id, photoIds: uploadedPhotos.count > 1 ? uploadedPhotos : nil, cabinId: cabinId,confirmPii:confirmPii)
+                try await model.api.publish(bodyText, replyControl: replyControl, mediaId: uploadedPhotos.count == 1 ? uploadedPhotos[0] : uploaded, replyToId: replyToId, quoteOfId: quoteOfId, giphyId: selectedGIF?.id, photoIds: uploadedPhotos.count > 1 ? uploadedPhotos : nil, cabinId: cabinId,confirmPii:confirmPii,communityGifId:rawGIF?.uploadedID)
                 guard model.member?.id == account, bodyText == draft else { return }
                 clearPiiConfirmation()
                 // Complete state updates before the parent closes the inline
@@ -3368,7 +3468,14 @@ struct AlertsScreen: View {
     @ObservedObject var model: AppModel
     let member: Member
     let didRead: () -> Void
+    @Environment(\.openURL) private var openURL
     @State private var items: [AlertEntry]?
+    @State private var through = ""
+    @State private var opening = false
+    @State private var marking = false
+    @State private var active = false
+    @State private var destination: String?
+    @State private var destinationActor: Member?
     @State private var followStatuses: [String: String] = [:]
     @State private var followingActors: Set<String> = []
     @State private var loading = false
@@ -3376,31 +3483,33 @@ struct AlertsScreen: View {
         ScrollView {
             LazyVStack(spacing: 0) {
                 if let items {
+                    Button("Mark all as read") { Task { await markAll() } }
+                        .buttonStyle(.bordered).frame(minHeight: 44)
+                        .disabled(through.isEmpty || opening || marking || loading || items.isEmpty)
+                        .accessibilityIdentifier("alerts-mark-all")
                     if items.isEmpty { Text("No notifications yet.").padding(20) }
                     ForEach(items) { entry in
                         HStack(alignment: .center, spacing: 10) {
                             if let actor = entry.authorizedActor {
-                                NavigationLink {
-                                    AlertActorProfileScreen(model: model, actor: actor)
-                                } label: {
+                                Button { Task { await open(entry, actor: actor) } } label: {
                                     actorLabel(entry, canOpen: true)
-                                }.buttonStyle(.plain)
+                                }.buttonStyle(.plain).disabled(loading || opening || marking)
                                     .accessibilityLabel("Open profile for @" + actor.handle)
                             } else { actorLabel(entry) }
                             if let follower = entry.followerDestination {
-                                NavigationLink {
-                                    AlertActorProfileScreen(model: model, actor: follower)
-                                } label: {
+                                Button { Task { await open(entry, actor: follower) } } label: {
                                     activityLabel(entry, navigable: true)
-                                }.buttonStyle(.plain)
+                                }.buttonStyle(.plain).disabled(loading || opening || marking)
                                     .accessibilityLabel("Open follower profile for @" + follower.handle)
                             } else if let id = entry.conversationID {
-                                NavigationLink {
-                                    ThreadScreen(model: model, member: member, id: id)
-                                } label: {
+                                Button { Task { await open(entry, conversation: id) } } label: {
                                     activityLabel(entry, navigable: true)
-                                }.buttonStyle(.plain)
+                                }.buttonStyle(.plain).disabled(loading || opening || marking)
                                     .accessibilityLabel("Open conversation: " + entry.action)
+                            } else if let path = entry.moderationPath {
+                                Button { Task { await open(entry, webPath: path) } } label: {
+                                    activityLabel(entry, navigable: true)
+                                }.buttonStyle(.plain).disabled(loading || opening || marking).accessibilityLabel(entry.action)
                             } else { activityLabel(entry, navigable: false) }
                         }.padding(16).frame(maxWidth: .infinity, alignment: .leading)
                         if let actor = entry.followActor, actor.id != member.id {
@@ -3414,7 +3523,7 @@ struct AlertsScreen: View {
                                     Button { Task { await followActor(actor) } } label: {
                                         GiverPill(title: followingActors.contains(actor.id) ? "Following…" : "Follow", selected: true)
                                     }.buttonStyle(.plain).frame(minHeight: 44)
-                                        .disabled(loading || followingActors.contains(actor.id))
+                                        .disabled(loading || opening || marking || followingActors.contains(actor.id))
                                         .accessibilityLabel("Follow @" + actor.handle)
                                 }
                                 Spacer()
@@ -3425,10 +3534,80 @@ struct AlertsScreen: View {
                 } else { ProgressView().padding() }
             }
         }.background(GiverColors.bg).navigationTitle("Alerts").navigationBarTitleDisplayMode(.inline)
+            .onAppear { active = true }.onDisappear { active = false }
             .task { await load() }.refreshable { await load() }
+            .navigationDestination(item: $destination) { target in
+                if let actor = destinationActor, target == "profile:" + actor.id {
+                    AlertActorProfileScreen(model: model, actor: actor)
+                } else if target.hasPrefix("thread:") {
+                    ThreadScreen(model: model, member: member, id: String(target.dropFirst(7)))
+                } else {
+                    #if DEBUG
+                    if target.hasPrefix("fixture-web:") {
+                        Text("Synthetic moderation destination: " + String(target.dropFirst(12)))
+                            .accessibilityIdentifier("fixture-moderation-destination")
+                            .navigationTitle("Review destination")
+                    }
+                    #else
+                    EmptyView()
+                    #endif
+                }
+            }
+    }
+    // Only explicit accessible Button activation writes an individual receipt.
+    // Loading the inbox, receiving a push, scrolling and refreshing never do.
+    private func open(_ entry: AlertEntry, actor: Member? = nil, conversation: String? = nil, webPath: String? = nil) async {
+        guard !loading, !opening, !marking, active, model.member?.id == member.id else { return }
+        opening = true
+        defer { opening = false }
+        if entry.unread, let token = entry.validReadToken {
+            do {
+                try await model.api.markAlert(token, ownerID:member.id)
+                guard !Task.isCancelled, model.member?.id == member.id else { return }
+                if var current = items, let index = current.firstIndex(where: { $0.readToken == token }) {
+                    current[index].unread = false
+                    items = current
+                }
+                didRead()
+            } catch {
+                if Task.isCancelled || error is CancellationError { return }
+                if (error as? APIError)?.status == 401 { model.present(error); return }
+                // Opening the authorized destination must not depend on
+                // whether its notification receipt could be saved.
+            }
+        }
+        guard !Task.isCancelled, active, model.member?.id == member.id else { return }
+        if let actor {
+            destinationActor = actor
+            destination = "profile:" + actor.id
+        } else if let conversation {
+            destinationActor = nil
+            destination = "thread:" + conversation
+        } else if let webPath, let url = URL(string: "https://joingiver.ca" + webPath) {
+            // The existing authenticated website enforces current ownership or
+            // reviewer access. No credentials or item content enter the URL.
+            #if DEBUG
+            if ProcessInfo.processInfo.arguments.contains("--giver-preview"),
+               ProcessInfo.processInfo.arguments.contains("--giver-preview-notification-receipts") {
+                // Simulated route assertion only. Do not open the real website in CI.
+                destinationActor = nil; destination = "fixture-web:" + webPath; return
+            }
+            #endif
+            openURL(url)
+        }
+    }
+    private func markAll() async {
+        guard !loading, !opening, !marking, !through.isEmpty, model.member?.id == member.id else { return }
+        marking = true
+        do {
+            try await model.api.markAlerts(through, ownerID:member.id)
+            if !Task.isCancelled, model.member?.id == member.id { didRead() }
+        } catch { if !Task.isCancelled, model.member?.id == member.id { model.present(error) } }
+        marking = false
+        if !Task.isCancelled, active, model.member?.id == member.id { await load() }
     }
     private func followActor(_ actor: Member) async {
-        guard !loading, actor.id != member.id, followStatuses[actor.id] == nil, actor.followStatus == nil,
+        guard !loading, !opening, !marking, actor.id != member.id, followStatuses[actor.id] == nil, actor.followStatus == nil,
               !followingActors.contains(actor.id), model.member?.id == member.id else { return }
         followingActors.insert(actor.id)
         defer { followingActors.remove(actor.id) }
@@ -3466,19 +3645,16 @@ struct AlertsScreen: View {
         }.frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(Rectangle())
     }
     private func load() async {
-        guard !loading, followingActors.isEmpty else { return }
+        guard !loading, !opening, !marking, followingActors.isEmpty, model.member?.id == member.id else { return }
         loading = true
         defer { loading = false }
         do {
             let response = try await model.api.alerts()
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, model.member?.id == member.id else { return }
             items = response.items
+            through = response.through
             followStatuses = [:]
-            if !response.through.isEmpty {
-                try await model.api.markAlerts(response.through)
-                didRead()
-            }
-        } catch { model.present(error) }
+        } catch { if !Task.isCancelled, model.member?.id == member.id { model.present(error) } }
     }
 }
 
@@ -5111,6 +5287,10 @@ final class GiverPreviewProtocol: URLProtocol, @unchecked Sendable {
     private static var previewReplyRejected = false
     private static var previewDeleted=false
     private static var previewLoginSignedIn=false
+    private static var previewReadTokens: Set<String> = []
+    private static var previewOriginalGIFUploaded = false
+    private static var previewOriginalGIFPublished = false
+    private static var previewOriginalGIFReply = false
     private static var previewReaction: String? = ProcessInfo.processInfo.arguments.contains("--giver-preview-reaction-unknown") ? "future-kind" : nil
     private static func reactionFixture(_ post: [String:Any], mutate: Bool = false, selection: String? = nil) -> [String:Any] {
         profileLock.lock(); defer { profileLock.unlock() }
@@ -5364,6 +5544,38 @@ final class GiverPreviewProtocol: URLProtocol, @unchecked Sendable {
                 let id = "00000000-0000-4000-8000-" + String(format:"%012d", 300 + Self.previewTextReplies.count)
                 status = 201; data = ["post":["id":id,"body":body,"replyToId":first["id"] as? String ?? "","author":owner,"likeCount":0,"replyCount":0,"createdAt":now]]
             }
+        case "/api/community-gifs" where ProcessInfo.processInfo.arguments.contains("--giver-preview-ordinary-gif") && request.httpMethod == "POST":
+            let multipart = requestBytes()
+            // Assert original bytes and explicit private semantics; no real provider involved.
+            let expected = NativeOriginalGIFFixture.data
+            let privateParts = [
+                "name=\"kind\"\r\n\r\ngif\r\n",
+                "name=\"rights\"\r\n\r\ntrue\r\n",
+                "name=\"contribute\"\r\n\r\nfalse\r\n",
+                "name=\"credit\"\r\n\r\nfalse\r\n",
+                "filename=\"attachment.gif\"\r\nContent-Type: image/gif\r\n\r\n"
+            ]
+            Self.profileLock.lock(); defer { Self.profileLock.unlock() }
+            if !Self.previewOriginalGIFUploaded,
+               request.value(forHTTPHeaderField:"X-CSRF-Token") == "fixture-only",
+               request.value(forHTTPHeaderField:"Content-Type")?.hasPrefix("multipart/form-data; boundary=") == true,
+               multipart.range(of:expected) != nil,
+               privateParts.allSatisfy({ multipart.range(of:Data($0.utf8)) != nil }) {
+                Self.previewOriginalGIFUploaded = true
+                status = 201; data = ["id":NativeOriginalGIFFixture.assetID,"reviewStatus":"pending"]
+            } else { status = 400; data = ["error":"Unexpected, duplicate or non-private GIF fixture upload."] }
+        case "/api/posts" where ProcessInfo.processInfo.arguments.contains("--giver-preview-ordinary-gif") && request.httpMethod == "POST":
+            let input = (try? JSONSerialization.jsonObject(with:requestBytes()) as? [String:Any]) ?? [:]
+            Self.profileLock.lock(); defer { Self.profileLock.unlock() }
+            let reply = input["replyToId"] as? String
+            if Self.previewOriginalGIFUploaded, !Self.previewOriginalGIFPublished,
+               input["communityGifId"] as? String == NativeOriginalGIFFixture.assetID,
+               input["mediaId"] == nil, input["photoIds"] == nil, input["giphyId"] == nil,
+               (reply == nil || reply == (first["id"] as? String)) {
+                Self.previewOriginalGIFPublished = true
+                Self.previewOriginalGIFReply = reply != nil
+                status = 201; data = ["ok":true]
+            } else { status = 400; data = ["error":"Unexpected GIF post or reply fixture."] }
         case "/api/posts" where webParityPreview && request.httpMethod == "POST":
             let input = (try? JSONSerialization.jsonObject(with:requestBytes()) as? [String:Any]) ?? [:]
             Self.profileLock.lock(); defer { Self.profileLock.unlock() }
@@ -5489,10 +5701,29 @@ final class GiverPreviewProtocol: URLProtocol, @unchecked Sendable {
                 }
                 data = ["posts":fixtureRows]
             }
+            else if args.contains("--giver-preview-ordinary-gif") {
+                Self.profileLock.lock(); let published=Self.previewOriginalGIFPublished, isReply=Self.previewOriginalGIFReply; Self.profileLock.unlock()
+                var fixtureRows=[first,second]
+                if published && !isReply {
+                    var gifPost=first
+                    gifPost["id"]="00000000-0000-4000-8000-000000000099"
+                    gifPost["body"]="Synthetic original GIF posted"
+                    gifPost["author"]=owner
+                    fixtureRows.insert(gifPost,at:0)
+                }
+                data=["posts":fixtureRows]
+            }
             else if args.contains("--giver-preview-media-review") { data = ["posts":[pendingMediaPreview,rejectedMediaPreview]] }
             else { data = ["posts": args.contains("--giver-preview-quote") ? [quotedPreview,redactedPreview] : [first,second]] }
         case "/api/posts/00000000-0000-4000-8000-000000000001" where communityPreview:
             data = ["post":first,"parent":NSNull(),"replies":[second]]
+        case "/api/posts/00000000-0000-4000-8000-000000000001" where ProcessInfo.processInfo.arguments.contains("--giver-preview-ordinary-gif"):
+            Self.profileLock.lock(); let posted=Self.previewOriginalGIFPublished && Self.previewOriginalGIFReply; Self.profileLock.unlock()
+            var original=first; original["replyCount"]=posted ? 1 : 0
+            var reply=first
+            reply["id"]="00000000-0000-4000-8000-000000000399"; reply["body"]="Synthetic original GIF reply posted"
+            reply["replyToId"]=first["id"]; reply["author"]=owner
+            data=["post":original,"parent":NSNull(),"replies":posted ? [reply] : []]
         case "/api/posts/00000000-0000-4000-8000-000000000001" where textReplyPreview:
             Self.profileLock.lock(); let replies = Self.previewTextReplies; Self.profileLock.unlock()
             var original = first; original["replyCount"] = replies.count
@@ -5519,6 +5750,34 @@ final class GiverPreviewProtocol: URLProtocol, @unchecked Sendable {
             data = ["stories":[],"updatedAt":now,"stale":false,"unavailable":false]
         case "/api/bookmarks" where webParityPreview: data = ["posts":[]]
         case "/api/dm-unread": data = ["unreadConversations":2]
+        case "/api/notifications" where ProcessInfo.processInfo.arguments.contains("--giver-preview-notification-receipts"):
+            let firstToken = String(repeating: "a", count: 64), secondToken = String(repeating: "b", count: 64)
+            let approvalToken = String(repeating: "c", count: 64), reviewerToken = String(repeating: "d", count: 64)
+            let tokens = [firstToken,secondToken,approvalToken,reviewerToken]
+            Self.profileLock.lock()
+            if request.httpMethod == "POST" {
+                let body = (try? JSONSerialization.jsonObject(with:requestBytes()) as? [String:String]) ?? [:]
+                if let token = body["readToken"], tokens.contains(token), body["through"] == nil { Self.previewReadTokens.insert(token) }
+                else if body["through"] == "2026-12-22T07:00:00.000000Z", body["readToken"] == nil { Self.previewReadTokens.formUnion(tokens) }
+                else { status = 400 }
+                data = ["ok":status==200,"unread":tokens.count-Self.previewReadTokens.count]
+            } else if URLComponents(url:url,resolvingAgainstBaseURL:false)?.queryItems?.contains(.init(name:"unread",value:"1")) == true {
+                data = ["unread":tokens.count-Self.previewReadTokens.count]
+            } else {
+                var one = alert, two = alert
+                one["postId"] = "00000000-0000-4000-8000-000000000002"
+                one["readToken"] = firstToken; one["unread"] = !Self.previewReadTokens.contains(firstToken)
+                two["id"] = "alert-demo-two"; two["kind"] = "mention"; two["postId"] = "00000000-0000-4000-8000-000000000001"
+                two["readToken"] = secondToken; two["unread"] = !Self.previewReadTokens.contains(secondToken)
+                let approved: [String:Any] = ["id":"approval-demo","kind":"approval","moderationType":"gif",
+                    "postId":NSNull(),"handle":"","displayName":"Giv’er","createdAt":now,
+                    "readToken":approvalToken,"unread":!Self.previewReadTokens.contains(approvalToken)]
+                let pending: [String:Any] = ["id":"review-demo","kind":"review_needed","moderationType":"meme",
+                    "postId":NSNull(),"handle":"","displayName":"Giv’er","createdAt":now,
+                    "readToken":reviewerToken,"unread":!Self.previewReadTokens.contains(reviewerToken)]
+                data = ["items":[one,two,approved,pending],"through":"2026-12-22T07:00:00.000000Z"]
+            }
+            Self.profileLock.unlock()
         case "/api/notifications":
             if request.httpMethod == "POST" { data = ["ok":true] }
             else if URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.contains(URLQueryItem(name: "unread",value: "1")) == true { data = ["unread":3] }

@@ -8,6 +8,23 @@ enum GiverVideoLimits {
     static let maxUploadBytes = 20 * 1024 * 1024
 }
 
+// Shared Foundation-only import policy, compiled by both the iOS app and
+// GiverCore's independent Swift package. The server still validates animation,
+// dimensions, time, decoded bytes, storage, review and visibility.
+struct NativeComposerGIFDraft: Equatable {
+    static let maxBytes = 4 * 1024 * 1024
+    let data: Data
+    var rights = false
+    var uploadedID: String?
+    static func acceptsOriginal(_ data: Data) -> Bool {
+        data.count <= maxBytes && hasGIFHeader(data)
+    }
+    static func hasGIFHeader(_ data: Data) -> Bool {
+        let header = Data(data.prefix(6))
+        return header == Data("GIF87a".utf8) || header == Data("GIF89a".utf8)
+    }
+}
+
 struct Member: Decodable, Identifiable {
     let id, handle, displayName: String
     let avatarColor, avatarUrl, followStatus, province, replyPolicy, dmPolicy, warningNote, role: String?
@@ -521,13 +538,14 @@ struct AlertEntry: Decodable, Identifiable {
     let id, kind, handle, displayName, createdAt: String
     let postId: String?
     let avatarUrl, avatarColor, reaction: String?
-    let unread: Bool
+    var unread: Bool
+    let readToken, moderationType: String?
     let founderBadge: Bool?
     private let actorProfile: Member?
     private let actorFollowSupported: Bool
     private enum ActorKeys: String, CodingKey { case followStatus }
     enum CodingKeys: String, CodingKey {
-        case id, kind, postId, handle, displayName, createdAt, avatarUrl, avatarColor, reaction, unread, founderBadge, actorProfile
+        case id, kind, postId, handle, displayName, createdAt, avatarUrl, avatarColor, reaction, unread, founderBadge, actorProfile, readToken, moderationType
     }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -536,6 +554,8 @@ struct AlertEntry: Decodable, Identifiable {
         postId = try c.decodeIfPresent(String.self, forKey: .postId)
         createdAt = try c.decode(String.self, forKey: .createdAt)
         unread = try c.decodeIfPresent(Bool.self, forKey: .unread) ?? false
+        readToken = try c.decodeIfPresent(String.self, forKey: .readToken)
+        moderationType = try c.decodeIfPresent(String.self, forKey: .moderationType)
         handle = try c.decodeIfPresent(String.self, forKey: .handle) ?? ""
         displayName = try c.decodeIfPresent(String.self, forKey: .displayName) ?? "A member"
         avatarUrl = try c.decodeIfPresent(String.self, forKey: .avatarUrl)
@@ -546,17 +566,30 @@ struct AlertEntry: Decodable, Identifiable {
         actorFollowSupported = (try? c.nestedContainer(keyedBy: ActorKeys.self, forKey: .actorProfile).contains(.followStatus)) ?? false
     }
     var authorizedActor: Member? {
-        guard let actorProfile, actorProfile.handle == handle,
+        guard kind != "approval", kind != "review_needed", let actorProfile, actorProfile.handle == handle,
               actorProfile.handle.range(of: "^[a-z0-9._]{3,20}$", options: .regularExpression) != nil,
               UUID(uuidString: actorProfile.id) != nil else { return nil }
         return actorProfile
     }
     var followActor: Member? { actorFollowSupported ? authorizedActor : nil }
     var conversationID: String? {
-        guard kind != "follower", let postId, UUID(uuidString: postId) != nil else { return nil }
+        guard kind != "follower", kind != "approval", kind != "review_needed", let postId, UUID(uuidString: postId) != nil else { return nil }
         return postId
     }
     var followerDestination: Member? { kind == "follower" ? authorizedActor : nil }
+    private var moderationLabel: String {
+        switch moderationType { case "gif": return "GIF"; case "meme": return "meme"; case "context_note": return "Context Note"; default:return "submission" }
+    }
+    var moderationPath: String? {
+        guard kind == "approval" || kind == "review_needed" else { return nil }
+        if moderationType == "context_note" { return kind == "approval" ? "/safety" : "/context-review" }
+        guard let moderationType, moderationType == "gif" || moderationType == "meme" else { return nil }
+        return kind == "approval" ? "/community-gifs?kind=" + moderationType + "&mine=1" : "/moderation/community-gifs?kind=" + moderationType
+    }
+    var validReadToken: String? {
+        guard unread, let readToken, readToken.range(of: "^[0-9a-f]{64}$", options: .regularExpression) != nil else { return nil }
+        return readToken
+    }
     var action: String {
         switch kind {
         case "reply": return "replied to your post"
@@ -564,6 +597,8 @@ struct AlertEntry: Decodable, Identifiable {
         case "boost": return "boosted your post"
         case "follower": return "followed you"
         case "radar": return "posted · On my radar"
+        case "approval": return "Your " + moderationLabel + " was approved"
+        case "review_needed": return "A " + moderationLabel + " needs review"
         case "reaction":
             if reaction == "like" { return "liked your post" }
             if let value = reaction.flatMap(PostReaction.init(rawValue:)), value == .angry || value == .skull { return "reacted to your post " + value.emoji }
@@ -1197,7 +1232,7 @@ private final class NoRedirects: NSObject, URLSessionTaskDelegate, Sendable {
         return result.cabin
     }
     func publish(_ body: String, replyControl: String? = nil, mediaId: String? = nil,
-                 replyToId: String? = nil, quoteOfId: String? = nil, giphyId: String? = nil, photoIds: [String]? = nil, cabinId: String? = nil, confirmPii: Bool = false) async throws {
+                 replyToId: String? = nil, quoteOfId: String? = nil, giphyId: String? = nil, photoIds: [String]? = nil, cabinId: String? = nil, confirmPii: Bool = false, communityGifId: String? = nil) async throws {
         let body = try protectedPublicText(body)
         if let problem = PostBodyLength.problem(body) { throw APIError(status: 400, message: problem) }
         if let cabinId {
@@ -1213,13 +1248,18 @@ private final class NoRedirects: NSObject, URLSessionTaskDelegate, Sendable {
             guard capability.photoGallery == true else { throw APIError(status: 503, message: "Multiple photos aren't available yet. Try one photo.") }
         }
         guard giphyId == nil || (mediaId == nil && GiphyItem.validID(giphyId!)) else { throw APIError(status: 400, message: "Select one valid GIF or attachment.") }
+        if let communityGifId {
+            guard mediaId == nil, photoIds == nil, giphyId == nil else { throw APIError(status: 400, message: "Choose one GIF with no other attachments.") }
+            try validateID(communityGifId)
+        }
         struct Input: Encodable {
             let body: String
             let replyControl, mediaId, replyToId, quoteOfId, giphyId: String?
             let photoIds: [String]?
             let confirmPii: Bool?
+            let communityGifId: String?
         }
-        let payload = Input(body: body, replyControl: replyControl, mediaId: mediaId, replyToId: replyToId, quoteOfId: quoteOfId, giphyId: giphyId, photoIds: photoIds, confirmPii:confirmPii ? true : nil)
+        let payload = Input(body: body, replyControl: replyControl, mediaId: mediaId, replyToId: replyToId, quoteOfId: quoteOfId, giphyId: giphyId, photoIds: photoIds, confirmPii:confirmPii ? true : nil, communityGifId:communityGifId)
         if let cabinId {
             // No fallback to the regular composer if the server is older.
             if csrf == nil { _ = try await viewer() }
@@ -1370,13 +1410,27 @@ private final class NoRedirects: NSObject, URLSessionTaskDelegate, Sendable {
         let _: Reply = try await write("/api/push", PushRegistration(memberId: memberId, environment: environment, token: token,
             dm: preferences.dm, reply: preferences.reply, follower: preferences.follower, radar: preferences.radar ?? false))
     }
-    func alerts() async throws -> AlertInbox { try await read("/api/notifications", query: [.init(name: "followers", value: "1"), .init(name: "radar", value: "1")]) }
+    func alerts() async throws -> AlertInbox { try await read("/api/notifications", query: [.init(name: "followers", value: "1"), .init(name: "radar", value: "1"), .init(name: "moderation", value: "1")]) }
     func alertCount() async throws -> Int {
-        let count: AlertCount = try await read("/api/notifications", query: [.init(name: "unread", value: "1"), .init(name: "followers", value: "1"), .init(name: "radar", value: "1")])
+        let count: AlertCount = try await read("/api/notifications", query: [.init(name: "unread", value: "1"), .init(name: "followers", value: "1"), .init(name: "radar", value: "1"), .init(name: "moderation", value: "1")])
         return count.unread
     }
-    func markAlerts(_ through: String) async throws {
-        let _: Reply = try await write("/api/notifications", ["through": through], query: [.init(name: "followers", value: "1"), .init(name: "radar", value: "1")])
+    func markAlerts(_ through: String, ownerID: String) async throws {
+        try await markNotification(["through":through], ownerID:ownerID)
+    }
+    func markAlert(_ readToken: String, ownerID: String) async throws {
+        guard readToken.range(of:"^[0-9a-f]{64}$",options:.regularExpression) != nil else {
+            throw APIError(status:400,message:"Refresh notifications and try again.")
+        }
+        try await markNotification(["readToken":readToken], ownerID:ownerID)
+    }
+    private func markNotification(_ payload: [String:String], ownerID: String) async throws {
+        if csrf == nil { _ = try await viewer() }
+        guard viewerID == ownerID, !Task.isCancelled else { throw CancellationError() }
+        let generation = sessionGeneration
+        let result: Reply = try await write("/api/notifications",payload,query:[.init(name:"followers",value:"1"),.init(name:"radar",value:"1"),.init(name:"moderation",value:"1")])
+        guard generation == sessionGeneration, viewerID == ownerID, !Task.isCancelled else { throw CancellationError() }
+        guard result.ok == true else { throw URLError(.cannotDecodeContentData) }
     }
     func dmCount() async throws -> Int {
         let count: DMCount = try await read("/api/dm-unread")
@@ -1555,6 +1609,38 @@ private final class NoRedirects: NSObject, URLSessionTaskDelegate, Sendable {
         } else {
             pendingImages[url] = current
         }
+    }
+    // First-party, non-library GIF draft. Existing backend controls validation,
+    // stripping, limits and independent review before other viewers can play it.
+    func uploadPrivateGIF(_ data: Data, rights: Bool) async throws -> String {
+        guard rights, NativeComposerGIFDraft.acceptsOriginal(data) else { throw APIError(status: 400, message: "Choose an original GIF up to 4 MiB and confirm sharing rights.") }
+        if csrf == nil { _ = try await viewer() }
+        guard let csrf else { throw APIError(status: 401, message: "Sign in to continue.") }
+        let generation = sessionGeneration
+        let boundary = "GiverGIF-" + UUID().uuidString
+        var body = Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"file\"; filename=\"attachment.gif\"\r\nContent-Type: image/gif\r\n\r\n".utf8)
+        body.append(data); body.append(Data("\r\n".utf8))
+        for (name,value) in [("kind","gif"),("rights","true"),("contribute","false"),("credit","false")] {
+            body.append(Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"\(name)\"\r\n\r\n\(value)\r\n".utf8))
+        }
+        body.append(Data("--\(boundary)--\r\n".utf8))
+        var request = URLRequest(url: base.appendingPathComponent("api/community-gifs"))
+        request.httpMethod = "POST"; request.httpBody = body
+        request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        request.setValue(base.absoluteString, forHTTPHeaderField: "Origin")
+        request.setValue(csrf, forHTTPHeaderField: "X-CSRF-Token")
+        let (responseData,response) = try await session.data(for: request)
+        guard generation == sessionGeneration, !Task.isCancelled else { throw CancellationError() }
+        guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
+        guard http.statusCode == 201 else {
+            throw APIError(status: http.statusCode, message: (try? JSONDecoder().decode(ServerError.self, from: responseData))?.error ?? "Could not upload GIF.")
+        }
+        struct UploadedGIF: Decodable { let id, reviewStatus: String }
+        let result = try JSONDecoder().decode(UploadedGIF.self, from: responseData)
+        guard result.reviewStatus == "pending" else { throw URLError(.cannotDecodeContentData) }
+        try validateID(result.id)
+        return result.id
     }
     func uploadPhoto(_ data: Data) async throws -> String {
         guard !data.isEmpty, data.count <= 4 * 1024 * 1024 else {
