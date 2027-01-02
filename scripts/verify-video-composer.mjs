@@ -46,19 +46,28 @@ try {
   const composer=page.locator(".composer").first();
   const draft=composer.getByRole("textbox",{name:"Write a post",exact:true});
   await draft.click();await draft.fill("Synthetic draft retained");
-  assert.ok(await composer.getByText(/180 seconds, 150 MB and 1080p/).isVisible());
-  const file=composer.locator('input[type="file"]');
-  await file.setInputFiles(tooLarge);
+  const media=composer.getByRole("button",{name:"Add photo/video",exact:true});
+  const hint=composer.locator(`[id="${await media.getAttribute("aria-describedby")}"]`);
+  assert.match(await hint.textContent(),/180 seconds, 150 MB and 1080p/);
+  assert.equal(await hint.evaluate(el=>getComputedStyle(el).position),"absolute");
+  assert.ok((await hint.boundingBox()).height<=1.5,"limits not permanently displayed");
+  assert.equal(await composer.locator('input[type="file"]').isVisible(),false);
+  async function chooseVideo(file){
+    const event=page.waitForEvent("filechooser");
+    await media.click();
+    await (await event).setFiles(file);
+  }
+  await chooseVideo(tooLarge);
   await composer.getByRole("alert").filter({hasText:"Videos must be 150 MB or smaller."}).waitFor({timeout:15000});
   assert.equal(videoRequests,0,"Oversize video must not be uploaded");
   assert.equal(await draft.inputValue(),"Synthetic draft retained");
-  await file.setInputFiles(tooLong);
+  await chooseVideo(tooLong);
   await composer.getByRole("alert").filter({hasText:"Choose a video no longer than 180 seconds."}).waitFor({timeout:15000});
   assert.equal(await composer.getByRole("button",{name:"Full Send",exact:true}).isDisabled(),true);
   assert.equal(videoRequests,0,"Too-long video must not be uploaded");
   await composer.getByRole("button",{name:"Remove",exact:true}).click();
   assert.equal(await draft.inputValue(),"Synthetic draft retained");
-  await file.setInputFiles(good);
+  await chooseVideo(good);
   await page.waitForFunction(()=>{const video=document.querySelector('video[aria-label="Video preview"]');return video && video.readyState>=1 && video.duration>=59.4;});
   const result=page.waitForResponse(r=>r.request().method()==="POST"&&new URL(r.url()).pathname==="/api/videos",{timeout:120000});
   const posted=page.waitForResponse(r=>r.request().method()==="POST"&&new URL(r.url()).pathname==="/api/posts",{timeout:120000});
