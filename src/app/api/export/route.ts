@@ -2,6 +2,7 @@ import { podcastAccountHash } from "@/lib/podcasts";
 import { isResponse, requireUser } from "@/lib/guard";
 import { sql } from "@/lib/db";
 import { ownEngagementPresence } from "@/lib/engagement";
+import { ownInviteSummary } from "@/lib/member-invites";
 import { publicAgeSql, ageRestricted } from "@/lib/age-policy";
 
 export async function GET(request: Request) {
@@ -88,6 +89,7 @@ export async function GET(request: Request) {
     directMessages,
     viewedPosts,
     pushPreferences,
+    invitations: await ownInviteSummary(userId),
     optionalUsagePresence: await ownEngagementPresence(userId),
   };
 
