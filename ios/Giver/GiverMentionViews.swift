@@ -97,7 +97,7 @@ struct MentionPostText: View {
                     target = MentionProfileTarget(handle: handle)
                     return .handled
                 }
-                if ["https", "http"].contains(url.scheme?.lowercased() ?? "") { return .systemAction }
+                if let destination=NativeProviderHandoff.linkDestination(url) { return .systemAction(destination) }
                 return .discarded
             })
             .sheet(item: $target) { person in

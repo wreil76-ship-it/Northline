@@ -129,16 +129,20 @@ final class YouTubeLinkTests: XCTestCase {
         configuration.protocolClasses=[YouTubeStatusProtocol.self]
         let api=GiverAPI(base: URL(string:"https://status-preview.invalid")!,configuration:configuration)
         let enabled=try await api.youtubeEmbedsEnabled()
-        XCTAssertTrue(enabled)
+        XCTAssertFalse(enabled)
         let permitted=try await api.youtubeEligibility(YouTubeVideo(id:id)!)
-        XCTAssertTrue(permitted)
+        XCTAssertFalse(permitted)
         let stale=try await api.youtubeEligibility(YouTubeVideo(id:"AbCdEfGhIJK")!)
         XCTAssertFalse(stale)
-        XCTAssertEqual(YouTubeStatusProtocol.urls(),[
-            "https://status-preview.invalid/api/youtube/config",
-            "https://status-preview.invalid/api/youtube/eligibility?id=dQw4w9WgXcQ",
-            "https://status-preview.invalid/api/youtube/eligibility?id=AbCdEfGhIJK"
-        ])
+        do {
+            _ = try await api.nativeGiphyConfig()
+            XCTFail("No GIPHY key may be requested")
+        } catch let error as APIError { XCTAssertEqual(error.status,403) }
+        do {
+            try await api.publish("",giphyId:"LegacySynthetic123")
+            XCTFail("Legacy GIPHY post must be rejected before network access")
+        } catch let error as APIError { XCTAssertEqual(error.status,400) }
+        XCTAssertEqual(YouTubeStatusProtocol.urls(),[])
     }
 }
 
@@ -164,4 +168,38 @@ private final class YouTubeStatusProtocol: URLProtocol {
         client.urlProtocol(self,didLoad:Data(body.utf8));client.urlProtocolDidFinishLoading(self)
     }
     override func stopLoading() {}
+}
+
+
+extension YouTubeLinkTests {
+    func testPrivacyFirstNativeHandoffCanonicalizationAndUnsafeProviderDenial() throws {
+        let cases: [(String,String)] = [
+            ("https://youtu.be/dQw4w9WgXcQ?si=tracker","https://www.youtube.com/watch?v=dQw4w9WgXcQ"),
+            ("https://www.facebook.com/reel/123456789/?fbclid=tracker","https://www.facebook.com/reel/123456789/"),
+            ("https://www.instagram.com/reel/Synthetic123/?igsh=private","https://www.instagram.com/reel/Synthetic123/"),
+            ("https://www.tiktok.com/@synthetic/video/1234567890123456789?_t=tracker","https://www.tiktok.com/@synthetic/video/1234567890123456789"),
+            ("https://music.apple.com/ca/song/synthetic-fixture/12345","https://music.apple.com/ca/song/synthetic-fixture/12345")
+        ]
+        for (raw,expected) in cases {
+            let url=try XCTUnwrap(URL(string:raw))
+            XCTAssertEqual(NativeProviderHandoff.canonical(url)?.url.absoluteString,expected)
+            XCTAssertEqual(NativeProviderHandoff.linkDestination(url)?.absoluteString,expected)
+            XCTAssertEqual(NativeProviderHandoff.first(in:"Fixture " + raw)?.url.absoluteString,expected)
+        }
+        for raw in [
+            "http://youtube.com/watch?v=dQw4w9WgXcQ",
+            "https://www.youtube.com/watch?v=dQw4w9WgXcQ&access_token=secret",
+            "https://www.youtube.com/embed/dQw4w9WgXcQ",
+            "https://www.facebook.com/share/r/PrivateToken/",
+            "https://vm.tiktok.com/PrivateToken/",
+            "https://www.instagram.com/accounts/login/",
+            "https://www.instagram.com:444/reel/Synthetic123/",
+            "https://embed.music.apple.com/ca/song/synthetic-fixture/12345",
+            "https://media1.giphy.com/media/LegacySynthetic123/100.gif"
+        ] {
+            XCTAssertNil(NativeProviderHandoff.canonical(try XCTUnwrap(URL(string:raw))),raw)
+            XCTAssertNil(NativeProviderHandoff.linkDestination(try XCTUnwrap(URL(string:raw))),raw)
+        }
+        XCTAssertEqual(NativeProviderHandoff.linkDestination(URL(string:"https://joingiver.ca/charter")!)?.absoluteString,"https://joingiver.ca/charter")
+    }
 }

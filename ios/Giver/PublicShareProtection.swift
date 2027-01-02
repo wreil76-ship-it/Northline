@@ -149,3 +149,51 @@ struct PublicShareProtection {
         return parsed.url
     }
 }
+
+// Canonical provider handoff. These values never start a network request on
+// their own; only an explicit system OpenURL action leaves the app.
+struct NativeProviderHandoff: Equatable, Sendable {
+    let service: String
+    let url: URL
+
+    private static let roots = ["facebook.com", "fb.com", "fb.watch", "instagram.com", "instagr.am", "ig.me", "tiktok.com", "youtube.com", "youtu.be", "youtube-nocookie.com", "music.apple.com", "giphy.com"]
+    private static func known(_ host:String) -> Bool {
+        roots.contains { host == $0 || host.hasSuffix("." + $0) }
+    }
+    static func canonical(_ raw:URL) -> Self? {
+        guard let parts=URLComponents(url:raw,resolvingAgainstBaseURL:false),
+              parts.scheme?.lowercased() == "https", parts.user == nil, parts.password == nil, parts.port == nil,
+              let host=parts.host?.lowercased(), !(parts.percentEncodedHost?.contains("%") ?? true),
+              !PublicShareProtection.inspect(raw.absoluteString).blocked else{return nil}
+        if let video=SocialVideo(postedURL:raw), !video.short {
+            return .init(service:video.provider.rawValue,url:video.url)
+        }
+        if let video=YouTubeVideo(postedURL:raw) {
+            return .init(service:"YouTube",url:video.watchURL)
+        }
+        if host == "music.apple.com", let music=AppleMusicEmbed(PublicShareProtection.inspect(raw.absoluteString).text) {
+            return .init(service:"Apple Music",url:music.source)
+        }
+        return nil
+    }
+    static func linkDestination(_ raw:URL) -> URL? {
+        guard let parts=URLComponents(url:raw,resolvingAgainstBaseURL:false),
+              ["http","https"].contains(parts.scheme?.lowercased() ?? ""), parts.user == nil, parts.password == nil,
+              let host=parts.host?.lowercased(), !host.isEmpty, !(parts.percentEncodedHost?.contains("%") ?? true),
+              !PublicShareProtection.inspect(raw.absoluteString).blocked else{return nil}
+        let normalizedHost=host.hasSuffix(".") ? String(host.dropLast()) : host
+        if known(normalizedHost) { return canonical(raw)?.url }
+        let clean=PublicShareProtection.inspect(raw.absoluteString).text
+        return URL(string:clean)
+    }
+    static func first(in text:String) -> Self? {
+        guard let expression=try? NSRegularExpression(pattern:#"(?i)(?<![A-Za-z0-9_])https://[^\s<>"'“”‘’\\]{1,2048}"#),
+              text.utf8.count <= 32_768 else{return nil}
+        for match in expression.matches(in:text,range:NSRange(text.startIndex...,in:text)) {
+            var raw=(text as NSString).substring(with:match.range)
+            while let last=raw.last, ".,!?;:…])}".contains(last) { raw.removeLast() }
+            if let url=URL(string:raw),let destination=canonical(url) {return destination}
+        }
+        return nil
+    }
+}

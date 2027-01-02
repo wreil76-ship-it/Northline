@@ -32,25 +32,6 @@ import CoreTransferable
                 deletedPostIDs = []
                 blockedProfileIDs = []; blockedProfileHandles = []
                 muteRevision = 0
-                youtubeEmbedsAvailable = false
-                activeYouTubeCard = nil
-                activeSocialVideoCard = nil
-                activeAppleMusicCard = nil
-                socialVideoConsent = member.flatMap { current in
-                    current.agePolicy?.restricted == true ? nil : UserDefaults.standard.object(forKey: "giver-external-video-v1:" + current.id) as? Bool
-                } ?? false
-                tikTokVideoConsent = member.flatMap { current in
-                    current.agePolicy?.restricted == true ? nil : UserDefaults.standard.object(forKey: "giver-tiktok-video-v1:" + current.id) as? Bool
-                } ?? false
-                #if DEBUG
-                if ProcessInfo.processInfo.arguments.contains("--giver-preview") &&
-                   ProcessInfo.processInfo.arguments.contains("--giver-preview-meta-consent") && member != nil {
-                    socialVideoConsent = true; tikTokVideoConsent = false
-                }
-                #endif
-                youtubeAutoplayConsent = member.flatMap { current in
-                    current.agePolicy?.restricted == true ? nil : UserDefaults.standard.object(forKey: "giver-youtube-autoplay-" + current.id) as? Bool
-                } ?? false
             }
             if let current = member, current.agePolicy?.restricted == true {
                 NativePushCoordinator.shared.beginSignOut(current.id)
@@ -62,50 +43,6 @@ import CoreTransferable
     @Published private(set) var muteRevision = 0
     @Published private(set) var blockedProfileIDs: Set<String> = []
     @Published private(set) var blockedProfileHandles: Set<String> = []
-    @Published private(set) var youtubeEmbedsAvailable = false
-    @Published var activeYouTubeCard: UUID?
-    @Published private(set) var youtubeAutoplayConsent = false
-    @Published var activeSocialVideoCard: UUID?
-    @Published var activeAppleMusicCard: UUID?
-    @Published private(set) var socialVideoConsent = false
-    @Published private(set) var tikTokVideoConsent = false
-
-    func setTikTokVideoConsent(_ enabled: Bool) {
-        guard let id = member?.id, member?.agePolicy?.restricted != true else { return }
-        tikTokVideoConsent = enabled
-        UserDefaults.standard.set(enabled, forKey: "giver-tiktok-video-v1:" + id)
-        if !enabled { activeSocialVideoCard = nil }
-    }
-
-    func setSocialVideoConsent(_ enabled: Bool) {
-        guard let id = member?.id, member?.agePolicy?.restricted != true else { return }
-        socialVideoConsent = enabled
-        UserDefaults.standard.set(enabled, forKey: "giver-external-video-v1:" + id)
-        if !enabled { activeSocialVideoCard = nil }
-    }
-
-    func setYouTubeAutoplayConsent(_ enabled: Bool) {
-        guard let id = member?.id, member?.agePolicy?.restricted != true else { return }
-        if enabled && !youtubeEmbedsAvailable { return }
-        youtubeAutoplayConsent = enabled
-        UserDefaults.standard.set(enabled, forKey: "giver-youtube-autoplay-" + id)
-        if !enabled { activeYouTubeCard = nil }
-    }
-
-    func refreshYouTubeSupport() async {
-        guard let id = member?.id, member?.agePolicy?.restricted != true else { youtubeEmbedsAvailable = false; activeYouTubeCard = nil; return }
-        do {
-            let enabled = try await api.youtubeEmbedsEnabled()
-            guard !Task.isCancelled, member?.id == id else { return }
-            youtubeEmbedsAvailable = enabled
-            if !enabled { activeYouTubeCard = nil }
-        } catch {
-            guard !Task.isCancelled, member?.id == id else { return }
-            youtubeEmbedsAvailable = false
-            activeYouTubeCard = nil
-        }
-    }
-
     func deleteOwnPost(_ post: Post) async throws {
         guard let viewerID = member?.id, viewerID == post.author.id, post.removed != true else {
             throw APIError(status: 403, message: "Only the author can delete this post.")
@@ -225,7 +162,6 @@ struct GiverRoot: View {
             }
         }
         .task { await model.restore() }
-        .task(id: "\(model.member?.id ?? ""):\(model.member?.agePolicy?.access.rawValue ?? "")") { await model.refreshYouTubeSupport() }
         .task(id: "\(model.member?.id ?? ""):\(ageScenePhase == .active)") {
             guard model.member != nil, ageScenePhase == .active else { return }
             while !Task.isCancelled {
@@ -360,21 +296,6 @@ struct SignInScreen: View {
                 Section("New to Giv’er?") {
                     NavigationLink("Create an account") { SignUpScreen(model: model) }
                 }.disabled(waiting)
-                if model.youtubeEmbedsAvailable {
-                if #available(iOS 18.0, *) {
-                    Section("YouTube video playback") {
-                        if model.youtubeAutoplayConsent {
-                            Button("Turn off automatic YouTube playback") { model.setYouTubeAutoplayConsent(false) }
-                        } else {
-                            Text("To play eligible videos automatically and silently, confirm once on a YouTube video in Home.")
-                                .font(.caption).foregroundStyle(GiverColors.muted)
-                        }
-                        Text("Autoplay sends playback activity, app identity and IP address to YouTube. Sound starts muted. Turning it off restores tap-to-load.")
-                            .font(.caption).foregroundStyle(GiverColors.muted)
-                        Link("Google privacy policy", destination: URL(string: "https://policies.google.com/privacy")!)
-                    }
-                }
-            }
             Section("Privacy & community") {
                     Link("Privacy & Safety Charter", destination: URL(string: "https://joingiver.ca/charter")!)
                     Link("Contact Giv’er support", destination: URL(string: "mailto:wreil76@gmail.com")!)
@@ -1906,14 +1827,8 @@ struct PostTile: View {
                     }
                     if model.member?.id == member.id, model.member?.agePolicy?.restricted != true,
                        post.hidden != true, (post.piiFlags ?? []).isEmpty, !editing,
-                       let video = SocialVideo.first(in: publicBody), !video.short {
-                        SocialVideoInlineCard(model: model, video: video,
-                            allowAutomatic: !quote && report == nil && !block && !suggest && !replying && !confirmDelete)
-                            .id(member.id + ":" + video.url.absoluteString)
-                    }
-                    if model.youtubeEmbedsAvailable, post.hidden != true, (post.piiFlags ?? []).isEmpty,
-                       let video = YouTubeVideo.first(in: publicBody) {
-                        YouTubeInlineCard(model: model, video: video, autoplayOnHome: autoplayOnHome && !quote && report == nil && !block && !suggest && !replying && !confirmDelete && !editing).id(video.id)
+                       let destination=NativeProviderHandoff.first(in:publicBody) {
+                        NativeProviderHandoffView(destination:destination)
                     }
                     if post.hidden == true { Text("Hidden by moderation").font(.caption).foregroundStyle(GiverColors.warning) }
                     if !(post.piiFlags ?? []).isEmpty { Text("Personal-info safeguard flagged this post").font(.caption).foregroundStyle(GiverColors.warning) }
@@ -1933,7 +1848,11 @@ struct PostTile: View {
                             allowAutomatic:!quote && report == nil && !block && !suggest && !replying && !confirmDelete && !editing)
                             .id(member.id + ":" + attachment.postID + ":" + attachment.asset.id + ":" + attachment.asset.status)
                     }
-                    if let giphyId = post.giphyId { NativeGiphyAttachment(api: model.api, id: giphyId) }
+                    if post.giphyId != nil, post.hidden != true, (post.piiFlags ?? []).isEmpty {
+                        Label("External GIF unavailable in the privacy-first app", systemImage: "photo.badge.exclamationmark")
+                            .font(.caption).foregroundStyle(GiverColors.muted)
+                            .accessibilityIdentifier("legacy-external-gif-unavailable")
+                    }
                     if let quoted = post.quote {
                         VStack(alignment: .leading, spacing: 5) {
                             if quoted.unavailable == true || model.deletedPostIDs.contains(quoted.id) || model.blockedProfileHandles.contains(quoted.authorHandle) { Text("Quoted post unavailable.").foregroundStyle(GiverColors.muted) }
@@ -1987,9 +1906,10 @@ struct PostTile: View {
                                         }.buttonStyle(.plain)
                                             .accessibilityHint("Opens the original post and conversation")
                                     }
-                                    if model.youtubeEmbedsAvailable, post.hidden != true, quoted.hidden == false,
-                                       let video = YouTubeVideo.first(in: publicQuote) {
-                                        YouTubeInlineCard(model: model, video: video, autoplayOnHome: autoplayOnHome && !quote && report == nil && !block && !suggest && !replying && !confirmDelete && !editing).id(video.id)
+                                    if model.member?.id == member.id, model.member?.agePolicy?.restricted != true,
+                                       post.hidden != true, (post.piiFlags ?? []).isEmpty, quoted.hidden == false,
+                                       let destination=NativeProviderHandoff.first(in:publicQuote) {
+                                        NativeProviderHandoffView(destination:destination)
                                     }
                                 }
                             }
@@ -2132,7 +2052,7 @@ func linkified(_ value: String, mentions: Bool = false) -> AttributedString {
                   let range = Range(match.range, in: value),
                   let start = AttributedString.Index(range.lowerBound, within: result),
                   let end = AttributedString.Index(range.upperBound, within: result) else { continue }
-            result[start..<end].link = url
+            if let destination = NativeProviderHandoff.linkDestination(url) { result[start..<end].link = destination }
         }
     }
     if mentions {
@@ -2158,7 +2078,6 @@ final class ComposeDraft: ObservableObject {
     @Published var photoData: [Data] = []
     @Published var uploadedPhotos: [String] = []
     @Published var videoData: Data? = nil
-    @Published var selectedGIF: GiphyItem? = nil
     @Published var rawGIF: NativeComposerGIFDraft? = nil
     @Published var uploaded: String? = nil
     @Published var replyControl: String = "everyone"
@@ -2174,7 +2093,6 @@ final class ComposeDraft: ObservableObject {
         photoData = []
         uploadedPhotos = []
         videoData = nil
-        selectedGIF = nil
         rawGIF = nil
         uploaded = nil
         replyControl = "everyone"
@@ -2261,20 +2179,13 @@ struct ComposeScreen: View {
         nonmutating set { if retainsDraft { draftStorage.videoData = newValue } else { localVideoData = newValue } }
     }
     @State private var preparingMedia = false
-    @State private var localSelectedGIF: GiphyItem? = nil
-    private var selectedGIF: GiphyItem? {
-        get { retainsDraft ? draftStorage.selectedGIF : localSelectedGIF }
-        nonmutating set { if retainsDraft { draftStorage.selectedGIF = newValue } else { localSelectedGIF = newValue } }
-    }
     @State private var localRawGIF: NativeComposerGIFDraft? = nil
     private var rawGIF: NativeComposerGIFDraft? {
         get { retainsDraft ? draftStorage.rawGIF : localRawGIF }
         nonmutating set { if retainsDraft { draftStorage.rawGIF = newValue } else { localRawGIF = newValue } }
     }
-    @State private var gifPicker = false
     @State private var showPhotoPicker = false
     @State private var showVideoPicker = false
-    private let gifPreviewClient = NativeGiphyClient.shared
     @State private var localUploaded: String? = nil
     private var uploaded: String? {
         get { retainsDraft ? draftStorage.uploaded : localUploaded }
@@ -2320,19 +2231,12 @@ struct ComposeScreen: View {
             }
             #endif
         }
-        .sheet(isPresented: $gifPicker) {
-            NativeGIFPicker(api: model.api) { gif in
-                photoItems = []; videoItem = nil; photos = []; photoData = []; uploadedPhotos = []; videoData = nil; uploaded = nil; preparingMedia = false; rawGIF = nil
-                selectedGIF = gif
-            }
-        }
         .photosPicker(isPresented: $showPhotoPicker, selection: photoItemsBinding, maxSelectionCount: 4, selectionBehavior: .ordered, matching: .images, preferredItemEncoding: .current)
         .photosPicker(isPresented: $showVideoPicker, selection: videoItemBinding, matching: .videos)
         .onChange(of:bodyText) { _,_ in clearPiiConfirmation() }
         .onChange(of:replyControl) { _,_ in clearPiiConfirmation() }
         .onChange(of:photoItems) { _,_ in clearPiiConfirmation() }
         .onChange(of:videoItem) { _,_ in clearPiiConfirmation() }
-        .onChange(of:selectedGIF?.id) { _,_ in clearPiiConfirmation() }
         .onChange(of:model.member?.id) { _,_ in clearPiiConfirmation() }
         .onChange(of:model.member?.agePolicy?.access) { _,_ in clearPiiConfirmation() }
         .task(id: photoItems) { await preparePhotos() }
@@ -2423,11 +2327,6 @@ struct ComposeScreen: View {
                         Text("\(photos.count)/4 photos").font(.caption).foregroundStyle(GiverColors.muted)
                     }
                     if let videoData { Label("Video selected (\(videoData.count / 1024 / 1024) MB)", systemImage: "video") }
-                    if let selectedGIF {
-                        NativeGiphyStill(url: selectedGIF.still ?? selectedGIF.thumbnail, client: gifPreviewClient, label: selectedGIF.accessibleDescription).frame(maxHeight: 200)
-                        NativeGiphyAttribution(gif: selectedGIF)
-                        NativeGiphyCredit()
-                    }
                     if rawGIF != nil {
                         Text("GIF attachment").font(.subheadline.bold())
                         Text("Your GIF is not added to the public GIF library. Attaching it to a post requests safety review before other members can see it.").font(.caption).foregroundStyle(GiverColors.muted)
@@ -2456,16 +2355,16 @@ struct ComposeScreen: View {
                         .accessibilityAddTraits(rawGIF?.rights == true ? .isSelected : [])
                         .accessibilityIdentifier("composer-gif-rights")
                     }
-                    if !photoItems.isEmpty || !photoData.isEmpty || videoData != nil || selectedGIF != nil || rawGIF != nil {
+                    if !photoItems.isEmpty || !photoData.isEmpty || videoData != nil || rawGIF != nil {
                         Button("Remove attachment") {
-                            photoItems = []; videoItem = nil; photos = []; photoData = []; uploadedPhotos = []; videoData = nil; uploaded = nil; preparingMedia = false; selectedGIF = nil; rawGIF = nil
+                            photoItems = []; videoItem = nil; photos = []; photoData = []; uploadedPhotos = []; videoData = nil; uploaded = nil; preparingMedia = false; rawGIF = nil
                         }
                     }
                     #if DEBUG
                     if ProcessInfo.processInfo.arguments.contains("--giver-preview"),
                        ProcessInfo.processInfo.arguments.contains("--giver-preview-ordinary-gif") {
                         Button("Use synthetic original GIF") {
-                            guard !preparingMedia, rawGIF == nil, photoItems.isEmpty, videoItem == nil, selectedGIF == nil else { return }
+                            guard !preparingMedia, rawGIF == nil, photoItems.isEmpty, videoItem == nil else { return }
                             rawGIF = NativeComposerGIFDraft(data:NativeOriginalGIFFixture.data)
                             clearPiiConfirmation()
                         }.accessibilityIdentifier("fixture-select-original-gif")
@@ -2490,7 +2389,7 @@ struct ComposeScreen: View {
                         Spacer(minLength: 0)
                         Button { submit() } label: { GiverPill(title: waiting ? "Posting…" : "Full Send", selected: true) }
                             .accessibilityIdentifier("publish-public-draft")
-                            .disabled(waiting || preparingMedia || privateShareBlocked || rawGIF?.rights == false || (!photoItems.isEmpty && rawGIF == nil && photoData.count != photoItems.count) || (bodyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && photoData.isEmpty && videoData == nil && selectedGIF == nil && rawGIF == nil && quoteOfId == nil))
+                            .disabled(waiting || preparingMedia || privateShareBlocked || rawGIF?.rights == false || (!photoItems.isEmpty && rawGIF == nil && photoData.count != photoItems.count) || (bodyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && photoData.isEmpty && videoData == nil && rawGIF == nil && quoteOfId == nil))
                     }
         }.padding(inlineCancel == nil ? 18 : 10).disabled(waiting)
             .background(GiverColors.bg, in: RoundedRectangle(cornerRadius: 12))
@@ -2517,8 +2416,12 @@ struct ComposeScreen: View {
                     .frame(minHeight: 44)
             }
             .accessibilityIdentifier("composer-add-media")
-            .disabled(preparingMedia || selectedGIF != nil || rawGIF != nil)
-            Button { gifPicker = true } label: {
+            .disabled(preparingMedia || rawGIF != nil)
+            Menu {
+                Button("Choose my GIF") { showPhotoPicker = true }
+                    .accessibilityIdentifier("composer-select-own-gif")
+                Link("Browse Community GIFs and memes on Giv’er web", destination:URL(string:"https://joingiver.ca/community-gifs")!)
+            } label: {
                 Label("Add GIF", systemImage: "photo.stack").frame(minHeight: 44)
             }
             .accessibilityIdentifier("composer-add-gif")
@@ -2542,7 +2445,7 @@ struct ComposeScreen: View {
             let declaredGIF = item.supportedContentTypes.contains { $0.conforms(to: .gif) }
             let data: Data
             if declaredGIF {
-                guard items.count == 1, videoItem == nil, selectedGIF == nil else { errorText = "Choose one GIF with no other attachments."; return }
+                guard items.count == 1, videoItem == nil else { errorText = "Choose one GIF with no other attachments."; return }
                 do {
                     guard let original = try await item.loadTransferable(type: SelectedGIF.self), !Task.isCancelled, items == photoItems else {
                         if !Task.isCancelled { errorText = "Could not open the original GIF. Try Giv’er in Safari to upload it." }
@@ -2561,7 +2464,7 @@ struct ComposeScreen: View {
                 data = original
             }
             if NativeComposerGIFDraft.hasGIFHeader(data) {
-                guard items.count == 1, videoItem == nil, selectedGIF == nil else { errorText = "Choose one GIF with no other attachments."; return }
+                guard items.count == 1, videoItem == nil else { errorText = "Choose one GIF with no other attachments."; return }
                 guard data.count <= NativeComposerGIFDraft.maxBytes else { errorText = "GIFs must be 4 MiB or smaller."; return }
                 rawGIF = NativeComposerGIFDraft(data: data)
                 if retainsDraft { draftStorage.preparedPhotoItems = items }
@@ -2624,7 +2527,7 @@ struct ComposeScreen: View {
                 if rawGIF == nil && !photoItems.isEmpty && photoData.count != photoItems.count { errorText = "Please select the photos again."; return }
                 if videoItem != nil && videoData == nil { errorText = "Please select the video again."; return }
                 if var animation = rawGIF {
-                    guard animation.rights, photoData.isEmpty, uploadedPhotos.isEmpty, videoItem == nil, videoData == nil, selectedGIF == nil else { errorText = "Choose one GIF with no other attachments."; return }
+                    guard animation.rights, photoData.isEmpty, uploadedPhotos.isEmpty, videoItem == nil, videoData == nil else { errorText = "Choose one GIF with no other attachments."; return }
                     if animation.uploadedID == nil {
                         animation.uploadedID = try await model.api.uploadPrivateGIF(animation.data, rights: animation.rights)
                         guard model.member?.id == account, bodyText == draft else { return }
@@ -2635,7 +2538,7 @@ struct ComposeScreen: View {
                     uploadedPhotos.append(try await model.api.uploadPhoto(photoData[uploadedPhotos.count]))
                 }
                 if let videoData, uploaded == nil { uploaded = try await model.api.uploadVideo(videoData) }
-                try await model.api.publish(bodyText, replyControl: replyControl, mediaId: uploadedPhotos.count == 1 ? uploadedPhotos[0] : uploaded, replyToId: replyToId, quoteOfId: quoteOfId, giphyId: selectedGIF?.id, photoIds: uploadedPhotos.count > 1 ? uploadedPhotos : nil, cabinId: cabinId,confirmPii:confirmPii,communityGifId:rawGIF?.uploadedID)
+                try await model.api.publish(bodyText, replyControl: replyControl, mediaId: uploadedPhotos.count == 1 ? uploadedPhotos[0] : uploaded, replyToId: replyToId, quoteOfId: quoteOfId, photoIds: uploadedPhotos.count > 1 ? uploadedPhotos : nil, cabinId: cabinId,confirmPii:confirmPii,communityGifId:rawGIF?.uploadedID)
                 guard model.member?.id == account, bodyText == draft else { return }
                 clearPiiConfirmation()
                 // Complete state updates before the parent closes the inline
@@ -2906,12 +2809,8 @@ struct JukeboxScreen: View {
     @State private var link = ""
     @State private var comment = ""
     @State private var status: String?
-    @State private var activeAppleKey:String?
     @State private var discussionID:String?
-    @State private var restoreTrackID:String?
     @State private var revealReplyID:String?
-    @State private var playerToken=UUID()
-    @State private var viewportSize:CGSize = .zero
     @State private var presenceTab=UUID().uuidString.lowercased()
     @State private var presenceSequence=0
     @State private var activeCount:Int?
@@ -2920,40 +2819,17 @@ struct JukeboxScreen: View {
         (data?.tracks ?? []).filter { !model.deletedPostIDs.contains($0.post.id) && !hiddenAuthors.contains($0.post.author.id) && !model.blockedProfileIDs.contains($0.post.author.id) }
     }
     private var serverTime: Date { parsePostDate(data?.serverTime) ?? Date() }
-    private var activeTrack:JukeboxTrack? { tracks.first{$0.appleKey == activeAppleKey && $0.appleEmbed != nil} }
-    private var canPinPlayer:Bool { viewportSize.width >= 245 && viewportSize.height >= 285 }
     var body: some View {
-        GeometryReader { viewport in
-            VStack(spacing:0) {
-                if let track=activeTrack,let embed=track.appleEmbed,canPinPlayer,model.activeAppleMusicCard == playerToken {
-                    AppleMusicPinnedView(embed:embed,title:track.title,height:max(150,min(200,viewport.size.height-135)),close:closeApple)
-                        .id(track.appleKey)
-                    Divider()
+        ScrollViewReader { proxy in
+            roomScroll
+                .onChange(of:revealReplyID) { _,id in
+                    guard let id else{return}
+                    Task { @MainActor in
+                        await Task.yield()
+                        proxy.scrollTo("jukebox-reply-" + id,anchor:.top)
+                        if revealReplyID == id {revealReplyID=nil}
+                    }
                 }
-                ScrollViewReader { proxy in
-                    roomScroll
-                        .onChange(of:activeAppleKey) { old,new in
-                            Task { @MainActor in
-                                await Task.yield()
-                                if new != nil { proxy.scrollTo("jukebox-active-discussion",anchor:.top) }
-                                else if old != nil, let restoreTrackID { proxy.scrollTo("jukebox-track-" + restoreTrackID,anchor:.top); self.restoreTrackID=nil }
-                            }
-                        }
-                        .onChange(of:revealReplyID) { _,id in
-                            guard let id else{return}
-                            Task { @MainActor in
-                                await Task.yield()
-                                proxy.scrollTo("jukebox-reply-" + id,anchor:.top)
-                                if revealReplyID == id {revealReplyID=nil}
-                            }
-                        }
-                }
-            }
-            .onAppear { viewportSize=viewport.size }
-            .onChange(of:viewport.size) { _,size in
-                viewportSize=size
-                if activeAppleKey != nil && !canPinPlayer { closeApple();status="The screen is too small to keep the player visible. Close the keyboard or rotate and load it again." }
-            }
         }.background(GiverColors.bg).navigationTitle("🎵 The Jukebox").navigationBarTitleDisplayMode(.inline)
             .toolbar(.visible,for:.navigationBar)
             .onAppear { roomVisible=true }
@@ -2966,23 +2842,18 @@ struct JukeboxScreen: View {
                     sendPresence(.heartbeat);await load()
                 }
             }
-            .onChange(of:phase) { _,value in if value != .active { closeApple();sendPresence(.leave) } }
-            .onChange(of:model.activeAppleMusicCard) { _,value in if value != playerToken && activeAppleKey != nil { closeApple() } }
-            .onChange(of:model.member?.id) { _,_ in closeApple();activeCount=nil;presenceTab=UUID().uuidString.lowercased();presenceSequence=0 }
-            .onChange(of:model.member?.agePolicy?.access) { _,_ in closeApple();activeCount=nil;presenceTab=UUID().uuidString.lowercased();presenceSequence=0 }
+            .onChange(of:phase) { _,value in if value != .active { sendPresence(.leave) } }
+            .onChange(of:model.member?.id) { _,_ in activeCount=nil;presenceTab=UUID().uuidString.lowercased();presenceSequence=0 }
+            .onChange(of:model.member?.agePolicy?.access) { _,_ in activeCount=nil;presenceTab=UUID().uuidString.lowercased();presenceSequence=0 }
             .onChange(of:model.deletedPostIDs) { _,_ in revalidateSelection() }
-            .onChange(of:model.muteRevision) { _,_ in data=nil;closeApple();discussionID=nil;Task{await load()} }
-            .onDisappear { roomVisible=false;closeApple();sendPresence(.leave) }
+            .onChange(of:model.muteRevision) { _,_ in data=nil;discussionID=nil;Task{await load()} }
+            .onDisappear { roomVisible=false;sendPresence(.leave) }
     }
     private var roomScroll:some View {
         ScrollView {
             LazyVStack(alignment:.leading,spacing:12) {
-                if let track=activeTrack,model.activeAppleMusicCard == playerToken {
-                    presenceBadge
-                    discussion(track).id("jukebox-active-discussion")
-                }
-                Text("Share a song, discover an artist, take turns and talk music. Choose to load an individual Apple Music player, or open songs on their own music service. Nothing plays automatically or in sync with the queue. Giv’er doesn’t stream or store audio.").font(.footnote).foregroundStyle(GiverColors.muted)
-                if activeAppleKey == nil {presenceBadge}
+                Text("Share a song, discover an artist, take turns and talk music. Open a song on its music service only when you choose. Nothing plays automatically or in sync with the queue. Giv’er doesn’t stream or store audio.").font(.footnote).foregroundStyle(GiverColors.muted)
+                presenceBadge
                 Text("Five-minute feature slots · One turn per member · No repeats for three hours").font(.caption).foregroundStyle(GiverColors.muted)
                 if let issue { Text(issue).foregroundStyle(GiverColors.warning) }
                 if let status { Text(status).foregroundStyle(GiverColors.accent) }
@@ -3030,21 +2901,7 @@ struct JukeboxScreen: View {
             }
         }
     }
-    private func selectApple(_ track:JukeboxTrack) {
-        guard roomVisible,phase == .active,model.member?.id == member.id,model.member?.agePolicy?.restricted != true,
-              track.appleEmbed != nil,tracks.contains(where:{$0.appleKey == track.appleKey && $0.appleEmbed != nil}) else{return}
-        guard canPinPlayer else{status="The screen is too small to keep the player visible. Close the keyboard or rotate and load it again.";return}
-        if activeAppleKey == nil {restoreTrackID=track.id}
-        model.activeAppleMusicCard=playerToken
-        model.activeSocialVideoCard=nil;model.activeYouTubeCard=nil
-        activeAppleKey=track.appleKey
-    }
-    private func closeApple() {
-        activeAppleKey=nil
-        if model.activeAppleMusicCard == playerToken {model.activeAppleMusicCard=nil}
-    }
     private func revalidateSelection() {
-        if activeAppleKey != nil && activeTrack == nil {closeApple()}
         if let discussionID,!tracks.contains(where:{$0.id == discussionID && $0.validDiscussionTrack}) {self.discussionID=nil}
     }
     private func discussion(_ track:JukeboxTrack)->some View {
@@ -3055,7 +2912,6 @@ struct JukeboxScreen: View {
             hiddenAuthors.insert(author.id);revalidateSelection();Task{await load()}
         },onUnavailable:{
             if discussionID == track.id {discussionID=nil}
-            if activeAppleKey == track.appleKey {closeApple()}
             status="This track discussion is no longer available."
         }).id(track.id)
     }
@@ -3081,19 +2937,12 @@ struct JukeboxScreen: View {
             Text(track.title).font(.headline)
             Text(track.artist + " · Added by @" + track.post.author.handle).font(.caption).foregroundStyle(GiverColors.muted)
             if let start = parsePostDate(track.startsAt) { Text(start,style:.time).font(.caption).foregroundStyle(GiverColors.muted) }
-            if let url = track.externalURL {
-                Link("Listen on " + track.provider + " ↗",destination:url).font(.subheadline.bold())
-                    .accessibilityHint("Opens the music service")
+            if let url = track.externalURL, track.validDiscussionTrack {
+                NativeProviderHandoffView(destination:.init(service:track.provider,url:url),music:true)
             }
-            if track.appleEmbed != nil,activeAppleKey != track.appleKey {
-                Text("Load Apple’s player only if you choose. Apple may receive your IP address, device details, selected track and playback activity, and use its own cookies/account. Signed-out listeners may hear a short preview; eligible subscribers may listen in full if Apple allows it. Giv’er does not send your account credentials.").font(.caption).foregroundStyle(GiverColors.muted)
-                Button("Load Apple Music player") {selectApple(track)}.buttonStyle(.borderedProminent)
-                    .accessibilityIdentifier("load-apple-music-player")
-            }
-            if activeAppleKey == track.appleKey {Text("Selected in the pinned player above.").font(.caption).foregroundStyle(GiverColors.muted)}
-            else if activeAppleKey == nil,discussionID == track.id {discussion(track)}
+            if discussionID == track.id {discussion(track)}
             else {
-                if activeAppleKey == nil,track.validDiscussionTrack {
+                if track.validDiscussionTrack {
                     Button("Discuss song here") {discussionID=track.id}.buttonStyle(.bordered)
                         .accessibilityIdentifier("discuss-jukebox-song")
                 }
@@ -3112,7 +2961,7 @@ struct JukeboxScreen: View {
             data=r;issue=nil;revalidateSelection()
         } catch {
             guard !Task.isCancelled,requestID==request,model.member?.id==member.id else{return}
-            data=nil;closeApple();discussionID=nil
+            data=nil;discussionID=nil
             if (error as? APIError)?.status==401 {model.present(error)}
             else {issue="The Jukebox is unavailable right now. Try Refresh."}
         }
@@ -4555,26 +4404,9 @@ struct AccountScreen: View {
                 }
             }
             NativePrivacyPreferencesPanel(model:model,member:member)
-            Section("External videos") {
-                if #available(iOS 18.0, *) {
-                    Toggle("Always show external videos", isOn: Binding(
-                        get: { model.socialVideoConsent },
-                        set: { model.setSocialVideoConsent($0) }
-                    ))
-                    Text("Off by default. This preference covers Facebook and Instagram only. Players load when visible, and videos still require a tap to play. Meta may receive your IP address and playback activity. This preference is only for your account on this device.")
-                        .font(.caption).foregroundStyle(GiverColors.muted)
-                    Toggle("Always show TikTok videos", isOn: Binding(
-                        get: { model.tikTokVideoConsent },
-                        set: { model.setTikTokVideoConsent($0) }
-                    ))
-                    Text("TikTok is off by default and requires a separate choice. Its player loads when visible if you enable it; play requires a tap. TikTok may receive your IP address and playback activity.")
-                        .font(.caption).foregroundStyle(GiverColors.muted)
-                } else {
-                    Text("Load individual Facebook, Instagram and TikTok players by tapping Load on a post. The selected provider may receive your IP address and playback activity.")
-                        .font(.caption).foregroundStyle(GiverColors.muted)
-                }
-                Link("Meta privacy policy", destination: URL(string: "https://www.facebook.com/privacy/policy/")!)
-                Link("TikTok privacy policy", destination: URL(string: "https://www.tiktok.com/legal/page/row/privacy-policy/en")!)
+            Section("External media") {
+                Text("External videos and music never load inside Giv’er. Choose an explicit link to open the provider separately. Community GIFs and media uploaded to Giv’er continue to work.")
+                    .font(.caption).foregroundStyle(GiverColors.muted)
             }
             Section("Privacy & community") {
                 Link("Privacy & Safety Charter", destination: URL(string: "https://joingiver.ca/charter")!)
@@ -5338,10 +5170,14 @@ final class GiverPreviewProtocol: URLProtocol, @unchecked Sendable {
         }
         return bytes
     }
-    override class func canInit(with request: URLRequest) -> Bool { request.url?.host == "giver-preview.invalid" }
+    override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func startLoading() {
         guard let url = request.url, let client else { return }
+        // The isolated fixture transport must deny every unexpected destination
+        // before it can connect to a live server. Fail the UI gate on any
+        // attempt to revive legacy provider status/key traffic.
+        precondition(url.host == "giver-preview.invalid" && !url.path.hasPrefix("/api/giphy/") && !url.path.hasPrefix("/api/youtube/"), "Forbidden native provider network request in fixture")
         let communityPreview=ProcessInfo.processInfo.arguments.contains("--giver-preview-community-media")
         let gifID="00000000-0000-4000-8000-000000000401"
         let memeID="00000000-0000-4000-8000-000000000402"
@@ -5420,7 +5256,9 @@ final class GiverPreviewProtocol: URLProtocol, @unchecked Sendable {
             "id":"00000000-0000-4000-8000-000000000001","body":authorRepairPreview ? PublicShareProtection.placeholder : (opaqueViewerPreview ? "Shared clip: https://www.facebook.com/share/r/PrivateViewerToken123/" : (socialVideoPreview ? (tikTokPreview ? "Shared clip: https://www.tiktok.com/@synthetic/video/1234567890123456789" : "Shared clip: https://www.facebook.com/reel/123456789/") : (youtubePreview ? "A shared video for the Campfire: https://youtu.be/dQw4w9WgXcQ" : "Good morning, Giv’er! 🇨🇦 What’s everybody up to today?"))),
             "author":authorRepairPreview ? owner : maya,"likeCount":12,"replyCount":3,"viewCount":42,"boostCount":2,"createdAt":now,"province":"Ontario"
         ]
+        if ProcessInfo.processInfo.arguments.contains("--giver-preview-instagram") { first["body"] = "Fixture: https://www.instagram.com/reel/Synthetic123/?igsh=discard" }
         if textReplyPreview { first["body"] = "Synthetic reply test root"; first["replyCount"] = 0 }
+        if ProcessInfo.processInfo.arguments.contains("--giver-preview-external-gif") { first["giphyId"] = "LegacySynthetic123" }
         let reactionPreview = ProcessInfo.processInfo.arguments.contains("--giver-preview-reactions")
         if reactionPreview { first["body"]="Synthetic reaction fixture"; first=Self.reactionFixture(first) }
         if galleryPreview { first["body"]="Photo gallery fixture"; first["photoIds"]=galleryIDs; first["mediaReviewStatus"]="approved" }
@@ -5647,11 +5485,6 @@ final class GiverPreviewProtocol: URLProtocol, @unchecked Sendable {
                input["url"] as? String == "https://www.facebook.com/share/r/ComposerFixture123/" {
                 data = ["url":"https://www.facebook.com/reel/123456789/"]
             } else { status = 400; data = ["error":"Synthetic consent required."] }
-        case "/api/youtube/config":
-            data = ["enabled":youtubePreview]
-        case "/api/youtube/eligibility":
-            // Debug previews never contact the real YouTube player or service.
-            data = ["id":"dQw4w9WgXcQ","permitted":false]
         case "/api/age/policy":
             data = ["enabled":ineligiblePreview || declarePreview]
         case "/api/push":

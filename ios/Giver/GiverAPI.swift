@@ -263,7 +263,10 @@ struct JukeboxTrack: Decodable, Identifiable {
         guard providers.contains(host) || host.range(of:"^[a-z0-9-]+\\.bandcamp\\.com$",options:.regularExpression) != nil else { return nil }
         return url
     }
-    var externalURL: URL? { Self.authorizedLink(link) }
+    var externalURL: URL? {
+        guard let url=Self.authorizedLink(link) else{return nil}
+        return NativeProviderHandoff.linkDestination(url)
+    }
     var validDiscussionTrack:Bool {
         UUID(uuidString:post.id) != nil && post.cabinId == "music" && post.replyToId == nil && post.hidden != true && post.removed != true
     }
@@ -790,7 +793,6 @@ private final class NoRedirects: NSObject, URLSessionTaskDelegate, Sendable {
     private let base: URL
     private let session: URLSession
     private var csrf: String?
-    private var nativeGiphyConfigTask: (id: UUID, task: Task<GiphyNativeConfig, Error>)?
     // Share identical in-flight image loads only; never cache private responses.
     private struct PendingImage {
         let id: UUID
@@ -806,8 +808,6 @@ private final class NoRedirects: NSObject, URLSessionTaskDelegate, Sendable {
 
     private func invalidateSessionWork() {
         sessionGeneration = UUID()
-        nativeGiphyConfigTask?.task.cancel()
-        nativeGiphyConfigTask = nil
         for pending in pendingImages.values { pending.task.cancel() }
         pendingImages.removeAll()
         recordedViews.removeAll()
@@ -1132,36 +1132,11 @@ private final class NoRedirects: NSObject, URLSessionTaskDelegate, Sendable {
         guard !protected.blocked else { throw APIError(status:422,message:PublicShareProtection.warning) }
         return protected.text
     }
-    func youtubeEmbedsEnabled() async throws -> Bool {
-        let generation = sessionGeneration
-        let result: YouTubeEmbedConfig = try await read("/api/youtube/config")
-        guard generation == sessionGeneration else { throw CancellationError() }
-        return result.enabled
-    }
-    func youtubeEligibility(_ video: YouTubeVideo) async throws -> Bool {
-        let generation = sessionGeneration
-        let result: YouTubeEmbedEligibility = try await read("/api/youtube/eligibility", query: [.init(name:"id", value:video.id)])
-        guard generation == sessionGeneration, !Task.isCancelled else { throw CancellationError() }
-        return result.permits(video)
-    }
+    // Old callers cannot re-enable provider transport or retrieve keys.
+    func youtubeEmbedsEnabled() async throws -> Bool { false }
+    func youtubeEligibility(_ video: YouTubeVideo) async throws -> Bool { false }
     func nativeGiphyConfig() async throws -> GiphyNativeConfig {
-        let generation = sessionGeneration
-        if let pending = nativeGiphyConfigTask {
-            let config = try await pending.task.value
-            guard generation == sessionGeneration else { throw CancellationError() }
-            try Task.checkCancellation()
-            return config
-        }
-        let id = UUID()
-        let request = Task<GiphyNativeConfig, Error> {
-            try await read("/api/giphy/config", query: [.init(name: "platform", value: "ios")])
-        }
-        nativeGiphyConfigTask = (id, request)
-        defer { if nativeGiphyConfigTask?.id == id { nativeGiphyConfigTask = nil } }
-        let config = try await request.value
-        guard generation == sessionGeneration else { throw CancellationError() }
-        try Task.checkCancellation()
-        return config
+        throw APIError(status: 403, message: "External GIF service is not available in the native app.")
     }
     func feed(_ tab: FeedTab, canadaOnly: Bool = false, location: String = "") async throws -> [Post] {
         var query = [URLQueryItem(name: "tab", value: tab == .campfire ? "latest" : tab.rawValue)]
@@ -1235,6 +1210,7 @@ private final class NoRedirects: NSObject, URLSessionTaskDelegate, Sendable {
                  replyToId: String? = nil, quoteOfId: String? = nil, giphyId: String? = nil, photoIds: [String]? = nil, cabinId: String? = nil, confirmPii: Bool = false, communityGifId: String? = nil) async throws {
         let body = try protectedPublicText(body)
         if let problem = PostBodyLength.problem(body) { throw APIError(status: 400, message: problem) }
+        guard giphyId == nil else { throw APIError(status: 400, message: "External GIF attachments are not available in the native app.") }
         if let cabinId {
             guard Cabin.validID(cabinId), replyToId == nil else { throw APIError(status: 400, message: "Choose a valid Cabin for a new post.") }
         }
@@ -1247,7 +1223,6 @@ private final class NoRedirects: NSObject, URLSessionTaskDelegate, Sendable {
             let capability: GalleryCapability = try await read("/api/me")
             guard capability.photoGallery == true else { throw APIError(status: 503, message: "Multiple photos aren't available yet. Try one photo.") }
         }
-        guard giphyId == nil || (mediaId == nil && GiphyItem.validID(giphyId!)) else { throw APIError(status: 400, message: "Select one valid GIF or attachment.") }
         if let communityGifId {
             guard mediaId == nil, photoIds == nil, giphyId == nil else { throw APIError(status: 400, message: "Choose one GIF with no other attachments.") }
             try validateID(communityGifId)
@@ -1692,6 +1667,9 @@ private final class NoRedirects: NSObject, URLSessionTaskDelegate, Sendable {
     }
     private func send<T: Decodable & Sendable>(_ path: String, query: [URLQueryItem] = [], body: Data? = nil,
                                      protected: Bool = false, method: String = "GET") async throws -> T {
+        guard !path.hasPrefix("/api/giphy/"), !path.hasPrefix("/api/youtube/") else {
+            throw APIError(status: 403, message: "Embedded media services are not available in the native app.")
+        }
         guard var parts = URLComponents(url: base, resolvingAgainstBaseURL: false) else { throw URLError(.badURL) }
         parts.path = path
         parts.queryItems = query.isEmpty ? nil : query

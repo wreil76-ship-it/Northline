@@ -401,116 +401,66 @@ final class ProfileEditorUITests: XCTestCase {
     }
 
     @MainActor func testCanonicalFacebookCardLoadsClosesAndKeepsFallback() {
-        let app = XCUIApplication()
-        app.launchArguments = ["--giver-preview", "--giver-preview-social-video"]
+        let app=XCUIApplication()
+        app.launchArguments=["--giver-preview","--giver-preview-social-video","--giver-preview-external-gif"]
         app.launch()
-        let load = app.buttons["social-video-load"]
-        XCTAssertTrue(load.waitForExistence(timeout:20))
-        XCTAssertTrue(app.staticTexts["Facebook video"].exists)
-        XCTAssertFalse(app.buttons["Close player"].exists)
-        load.tap()
-        let reload = app.buttons["Reload player"]
-        XCTAssertTrue(reload.waitForExistence(timeout:15))
-        let feed=app.scrollViews["giver-home-feed-scroll"].firstMatch
-        let web=app.webViews.firstMatch
-        guard feed.waitForExistence(timeout:15),web.waitForExistence(timeout:20) else {
-            XCTFail("The actual manually loaded Facebook web view is not available."); return
-        }
-        // The real Load button can be near the bottom of the visible feed.
-        // Bring the existing player into view by short outer-margin drags,
-        // never load/reload the player to satisfy its accessibility query.
-        func playerViewport() -> CGRect { feed.frame.intersection(app.frame).insetBy(dx:2,dy:8) }
-        func playerRevealed() -> Bool {
-            guard web.exists else { return false }
-            let frame=web.frame, viewport=playerViewport()
-            guard !frame.isEmpty, !viewport.isEmpty, frame.height.isFinite, viewport.height.isFinite else { return false }
-            let visible=frame.intersection(viewport)
-            return !visible.isNull && visible.height >= min(frame.height,viewport.height)-8
-        }
-        for _ in 0..<4 {
-            if playerRevealed() { break }
-            guard web.exists,feed.exists else { break }
-            let viewport=playerViewport(), frame=web.frame
-            guard !viewport.isEmpty, !frame.isEmpty, viewport.height>=100 else { break }
-            let upper=feed.coordinate(withNormalizedOffset:CGVector(dx:0.04,dy:0.43))
-            let lower=feed.coordinate(withNormalizedOffset:CGVector(dx:0.04,dy:0.68))
-            if frame.minY < viewport.minY { upper.press(forDuration:0.08,thenDragTo:lower) }
-            else { lower.press(forDuration:0.08,thenDragTo:upper) }
-            RunLoop.current.run(until:Date().addingTimeInterval(0.4))
-        }
-        guard playerRevealed() else {
-            XCTFail("The original Facebook web view did not remain visibly reachable; no extra Load or Reload."); return
-        }
-        let title=web.staticTexts["Synthetic provider embed (no remote video)"].firstMatch
-        let origin=web.staticTexts["https://joingiver.ca"].firstMatch
-        let titleReady=title.waitForExistence(timeout:40)
-        let originReady=origin.waitForExistence(timeout:20)
-        if !titleReady || !originReady {
-            print("SYNTHETIC FACEBOOK SHELL visible web=\(web.frame), feed=\(feed.frame), labels=\(web.staticTexts.allElementsBoundByIndex.map(\.label))")
-        }
-        XCTAssertTrue(titleReady,"The same manually loaded visible web view must expose its exact synthetic title")
-        XCTAssertTrue(originReady,"Facebook synthetic shell must have an HTTPS origin")
-        if !reload.isHittable { app.swipeUp() }
-        XCTAssertTrue(app.buttons["Close player"].exists)
-        XCTAssertTrue(app.staticTexts["Open original"].exists || app.buttons["Open original"].exists || app.links["Open original"].exists)
-        reload.tap()
-        let close = app.buttons["Close player"]
-        if !close.isHittable { app.swipeUp() }
-        close.tap()
-        XCTAssertTrue(load.waitForExistence(timeout:15))
+        let open=app.buttons["native-provider-handoff-Facebook"].firstMatch
+        XCTAssertTrue(open.waitForExistence(timeout:20))
+        XCTAssertFalse(app.webViews.firstMatch.exists)
+        XCTAssertFalse(app.staticTexts["native-provider-fixture-opened"].exists)
+        XCTAssertFalse(app.buttons["social-video-load"].exists)
+        XCTAssertTrue(app.staticTexts["legacy-external-gif-unavailable"].waitForExistence(timeout:10))
+        if !open.isHittable {app.swipeUp()}
+        open.tap()
+        let destination=app.staticTexts["native-provider-fixture-opened"].firstMatch
+        XCTAssertTrue(destination.waitForExistence(timeout:10))
+        XCTAssertEqual(destination.label,"https://www.facebook.com/reel/123456789/")
+        XCTAssertFalse(app.webViews.firstMatch.exists)
     }
     @MainActor func testFacebookAlternateIsExplicitAndTimeoutKeepsFallbackControls() {
         let app=XCUIApplication()
-        app.launchArguments=["--giver-preview","--giver-preview-social-video","--giver-preview-social-timeout"]
+        app.launchArguments=["--giver-preview","--giver-preview-youtube"]
         app.launch()
-        let load=app.buttons["social-video-load"].firstMatch
-        XCTAssertTrue(load.waitForExistence(timeout:20))
-        XCTAssertFalse(app.buttons["social-video-alternate"].exists)
-        XCTAssertFalse(app.webViews.staticTexts["Synthetic provider embed (no remote video)"].exists)
-        load.tap()
-        let primary=app.webViews.staticTexts["Synthetic provider embed (no remote video)"].firstMatch
-        XCTAssertTrue(primary.waitForExistence(timeout:15))
-        XCTAssertTrue(app.webViews.staticTexts["https://joingiver.ca"].exists)
-        let alternate=app.buttons["social-video-alternate"].firstMatch
-        XCTAssertTrue(alternate.waitForExistence(timeout:10))
-        XCTAssertFalse(app.webViews.staticTexts["Synthetic alternate Facebook embed (no remote video)"].exists)
-        let status=app.staticTexts["social-player-status"].firstMatch
-        let timeout=NSPredicate(format:"label CONTAINS %@","Still waiting for the provider")
-        XCTAssertEqual(XCTWaiter.wait(for:[XCTNSPredicateExpectation(predicate:timeout,object:status)],timeout:20),.completed)
-        XCTAssertTrue(app.buttons["Reload player"].exists)
-        XCTAssertTrue(app.links["Open original"].exists || app.buttons["Open original"].exists || app.staticTexts["Open original"].exists)
-        alternate.tap()
-        let alternative=app.webViews.staticTexts["Synthetic alternate Facebook embed (no remote video)"].firstMatch
-        XCTAssertTrue(alternative.waitForExistence(timeout:15))
-        XCTAssertTrue(app.webViews.staticTexts["https://joingiver.ca"].exists)
-        XCTAssertTrue(primary.waitForNonExistence(timeout:10))
-        let connected=NSPredicate(format:"label CONTAINS %@","Player connected")
-        XCTAssertEqual(XCTWaiter.wait(for:[XCTNSPredicateExpectation(predicate:connected,object:status)],timeout:10),.completed)
-        alternate.tap()
-        XCTAssertTrue(primary.waitForExistence(timeout:15))
-        XCTAssertTrue(alternative.waitForNonExistence(timeout:10))
-        app.buttons["Close player"].tap()
-        XCTAssertTrue(load.waitForExistence(timeout:15))
-        XCTAssertFalse(alternate.exists)
+        let open=app.buttons["native-provider-handoff-YouTube"].firstMatch
+        XCTAssertTrue(open.waitForExistence(timeout:20))
+        XCTAssertFalse(app.webViews.firstMatch.exists)
+        XCTAssertFalse(app.staticTexts["native-provider-fixture-opened"].exists)
+        if !open.isHittable {app.swipeUp()}
+        open.tap()
+        let destination=app.staticTexts["native-provider-fixture-opened"].firstMatch
+        XCTAssertTrue(destination.waitForExistence(timeout:10))
+        XCTAssertEqual(destination.label,"https://www.youtube.com/watch?v=dQw4w9WgXcQ")
+        XCTAssertFalse(app.webViews.firstMatch.exists)
     }
     @MainActor func testTikTokRemainsOffWithMetaConsentAndCanLoadManually() {
-        let app = XCUIApplication()
-        app.launchArguments = ["--giver-preview", "--giver-preview-social-video", "--giver-preview-tiktok", "--giver-preview-meta-consent"]
+        let app=XCUIApplication()
+        app.launchArguments=["--giver-preview","--giver-preview-social-video","--giver-preview-tiktok","--giver-preview-meta-consent"]
         app.launch()
-        let load = app.buttons["social-video-load"]
-        XCTAssertTrue(load.waitForExistence(timeout:20))
-        XCTAssertTrue(app.staticTexts["TikTok video"].exists)
-        XCTAssertTrue(app.buttons["Always show TikTok videos"].exists)
-        XCTAssertFalse(app.buttons["Close player"].exists)
-        load.tap()
-        XCTAssertTrue(app.webViews.staticTexts["Synthetic provider embed (no remote video)"].waitForExistence(timeout:15))
-        XCTAssertTrue(app.staticTexts["social-player-tiktok-original"].exists)
-        XCTAssertTrue(app.links["Open original"].exists || app.buttons["Open original"].exists || app.staticTexts["Open original"].exists)
-        XCTAssertTrue(app.buttons["Reload player"].exists)
-        let close = app.buttons["Close player"]
-        if !close.isHittable { app.swipeUp() }
-        close.tap()
-        XCTAssertTrue(load.waitForExistence(timeout:15))
+        let open=app.buttons["native-provider-handoff-TikTok"].firstMatch
+        XCTAssertTrue(open.waitForExistence(timeout:20))
+        XCTAssertFalse(app.webViews.firstMatch.exists)
+        XCTAssertFalse(app.staticTexts["native-provider-fixture-opened"].exists)
+        if !open.isHittable {app.swipeUp()}
+        open.tap()
+        let destination=app.staticTexts["native-provider-fixture-opened"].firstMatch
+        XCTAssertTrue(destination.waitForExistence(timeout:10))
+        XCTAssertEqual(destination.label,"https://www.tiktok.com/@synthetic/video/1234567890123456789")
+        XCTAssertFalse(app.webViews.firstMatch.exists)
+    }
+    @MainActor func testInstagramExternalHandoffOnlyWithExplicitTap() {
+        let app=XCUIApplication()
+        app.launchArguments=["--giver-preview","--giver-preview-instagram"]
+        app.launch()
+        let open=app.buttons["native-provider-handoff-Instagram"].firstMatch
+        XCTAssertTrue(open.waitForExistence(timeout:20))
+        XCTAssertFalse(app.webViews.firstMatch.exists)
+        XCTAssertFalse(app.staticTexts["native-provider-fixture-opened"].exists)
+        if !open.isHittable {app.swipeUp()}
+        open.tap()
+        let destination=app.staticTexts["native-provider-fixture-opened"].firstMatch
+        XCTAssertTrue(destination.waitForExistence(timeout:10))
+        XCTAssertEqual(destination.label,"https://www.instagram.com/reel/Synthetic123/")
+        XCTAssertFalse(app.webViews.firstMatch.exists)
     }
     @MainActor func testPrivateShareRequiresConsentAndReviewBeforePosting() {
         let app = XCUIApplication()
@@ -942,24 +892,23 @@ final class ProfileEditorUITests: XCTestCase {
         let presence=app.staticTexts["jukebox-presence-count"].firstMatch
         guard presence.waitForExistence(timeout:30) else { XCTFail("The actual presence control did not become ready."); return }
         XCTAssertEqual(presence.label,"Approximately 3 active in Jukebox")
-        let load=app.buttons["load-apple-music-player"].firstMatch
-        XCTAssertTrue(load.waitForExistence(timeout:15))
-        XCTAssertFalse(app.webViews.staticTexts["Synthetic Apple Music player (no remote audio)"].exists)
-        if !load.isHittable {app.swipeUp()}
-        guard load.isHittable else { XCTFail("The real manual Apple player Load is not reachable."); return }
-        load.tap()
-        let player=app.webViews.staticTexts["Synthetic Apple Music player (no remote audio)"].firstMatch
-        guard player.waitForExistence(timeout:40) else { XCTFail("The exact baseline synthetic player did not appear after one Load."); return }
-        let close=app.buttons.matching(NSPredicate(format:"identifier == %@ OR label == %@","apple-music-close","Close Apple Music player")).firstMatch
-        XCTAssertTrue(close.waitForExistence(timeout:10) && close.isHittable)
-        let originalY=player.frame.minY
+        let open=app.buttons["native-provider-handoff-Apple Music"].firstMatch
+        XCTAssertTrue(open.waitForExistence(timeout:15))
+        XCTAssertFalse(app.webViews.firstMatch.exists)
+        XCTAssertFalse(app.staticTexts["native-provider-fixture-opened"].exists)
+        if !open.isHittable {app.swipeUp()}
+        open.tap()
+        let destination=app.staticTexts["native-provider-fixture-opened"].firstMatch
+        XCTAssertTrue(destination.waitForExistence(timeout:10))
+        XCTAssertEqual(destination.label,"https://music.apple.com/ca/song/synthetic-fixture/12345")
+        XCTAssertFalse(app.webViews.firstMatch.exists)
+        let discuss=app.buttons["discuss-jukebox-song"].firstMatch
+        XCTAssertTrue(discuss.waitForExistence(timeout:15))
+        if !discuss.isHittable {app.swipeUp()}
+        discuss.tap()
         XCTAssertTrue(app.staticTexts["jukebox-discussion-title"].waitForExistence(timeout:15))
-        // Scroll only the lower discussion, never the pinned player.
         let roomBottom=app.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.83))
         let roomTop=app.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.45))
-        roomBottom.press(forDuration:0.08,thenDragTo:roomTop)
-        XCTAssertTrue(player.exists && player.isHittable)
-        XCTAssertEqual(player.frame.minY,originalY,accuracy:6)
         let direct=app.staticTexts.containing(NSPredicate(format:"label CONTAINS %@","Direct reply fixture")).firstMatch
         if !direct.exists {roomBottom.press(forDuration:0.08,thenDragTo:roomTop)}
         XCTAssertTrue(direct.waitForExistence(timeout:8))
@@ -981,10 +930,7 @@ final class ProfileEditorUITests: XCTestCase {
         let posted=app.staticTexts.containing(NSPredicate(format:"label CONTAINS %@","A synthetic Jukebox reply")).firstMatch
         XCTAssertTrue(posted.waitForExistence(timeout:20))
         XCTAssertTrue(posted.isHittable,"The new direct reply is revealed in the discussion after posting")
-        XCTAssertTrue(player.exists && player.isHittable)
-        XCTAssertTrue(close.exists && close.isHittable)
-        close.tap()
-        XCTAssertTrue(player.waitForNonExistence(timeout:10))
+        XCTAssertFalse(app.webViews.firstMatch.exists)
     }
     @MainActor func testFourPhotoGalleryStartsAtTappedIndexAndKeepsFeedPosition() {
         let app = XCUIApplication()

@@ -136,44 +136,30 @@ final class IPadLayoutUITests: XCTestCase {
         let presence=app.staticTexts["jukebox-presence-count"].firstMatch
         guard presence.waitForExistence(timeout:30) else { XCTFail("The actual Jukebox presence control did not become ready."); return }
         XCTAssertEqual(presence.label, "Approximately 3 active in Jukebox")
-        let player = app.webViews.staticTexts["Synthetic Apple Music player (no remote audio)"].firstMatch
-        XCTAssertFalse(player.exists)
-        takeVisible(app.buttons["load-apple-music-player"].firstMatch, in: app)
-        // One real manual Load only. Wait for the exact actual synthetic
-        // player in its own surface; never repeat Load on a slow snapshot.
-        let web=app.webViews.firstMatch
-        guard web.waitForExistence(timeout:30) else { XCTFail("The manually loaded iPad web view did not become ready."); return }
-        XCTAssertTrue(player.waitForExistence(timeout:40),"The exact original synthetic Apple player must appear after one Load.")
-        guard player.exists else { return }
-        XCTAssertTrue(player.isHittable)
-        let close = app.buttons.matching(NSPredicate(format: "identifier == %@ OR label == %@", "apple-music-close", "Close Apple Music player")).firstMatch
-        XCTAssertTrue(close.waitForExistence(timeout: 10) && close.isHittable)
-        let y = player.frame.minY
-        app.coordinate(withNormalizedOffset: CGVector(dx: 0.65, dy: 0.84))
-            .press(forDuration: 0.08, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.65, dy: 0.58)))
-        XCTAssertTrue(player.exists && player.isHittable)
-        XCTAssertEqual(player.frame.minY, y, accuracy: 6)
-        XCTAssertTrue(app.staticTexts["jukebox-discussion-title"].exists)
+        let music = app.buttons["native-provider-handoff-Apple Music"].firstMatch
+        XCTAssertTrue(music.waitForExistence(timeout:30))
+        XCTAssertFalse(app.webViews.firstMatch.exists)
+        XCTAssertFalse(app.staticTexts["native-provider-fixture-opened"].exists)
+        takeVisible(music,in:app)
+        let destination=app.staticTexts["native-provider-fixture-opened"].firstMatch
+        XCTAssertTrue(destination.waitForExistence(timeout:15))
+        XCTAssertEqual(destination.label,"https://music.apple.com/ca/song/synthetic-fixture/12345")
+        takeVisible(app.buttons["discuss-jukebox-song"].firstMatch,in:app)
+        XCTAssertTrue(app.staticTexts["jukebox-discussion-title"].waitForExistence(timeout:15))
+        XCTAssertFalse(app.webViews.firstMatch.exists)
         capture("Giver-iPad-13-Jukebox-Landscape")
-        close.tap()
-        XCTAssertTrue(player.waitForNonExistence(timeout: 10))
         app.terminate()
 
-        let videos = launch(["--giver-preview-social-video"], orientation: .portrait)
-        let load = videos.buttons["social-video-load"].firstMatch
-        // Rotating and relaunching a fresh WebKit fixture on Intel can delay app readiness.
-        XCTAssertTrue(load.waitForExistence(timeout: 75))
-        XCTAssertFalse(videos.webViews.staticTexts["Synthetic provider embed (no remote video)"].exists)
-        takeVisible(load, in: videos)
-        XCTAssertTrue(videos.webViews.staticTexts["Synthetic provider embed (no remote video)"].waitForExistence(timeout: 15))
-        let alternate = videos.buttons["social-video-alternate"].firstMatch
-        XCTAssertTrue(alternate.waitForExistence(timeout: 10))
-        XCTAssertFalse(videos.webViews.staticTexts["Synthetic alternate Facebook embed (no remote video)"].exists)
-        takeVisible(alternate, in: videos)
-        XCTAssertTrue(videos.webViews.staticTexts["Synthetic alternate Facebook embed (no remote video)"].waitForExistence(timeout: 15))
-        XCTAssertTrue(videos.links["Open original"].exists || videos.buttons["Open original"].exists || videos.staticTexts["Open original"].exists)
-        takeVisible(videos.buttons["Close player"].firstMatch, in: videos)
-        XCTAssertTrue(load.waitForExistence(timeout: 10))
+        let videos=launch(["--giver-preview-social-video"],orientation:.portrait)
+        let open=videos.buttons["native-provider-handoff-Facebook"].firstMatch
+        XCTAssertTrue(open.waitForExistence(timeout:75))
+        XCTAssertFalse(videos.webViews.firstMatch.exists)
+        XCTAssertFalse(videos.staticTexts["native-provider-fixture-opened"].exists)
+        takeVisible(open,in:videos)
+        let selected=videos.staticTexts["native-provider-fixture-opened"].firstMatch
+        XCTAssertTrue(selected.waitForExistence(timeout:15))
+        XCTAssertEqual(selected.label,"https://www.facebook.com/reel/123456789/")
+        XCTAssertFalse(videos.webViews.firstMatch.exists)
     }
 
     @MainActor func testAccessibilityTextRetainsCompactNavigation() {

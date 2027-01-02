@@ -168,11 +168,6 @@ extension ContractTests {
         XCTAssertFalse(GiphyItem.validID("../bad"))
     }
     func testNativeGIFSearchPreservesInputAndSeparateConfig() throws {
-        let request = try XCTUnwrap(NativeGiphyClient.requestURL(path: "/v1/gifs/search", key: "synthetic-key", query: [.init(name:"rating", value:"pg-13"), .init(name:"q", value:"hi & eh?")]))
-        let parts = try XCTUnwrap(URLComponents(url: request, resolvingAgainstBaseURL: false))
-        XCTAssertEqual(parts.host, "api.giphy.com")
-        XCTAssertEqual(parts.queryItems?.first(where: { $0.name == "q" })?.value, "hi & eh?")
-        XCTAssertEqual(parts.queryItems?.first(where: { $0.name == "rating" })?.value, "pg-13")
         let legacy = try JSONDecoder().decode(GiphyNativeConfig.self, from: Data(#"{"key":"web-key"}"#.utf8))
         XCTAssertNil(legacy.pickerKey)
         XCTAssertNil(legacy.feedKey)
@@ -432,7 +427,6 @@ private final class InlineReplyProtocol: URLProtocol {
             if !valid { status = 400; payload = #"{"error":"Wrong reply target or missing authorization"}"# }
             else if fields["body"] == "blocked" { status = 403; payload = #"{"error":"Reply not allowed"}"# }
             else if fields["body"] == "text" && fields["giphyId"] == nil && fields["mediaId"] == nil {}
-            else if fields["body"] == "" && fields["giphyId"] == "Abc123" && fields["mediaId"] == nil {}
             else if fields["body"] == "" && fields["mediaId"] == "uploaded-media" && fields["giphyId"] == nil {}
             else if fields["body"] == "gallery", fields["mediaId"] == nil, fields["giphyId"] == nil, let photos = object["photoIds"] as? [String], photos == ["00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002", "00000000-0000-4000-8000-000000000003", "00000000-0000-4000-8000-000000000004"] {}
             else { status = 400; payload = #"{"error":"Wrong attachment fields"}"# }
@@ -454,7 +448,10 @@ extension ContractTests {
         let api = GiverAPI(base: URL(string: "https://inline-reply.example.invalid")!, configuration: config)
         try await api.publish("text", replyControl: "everyone", replyToId: "clicked-post")
         try await api.publish("gallery", replyControl: "everyone", replyToId: "clicked-post", photoIds: ["00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002", "00000000-0000-4000-8000-000000000003", "00000000-0000-4000-8000-000000000004"])
-        try await api.publish("", replyControl: "everyone", replyToId: "clicked-post", giphyId: "Abc123")
+        do {
+            try await api.publish("", replyControl: "everyone", replyToId: "clicked-post", giphyId: "Abc123")
+            XCTFail("Legacy GIPHY attachment must not be published")
+        } catch let error as APIError { XCTAssertEqual(error.status,400) }
         try await api.publish("", replyControl: "everyone", mediaId: "uploaded-media", replyToId: "clicked-post")
         do {
             try await api.publish("blocked", replyControl: "everyone", replyToId: "clicked-post")
