@@ -1,0 +1,103 @@
+name: Giv’er owner-only TestFlight community media candidate
+on:
+  push:
+    tags:
+      - 'giver-owner-v1.0-rc15-community-media'
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: giver-owner-profile-testflight
+  cancel-in-progress: false
+
+jobs:
+  owner-community-media-testflight:
+    if: github.repository == 'wreil76-ship-it/Northline' && github.ref == 'refs/tags/giver-owner-v1.0-rc15-community-media' && github.run_attempt == 1
+    environment: giver-testflight
+    runs-on: macos-26
+    timeout-minutes: 35
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Require the exact approved community media source
+        run: |
+          set -eu
+          approved="f35e3a88417c9f60d05f074aad4fb9866f097e7e"
+          test "$(git rev-parse HEAD^)" = "$approved"
+          test "$(git rev-parse "$approved^{tree}")" = "3570f3d13ebf25c1dee27688cf9f412579d7c38c"
+          set -- $(git rev-list --parents -n 1 HEAD)
+          test "$#" = 2
+          expected="$(printf '%s\n' '.github/workflows/giver-owner-community-media-testflight.yml' 'ios/scripts/upload-owner-community-media-testflight.sh' | LC_ALL=C sort)"
+          actual="$(git diff --name-only "$approved" HEAD | LC_ALL=C sort)"
+          test "$actual" = "$expected"
+          echo "Exact approved native candidate verified: $approved"
+      - name: Verify exact approved CI evidence before any signing
+        env:
+          ACTIONS_READ_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import json, os, urllib.request
+          repository = 'wreil76-ship-it/Northline'
+          base = 'https://api.github.com/repos/' + repository
+          headers = {'Authorization': 'Bearer ' + os.environ.pop('ACTIONS_READ_TOKEN'),
+                     'Accept': 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28'}
+          def read(path):
+              req = urllib.request.Request(base + path, headers=headers)
+              with urllib.request.urlopen(req, timeout=30) as response:
+                  return json.load(response)
+          def require_run(run_id, workflow_id, sha):
+              run = read('/actions/runs/' + str(run_id))
+              if run.get('id') != run_id or run.get('head_sha') != sha or run.get('event') != 'push' or run.get('workflow_id') != workflow_id or run.get('status') != 'completed' or run.get('conclusion') != 'success':
+                  raise SystemExit('Exact required CI evidence is not successful.')
+              return read('/actions/runs/' + str(run_id) + '/jobs?filter=latest&per_page=100')['jobs']
+          def require_job(jobs, name, job_id, steps):
+              matches = [job for job in jobs if job.get('name') == name and job.get('id') == job_id]
+              if len(matches) != 1 or matches[0].get('status') != 'completed' or matches[0].get('conclusion') != 'success':
+                  raise SystemExit('Exact required CI job has not completed successfully.')
+              results = {s.get('name'):s.get('conclusion') for s in matches[0].get('steps', [])}
+              if any(results.get(name) != 'success' for name in steps):
+                  raise SystemExit('A required approved CI step has not passed.')
+          phone = require_run(53301714028, 477328835, 'f35e3a88417c9f60d05f074aad4fb9866f097e7e')
+          require_job(phone, "Community GIF, meme, compact composer and reply regression", 165074107475, ["Test Swift API contracts","Compile for iPhone Simulator","Boot fresh iPhone simulator for required UI tests","Actual animated WebP, still meme, reduced motion, compact replies and privacy review","Clean up required iPhone simulator (mandatory)"])
+          preflight_sha = '135605fb018e54deb2f6208aaf53ff55c36423fa'
+          wrapper = read('/git/commits/' + preflight_sha)
+          if wrapper.get('sha') != preflight_sha or wrapper.get('tree',{}).get('sha') != '578d2e63bf1c24d1a293c4fe69cfc7b4fd4b2d90' or [p.get('sha') for p in wrapper.get('parents',[])] != ['f35e3a88417c9f60d05f074aad4fb9866f097e7e']:
+              raise SystemExit('The approved universal workflow does not directly descend from the tested product.')
+          universal = require_run(53301781046, 477788144, preflight_sha)
+          require_job(universal, "Native focused iPad community media and compact composer", 165069024102, ["Test Swift API contracts","Compile for iPad Simulator","Boot fresh large iPad simulator for required UI tests","Actual iPad GIF and meme rendering, reduced motion, compact composer, reply and Jukebox","Clean up required large iPad simulator (mandatory)"])
+          require_job(universal, "universal_unsigned_archive", 165069024367, ["Verify universal app icon asset","Preflight universal iPhone and iPad archive without credentials"])
+          print('Verified all exact-source iPhone and iPad native community media gates and universal archive.')
+          PY
+      - name: Prepare the project
+        run: |
+          xcodebuild -version
+          sdk="$(xcrun --sdk iphoneos --show-sdk-version)"
+          test "${sdk%%.*}" -ge 26
+          HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
+          xcodegen generate --spec ios/project.yml --project ios
+      - name: Sign and upload owner-only internal candidate
+        env:
+          GIVER_SIGNING_MATERIAL: ${{ secrets.GIVER_SIGNING_MATERIAL }}
+          GIVER_ASC_PRIVATE_KEY: ${{ secrets.GIVER_ASC_PRIVATE_KEY }}
+          GIVER_ASC_KEY_ID: ${{ vars.GIVER_ASC_KEY_ID }}
+          GIVER_ASC_ISSUER_ID: ${{ vars.GIVER_ASC_ISSUER_ID }}
+        run: |
+          python3 - <<'PY'
+          import json, os, subprocess
+          try:
+              signing = json.loads(os.environ.pop("GIVER_SIGNING_MATERIAL"))
+              expected = {"team_id","certificate_p12","certificate_password","certificate_sha1","profile","profile_uuid"}
+              if set(signing) != expected or signing["team_id"] != "FF84V4LXD3":
+                  raise ValueError()
+              signing.update(private_key=os.environ.pop("GIVER_ASC_PRIVATE_KEY"),key_id=os.environ.pop("GIVER_ASC_KEY_ID"),issuer_id=os.environ.pop("GIVER_ASC_ISSUER_ID"))
+              if not all(signing[k] for k in signing):
+                  raise ValueError()
+          except (KeyError,ValueError,TypeError,AttributeError):
+              raise SystemExit("Missing or invalid protected signing configuration.")
+          os.environ["GIVER_TESTFLIGHT_AUTH"] = json.dumps(signing)
+          subprocess.run(["bash","ios/scripts/upload-owner-community-media-testflight.sh"],check=True)
+          PY
