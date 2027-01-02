@@ -2,6 +2,7 @@
 
 import { useEffect, useId, useRef, useState } from "react";
 import styles from "./HomeFeed.module.css";
+import attachmentStyles from "./ComposerAttachments.module.css";
 import { api } from "@/lib/client";
 import {CommunityGifAttachment,type CommunityGif} from "./CommunityGifAttachment";
 import { GiphyMedia } from "./GiphyMedia";
@@ -49,6 +50,7 @@ export function Composer({
   const [pii, setPii] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const input = useRef<HTMLTextAreaElement>(null);
+  const fileInput = useRef<HTMLInputElement>(null);
   const expandButton = useRef<HTMLButtonElement>(null);
   const mediaHintId = useId();
   const compactActionsId = useId();
@@ -74,6 +76,7 @@ export function Composer({
   }
   const durationError = selected.some(item => item.video && videoDurationTooLong(item.duration ?? NaN)) ? VIDEO_TOO_LONG : "";
   const dirty = Boolean(body.trim() || selected.length || gif || communityGif);
+  const fileDisabled = busy || selected.length >= 4 || Boolean(gif) || Boolean(communityGif) || Boolean(selected[0]?.video);
   useEffect(() => { onDraftStateChange?.({ dirty, busy: busy||converting }); }, [dirty, busy, converting, onDraftStateChange]);
 
   function cancel() {
@@ -232,7 +235,7 @@ export function Composer({
             <button className="ghost" type="button" disabled={busy} onClick={() => removePhoto(item.preview)} aria-label={selected.length === 1 ? "Remove" : `Remove photo ${index+1}`}>Remove</button>
           </div>)}
         </div>
-        <p className="small muted">{selected[0]?.video ? "Video" : `${selected.length}/4 photos`} • File metadata is removed on upload</p>
+        {!selected[0]?.video ? <p className="small muted">{selected.length}/4 photos</p> : null}
       </> : null}
       {pii.length > 0 ? (
         <p className="small error">
@@ -241,28 +244,23 @@ export function Composer({
       ) : null}
       {durationError || error ? <p className="small error" role="alert">{durationError || error}</p> : null}
       {uploading ? <p className="small muted" role="status">{selected[0]?.video ? "Uploading and processing video… Keep this page open." : "Uploading photos…"}</p> : null}
-      <label className="composer-file small">
-        Add photos or a video
-        <input type="file" multiple disabled={busy || selected.length >= 4 || Boolean(gif) || Boolean(communityGif) || Boolean(selected[0]?.video)} accept={`image/jpeg,image/png,image/webp,image/gif,${VIDEO_ACCEPT}`}
-          aria-describedby={mediaHintId}
+      <div className={attachmentStyles.controls} data-composer-media-controls>
+        <input ref={fileInput} hidden type="file" multiple disabled={fileDisabled} accept={`image/jpeg,image/png,image/webp,image/gif,${VIDEO_ACCEPT}`}
           onChange={(event) => {
             const files = Array.from(event.currentTarget.files ?? []);
             event.currentTarget.value = "";
             choose(files);
           }} />
-      </label>
-      <p className="small muted" id={mediaHintId}>Up to four photos, 4 MB each, or one video or GIF. Videos up to {MAX_VIDEO_DURATION} seconds, {MAX_VIDEO_MIB} MB and 1080p. Longer clips are compressed for playback.</p>
+        <button type="button" className="ghost" disabled={fileDisabled} aria-describedby={mediaHintId} onClick={() => fileInput.current?.click()}>
+          Add photo/video
+        </button>
+        <button type="button" className="ghost" disabled={busy || selected.length > 0} onClick={() => setPickerOpen(true)}>
+          Add GIF
+        </button>
+        <span className="sr-only" id={mediaHintId}>Up to four photos, 4 MB each, or one video or GIF. Videos up to {MAX_VIDEO_DURATION} seconds, {MAX_VIDEO_MIB} MB and 1080p. Longer clips are compressed for playback.</span>
+      </div>
       <div className="spread composer-actions" style={{ marginTop: 10 }}>
         <div className="row">
-          <button
-            className="ghost"
-            type="button"
-            style={{ padding: "7px 12px", borderRadius: 999, border: "1px solid var(--line)" }}
-            disabled={busy || selected.length > 0}
-            onClick={() => setPickerOpen(true)}
-          >
-            GIF
-          </button>
           <select disabled={busy} className="field" style={{ width: "auto" }} value={replyControl} onChange={(e) => setReplyControl(e.target.value)}>
             <option value="everyone">Replies: Everyone</option>
             <option value="following">Replies: People I follow</option>

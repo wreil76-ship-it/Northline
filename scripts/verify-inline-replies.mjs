@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { PGlite } from "@electric-sql/pglite";
 import { randomUUID, createHash, randomBytes } from "node:crypto";
-import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm, mkdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { spawn, execFileSync } from "node:child_process";
@@ -87,6 +87,13 @@ try {
   function card(text){return page.locator("article.post").filter({hasText:text});}
   function region(handle){return page.getByRole("region",{name:"Reply to @"+handle,exact:true});}
   function replyButton(post){return post.getByRole("button",{name:/^Reply \d+$/});}
+  async function assertReplyReady(post,handle) {
+    await region(handle).waitFor({state:"hidden"});
+    const button=replyButton(post);
+    // Do not let a permanently disabled post action get masked by a reload.
+    await page.waitForFunction(el=>!el.disabled,await button.elementHandle(),{timeout:10000});
+    assert.equal(await button.getAttribute("aria-expanded"),"false");
+  }
   async function open(post,handle) {
     const button=replyButton(post);
     await button.scrollIntoViewIfNeeded();
@@ -94,6 +101,11 @@ try {
     await region(handle).getByRole("textbox",{name:"Write a reply",exact:true}).waitFor();
     assert.equal(await button.getAttribute("aria-expanded"),"true");
     return region(handle);
+  }
+  async function chooseViaButton(box, files) {
+    const event=page.waitForEvent("filechooser");
+    await box.getByRole("button",{name:"Add photo/video",exact:true}).click();
+    await (await event).setFiles(files);
   }
   async function submit(box, expected, parent) {
     const response=page.waitForResponse(r=>r.url()===base+"/api/posts"&&r.request().method()==="POST");
@@ -119,8 +131,27 @@ try {
   assert.equal(page.url(),initialURL);
   assert.ok(Math.abs(await page.evaluate(()=>window.scrollY)-initialScroll)<40,"Opening inline reply jumped feed scroll");
   assert.equal(await page.getByRole("textbox",{name:"Write a post",exact:true}).count(),1);
-  assert.equal(await box.getByRole("button",{name:"GIF",exact:true}).count(),1);
+  const media=box.getByRole("button",{name:"Add photo/video",exact:true});
+  const addGif=box.getByRole("button",{name:"Add GIF",exact:true});
+  assert.equal(await media.count(),1);assert.equal(await addGif.count(),1);
+  const row=box.locator("[data-composer-media-controls]");
+  assert.deepEqual(await row.getByRole("button").allTextContents().then(items=>items.map(t=>t.trim())),["Add photo/video","Add GIF"]);
+  const photoBounds=await media.boundingBox(),gifBounds=await addGif.boundingBox();
+  assert.ok(photoBounds&&gifBounds&&Math.abs(photoBounds.y-gifBounds.y)<2,"media controls occupy one row");
+  assert.ok(photoBounds.height>=44&&gifBounds.height>=44,"accessible touch targets");
   assert.equal(await box.locator('input[type="file"]').count(),1);
+  assert.equal(await box.locator('input[type="file"]').isVisible(),false,"native file chooser does not take up space");
+  assert.equal(await box.getByText(/This may include personal information/).count(),0,"PII warning only after server flags a reply");
+  assert.equal(await box.getByText(/File metadata is removed on upload/).count(),0,"no idle metadata paragraph");
+  const hint=box.locator(`[id="${await media.getAttribute("aria-describedby")}"]`);
+  assert.match(await hint.textContent(),/four photos, 4 MB each/);
+  assert.equal(await hint.evaluate(el=>getComputedStyle(el).position),"absolute","limits available to assistive technology, out of the visual layout");
+  assert.ok((await hint.boundingBox()).height<=1.5);
+  if(process.env.COMPACT_COMPOSER_SCREENSHOTS){
+    await mkdir(process.env.COMPACT_COMPOSER_SCREENSHOTS,{recursive:true});
+    await box.evaluate(el=>el.scrollIntoView({block:"center",inline:"nearest"}));
+    await box.screenshot({path:join(process.env.COMPACT_COMPOSER_SCREENSHOTS,"reply-390.png"),animations:"disabled"});
+  }
   await box.getByRole("textbox",{name:"Write a reply"}).fill("Discardable draft");
   page.once("dialog",d=>d.dismiss());
   await box.getByRole("button",{name:"Cancel",exact:true}).click();
@@ -135,29 +166,43 @@ try {
   assert.equal(plain.post.replyToId,rootPost);
   await root.getByText("Reply posted.",{exact:true}).waitFor();
   await root.getByRole("button",{name:"Reply 2",exact:true}).waitFor();
+  await assertReplyReady(root,"author");
   assert.equal(page.url(),initialURL);
   assert.equal(await page.getByText("Inline text fixture reply",{exact:true}).count(),0,"Home must not show reply cards");
 
   box=await open(root,"author");
-  await box.getByRole("button",{name:"GIF",exact:true}).click();
+  await box.getByRole("button",{name:"Add GIF",exact:true}).click();
   const picker=page.getByRole("dialog",{name:"GIF picker"});
   await picker.getByRole("button",{name:"Synthetic maple GIF",exact:true}).click({timeout:30000});
   await box.getByText("GIF attachment",{exact:true}).waitFor();
   const gifReply=await submit(box,201,rootPost);
   assert.equal(gifReply.post.giphyId,gifId);
   await root.getByRole("button",{name:"Reply 3",exact:true}).waitFor();
+  await assertReplyReady(root,"author");
 
   box=await open(root,"author");
-  await box.locator('input[type="file"]').setInputFiles({name:"fixture.png",mimeType:"image/png",buffer:image});
+  const draft=box.getByRole("textbox",{name:"Write a reply"});
+  await draft.fill("Retain this local draft");
+  await chooseViaButton(box,{name:"oversize.png",mimeType:"image/png",buffer:Buffer.alloc(4*1024*1024+1)});
+  await box.getByRole("alert").filter({hasText:"Each photo must be 4 MB or smaller."}).waitFor();
+  assert.equal(await draft.inputValue(),"Retain this local draft");
+  assert.equal(await box.getByAltText("Photo preview").count(),0);
+  await draft.fill("");
+  await chooseViaButton(box,{name:"fixture.png",mimeType:"image/png",buffer:image});
   await box.getByAltText("Photo preview").waitFor();
+  assert.equal(await box.getByRole("button",{name:"Add GIF",exact:true}).isDisabled(),true);
+  assert.equal(await box.getByRole("button",{name:"Add photo/video",exact:true}).isEnabled(),true);
+  assert.equal(await box.getByRole("alert").count(),0);
   const photo=await submit(box,201,rootPost);
   assert.equal(photo.post.mediaKind,"image");
   assert.ok(photo.post.mediaId);
   await root.getByRole("button",{name:"Reply 4",exact:true}).waitFor();
 
   box=await open(root,"author");
-  await box.locator('input[type="file"]').setInputFiles(video);
+  await chooseViaButton(box,video);
   await box.getByLabel("Video preview").waitFor();
+  assert.equal(await box.getByRole("button",{name:"Add photo/video",exact:true}).isDisabled(),true);
+  assert.equal(await box.getByRole("button",{name:"Add GIF",exact:true}).isDisabled(),true);
   const clip=await submit(box,201,rootPost);
   assert.equal(clip.post.mediaKind,"video");
   assert.ok(clip.post.mediaId);
@@ -169,12 +214,42 @@ try {
   const warning=await submit(box,409,rootPost);
   assert.ok(warning.piiFlags.includes("phone"));
   await box.getByRole("button",{name:"Post anyway",exact:true}).waitFor();
+  await box.getByText(/^This may include personal information \(/).first().waitFor();
   assert.equal(await box.getByRole("textbox",{name:"Write a reply"}).inputValue(),"Synthetic safeguard 212-555-0100");
   await box.getByRole("textbox",{name:"Write a reply"}).fill("Edited safe draft");
   await box.getByRole("button",{name:"Reply",exact:true}).waitFor();
   assert.equal(await box.getByRole("button",{name:"Post anyway",exact:true}).count(),0);
-  page.once("dialog",d=>d.accept());
+  assert.equal(await box.getByText(/This may include personal information/).count(),0);
+  const retried=await submit(box,201,rootPost);
+  assert.equal(retried.post.body,"Edited safe draft");
+  await root.getByRole("button",{name:"Reply 6",exact:true}).waitFor();
+  await assertReplyReady(root,"author");
+  assert.equal(page.url(),initialURL);
+
+  // Hold a real GIF reply request briefly to prove actions are locked during
+  // submission but unlocked again after a delayed response without reloading.
+  let releaseRequest;
+  const requestGate=new Promise(resolve=>{releaseRequest=resolve;});
+  await page.route(base+"/api/posts",async route=>{
+    if(route.request().method()==="POST") await requestGate;
+    await route.continue();
+  });
+  box=await open(root,"author");
+  await box.getByRole("button",{name:"Add GIF",exact:true}).click();
+  await page.getByRole("dialog",{name:"GIF picker"}).getByRole("button",{name:"Synthetic maple GIF",exact:true}).click();
+  await box.getByText("GIF attachment",{exact:true}).waitFor();
+  const response=page.waitForResponse(r=>r.url()===base+"/api/posts"&&r.request().method()==="POST");
+  await box.getByRole("button",{name:"Reply",exact:true}).click();
+  assert.equal(await replyButton(root).isDisabled(),true);
+  releaseRequest();
+  assert.equal((await response).status(),201);
+  await root.getByRole("button",{name:"Reply 7",exact:true}).waitFor();
+  await assertReplyReady(root,"author");
+  await page.unroute(base+"/api/posts");
+  box=await open(root,"author");
   await box.getByRole("button",{name:"Cancel",exact:true}).click();
+  await assertReplyReady(root,"author");
+  assert.equal(page.url(),initialURL);
 
   const restricted=card("Restricted fixture post");
   box=await open(restricted,"restricted");
@@ -218,10 +293,12 @@ try {
   await page.getByText("Nested fixture reply",{exact:true}).waitFor();
   box=region("childmember");
   const images=Array.from({length:4},(_,i)=>({name:`gallery-${i}.png`,mimeType:"image/png",buffer:image}));
-  await box.locator('input[type="file"]').setInputFiles(images);
+  await chooseViaButton(box,images);
   await box.getByAltText("Photo 4 preview").waitFor();
+  assert.equal(await box.getByRole("button",{name:"Add photo/video",exact:true}).isDisabled(),true);
   await box.getByRole("button",{name:"Remove photo 2"}).click();
-  await box.locator('input[type="file"]').setInputFiles(images[1]);
+  assert.equal(await box.getByRole("button",{name:"Add photo/video",exact:true}).isEnabled(),true);
+  await chooseViaButton(box,images[1]);
   await box.getByAltText("Photo 4 preview").waitFor();
   await box.getByRole("textbox",{name:"Write a reply"}).fill("Four photos fixture");
   const gallery=await submit(box,201,childPost);

@@ -111,7 +111,7 @@ try{
  let external=0,plays=0,reducedPickerQueries=[];
  await ctx.route("**/*",r=>{const u=new URL(r.request().url());if(u.origin!==base){external++;return r.abort();}if(/^\/api\/community-gifs\/[0-9a-f-]+$/.test(u.pathname)&&r.request().method()==="GET"){plays++;if(u.searchParams.get("browse")==="1")reducedPickerQueries.push(u.search);}return r.continue();});
  await ctx.addCookies([{name:"nl_session",value:author.token,url:base}]);
- const page=await ctx.newPage();await page.goto(base);await page.getByRole("textbox",{name:"Write a post",exact:true}).click();await page.getByRole("button",{name:"GIF",exact:true}).first().click();
+ const page=await ctx.newPage();await page.goto(base);await page.getByRole("textbox",{name:"Write a post",exact:true}).click();await page.getByRole("button",{name:"Add GIF",exact:true}).first().click();
  const dialog=page.getByRole("dialog",{name:"GIF picker"});await dialog.getByRole("heading",{name:"Giv’er community GIFs"}).waitFor();
  assert.equal(external,0);assert.equal(plays,0);assert.equal(await dialog.getByAltText("Powered by GIPHY").count(),0);
  await dialog.getByRole("button",{name:"GIPHY",exact:true}).click();await dialog.getByAltText("Powered by GIPHY").waitFor();await dialog.getByRole("button",{name:"Back to Giv’er community GIFs"}).click();await dialog.getByRole("heading",{name:"Giv’er community GIFs"}).waitFor();
@@ -187,7 +187,7 @@ try{
  await autoPage.evaluate(()=>window.scrollTo(0,0));
  await autoPage.getByRole("textbox",{name:"Write a post",exact:true}).click();
  await autoPage.evaluate(()=>{Object.defineProperty(document,"visibilityState",{configurable:true,get:()=>"hidden"});document.dispatchEvent(new Event("visibilitychange"));});
- await autoPage.getByRole("button",{name:"GIF",exact:true}).first().click();
+ await autoPage.getByRole("button",{name:"Add GIF",exact:true}).first().click();
  const ap=autoPage.getByRole("dialog",{name:"GIF picker"});await ap.getByRole("button",{name:"Attach Happy dance",exact:true}).waitFor();
  const am=ap.locator('.gif-grid [aria-label="Community GIF"]').first();await am.scrollIntoViewIfNeeded();await delay(200);assert.equal(autoPickerReads,0,"background picker does not fetch");
  // Scroll only the picker while backgrounded. Restore visibility in the
@@ -228,7 +228,7 @@ try{
  const reduced=page.locator("article.post").filter({hasText:"Synthetic automatic playback target"}).locator('[aria-label="Community GIF"]');await reduced.scrollIntoViewIfNeeded();
  await reduced.getByRole("button",{name:"Play GIF: Happy dance",exact:true}).waitFor();await delay(250);assert.equal(plays,0,"reduced-motion viewer sees only manual Play, even in viewport");
  await page.evaluate(()=>window.scrollTo(0,0));
- await page.getByRole("textbox",{name:"Write a post",exact:true}).click();await page.getByRole("button",{name:"GIF",exact:true}).first().click();await dialog.getByRole("heading",{name:"Giv’er community GIFs"}).waitFor();
+ await page.getByRole("textbox",{name:"Write a post",exact:true}).click();await page.getByRole("button",{name:"Add GIF",exact:true}).first().click();await dialog.getByRole("heading",{name:"Giv’er community GIFs"}).waitFor();
  await dialog.getByRole("textbox",{name:"Search community GIFs"}).fill("dance");await dialog.getByRole("button",{name:"Search",exact:true}).click();
  await dialog.getByRole("button",{name:"Attach Happy dance",exact:true}).waitFor();
  const pm=dialog.locator('.gif-grid [aria-label="Community GIF"]').first();await pm.scrollIntoViewIfNeeded();
@@ -243,7 +243,7 @@ try{
  const browserPost=(await call(viewer,"/api/users/"+viewer.handle)).posts.find(p=>p.body==="Synthetic web reuse");assert.equal(browserPost.communityGif.id,id);
  const replyRoot=page.locator("article.post").filter({hasText:"Synthetic web reuse"});await replyRoot.getByRole("button",{name:/^Reply [0-9]+$/}).click();
  await replyRoot.getByRole("textbox",{name:"Write a reply",exact:true}).fill("Synthetic GIF reply picker");
- await replyRoot.getByRole("button",{name:"GIF",exact:true}).click();
+ await replyRoot.getByRole("button",{name:"Add GIF",exact:true}).click();
  await dialog.getByRole("button",{name:"Attach Happy dance",exact:true}).waitFor();
  const rm=dialog.locator('.gif-grid [aria-label="Community GIF"]').first();await rm.scrollIntoViewIfNeeded();
  await page.waitForFunction(id=>{const img=document.querySelector('[role=dialog] img[src="/api/community-gifs/'+id+'?browse=1&still=1"]');return img?.complete&&img.naturalWidth>0;},id);
@@ -426,7 +426,7 @@ try{
  const bcp=await browseCap.newPage();await bcp.goto(base+"/community-gifs");await bcp.getByText("Synthetic quota boundary",{exact:true}).waitFor();
  const bc= bcp.locator('[aria-label="Community GIF"]').first();await bc.scrollIntoViewIfNeeded();await bc.getByText("GIF no longer available or could not load. Playback capacity may have been reached. Try again later.",{exact:true}).waitFor();
  await bcp.evaluate(()=>{window.scrollTo(0,0);document.dispatchEvent(new Event("visibilitychange"));});await bc.scrollIntoViewIfNeeded();await delay(200);assert.equal(browseCapReads,1);assert.equal(await bc.locator("img").count(),0);
- await bcp.goto(base);await bcp.getByRole("textbox",{name:"Write a post",exact:true}).click();await bcp.getByRole("button",{name:"GIF",exact:true}).first().click();
+ await bcp.goto(base);await bcp.getByRole("textbox",{name:"Write a post",exact:true}).click();await bcp.getByRole("button",{name:"Add GIF",exact:true}).first().click();
  const capPicker=bcp.getByRole("dialog",{name:"GIF picker"});await capPicker.getByRole("button",{name:"Attach Synthetic quota boundary",exact:true}).waitFor();
  const capCard=capPicker.locator('.gif-grid [aria-label="Community GIF"]').first();await capCard.scrollIntoViewIfNeeded();await capCard.getByText("GIF no longer available or could not load. Playback capacity may have been reached. Try again later.",{exact:true}).waitFor();
  assert.equal(await capCard.locator("img").count(),0);assert.equal(browseCapReads,2);await delay(200);assert.equal(browseCapReads,2,"picker cap failure does not retry");

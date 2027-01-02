@@ -1,4 +1,4 @@
-import { createPasswordSession, publicUser, sessionResponse, type SessionUser } from "@/lib/auth";
+import { createPasswordSession, getSession, publicUser, sessionResponse, type SessionUser } from "@/lib/auth";
 import { hashPassword, newToken } from "@/lib/crypto";
 import { sqlOne, withTransaction } from "@/lib/db";
 import { lockFounderState, claimFounderSlot } from "@/lib/founder-badges";
@@ -11,6 +11,8 @@ import { cleanLocation, isValidLocation } from "@/lib/location";
 import { applySignupBrowserCookie, browserLinkedToSuspension, linkSignupBrowser, signupBrowserToken } from "@/lib/signup-safety";
 import { assertSameOrigin } from "@/lib/http";
 import { agePolicyEnabled, parseAgeDeclaration } from "@/lib/age-policy";
+import { inviteCode } from "@/lib/invite-code";
+import { recordInviteCredit } from "@/lib/member-invites";
 
 const COLORS = ["#8c3a45", "#2f6f62", "#3a4f8c", "#8a5a2b", "#2c6a7a", "#6a3d6e", "#3d4f6f"];
 
@@ -23,6 +25,10 @@ export async function POST(request: Request) {
   }
   const body = await readJson(request);
   if (!body) return error("Invalid request.", 400);
+
+  const requestedInvite = body.creditInvite === true ? inviteCode(body.inviteCode) : null;
+  // Never award a referral to a signup attempted from an already signed-in account.
+  const referral = requestedInvite && !(await getSession(request)) ? requestedInvite : null;
 
   const declaration = agePolicyEnabled() ? parseAgeDeclaration(body.eligibility) : null;
   if (agePolicyEnabled() && !declaration) return error("Choose your age eligibility.",422);
@@ -68,6 +74,7 @@ export async function POST(request: Request) {
       if (declaration) await query("insert into adult_policy_latch(id) values (1) on conflict do nothing");
       await insertRecoveryCodes(created.id, recoveryHashes, query);
       await linkSignupBrowser(query, created.id, browserToken);
+      if (referral) await recordInviteCredit(query, created.id, referral);
       return created;
     });
     if (user === "taken") return error("That handle or email is already in use.", 409);
