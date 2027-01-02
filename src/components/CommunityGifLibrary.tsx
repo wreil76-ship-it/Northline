@@ -3,7 +3,7 @@ import {useEffect,useRef,useState} from "react";
 import {api} from "@/lib/client";
 import {CommunityGifAttachment,type CommunityGif} from "./CommunityGifAttachment";
 type Own=Omit<CommunityGif,"status">&{listed:boolean;credit:boolean;reviewQueued:boolean;status:"pending"|"approved"|"rejected"};
-type Props={initialUploader?:string;initialKind?:"gif"|"meme";onSelect?:(gif:CommunityGif)=>void;onProvider?:()=>void;onClose?:()=>void;paused?:boolean};
+type Props={initialUploader?:string;initialKind?:"gif"|"meme";initialMine?:boolean;onSelect?:(gif:CommunityGif)=>void;onProvider?:()=>void;onClose?:()=>void;paused?:boolean};
 export function CommunityGifLibrary(props:Props){
  const [kind,setKind]=useState<"gif"|"meme">(props.initialKind??"gif"),[locked,setLocked]=useState(false);
  return <div className="stack">
@@ -14,9 +14,9 @@ export function CommunityGifLibrary(props:Props){
   <LibraryPane key={kind} {...props} kind={kind} onBusy={setLocked}/>
  </div>;
 }
-function LibraryPane({initialUploader,onSelect,onProvider,onClose,paused=false,kind,onBusy}:Props&{kind:"gif"|"meme";onBusy:(busy:boolean)=>void}){
+function LibraryPane({initialUploader,initialMine,onSelect,onProvider,onClose,paused=false,kind,onBusy}:Props&{kind:"gif"|"meme";onBusy:(busy:boolean)=>void}){
  const meme=kind==="meme",label=meme?"meme":"GIF",upper=meme?"Meme":"GIF",plural=meme?"memes":"GIFs",my=meme?"My Memes":"My GIFs",kindQuery=meme?"?kind=meme":"",kindBody=meme?{kind:"meme"}:{};
- const [query,setQuery]=useState(""),[uploader,setUploader]=useState(initialUploader??""),[items,setItems]=useState<CommunityGif[]>([]),[mine,setMine]=useState<Own[]>([]),[showMine,setShowMine]=useState(paused),[preview,setPreview]=useState<string|null>(null);
+ const [query,setQuery]=useState(""),[uploader,setUploader]=useState(initialUploader??""),[items,setItems]=useState<CommunityGif[]>([]),[mine,setMine]=useState<Own[]>([]),[showMine,setShowMine]=useState(paused||Boolean(initialMine)),[preview,setPreview]=useState<string|null>(null);
  const [file,setFile]=useState<File|null>(null),[contribute,setContribute]=useState(false),[credit,setCredit]=useState(false),[rights,setRights]=useState(false),[title,setTitle]=useState(""),[tags,setTags]=useState(""),[message,setMessage]=useState(""),[busy,setBusyState]=useState(false),[loading,setLoading]=useState(true);
  function setBusy(value:boolean){onBusy(value);setBusyState(value);}
  const [submitId,setSubmitId]=useState<string|null>(null),[submitTitle,setSubmitTitle]=useState(""),[submitTags,setSubmitTags]=useState(""),[submitRights,setSubmitRights]=useState(false),[submitCredit,setSubmitCredit]=useState(false);
