@@ -39,7 +39,15 @@ jobs:
           "$RUNNER_TEMP/giver-reply-browser/node_modules/.bin/playwright" install chromium --with-deps
           command -v ffmpeg || sudo apt-get install -y ffmpeg
       - name: Exercise actual mobile inline composer and safety guards
-        run: PLAYWRIGHT_DRIVER_PATH="$RUNNER_TEMP/giver-reply-browser" node scripts/verify-inline-replies.mjs
+        run: COMPACT_COMPOSER_SCREENSHOTS="$RUNNER_TEMP/giver-composer-visuals" PLAYWRIGHT_DRIVER_PATH="$RUNNER_TEMP/giver-reply-browser" node scripts/verify-inline-replies.mjs
+      - name: Retain synthetic compact reply screenshot
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: giver-reply-composer-synthetic
+          path: ${{ runner.temp }}/giver-composer-visuals/
+          if-no-files-found: ignore
+          retention-days: 3
       - name: Exercise mention suggestions, privacy and mobile composer
         run: PLAYWRIGHT_DRIVER_PATH="$RUNNER_TEMP/giver-reply-browser" node --experimental-strip-types scripts/verify-mention-autocomplete.mjs
       - name: Verify compact actions on Home and thread at three widths

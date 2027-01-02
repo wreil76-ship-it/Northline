@@ -110,7 +110,7 @@ try{
  // A real browser on the hosted runner exercises the page, picker and review.
  if(process.env.MEME_API_ONLY!=='1'){
   const {chromium}=createRequire(resolve(process.env.PLAYWRIGHT_DRIVER_PATH,'package.json'))('playwright');
-  browser=await chromium.launch({headless:true,args:['--no-sandbox']});
+  browser=await chromium.launch({headless:true,args:['--no-sandbox'],executablePath:process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE??process.env.CHROMIUM_EXECUTABLE_PATH});
   async function context(who){
    const c=await browser.newContext({viewport:{width:390,height:844},isMobile:true,hasTouch:true,serviceWorkers:'block',acceptDownloads:false});
    await c.addCookies([{name:'nl_session',value:members[who].token,url:base},{name:'nl_csrf',value:csrf,url:base}]);
@@ -145,7 +145,7 @@ try{
   assert.equal(await gridMeme.getByRole('button',{name:'Preview Original synthetic picture',exact:true}).count(),0);
   await gridMeme.getByRole('button',{name:'Report this Meme',exact:true}).waitFor();
   await rp.goto(base);
-  await rp.getByRole('textbox',{name:'Write a post',exact:true}).click();await rp.getByRole('button',{name:'GIF',exact:true}).first().click();
+  await rp.getByRole('textbox',{name:'Write a post',exact:true}).click();await rp.getByRole('button',{name:'Add GIF',exact:true}).first().click();
   const picker=rp.getByRole('dialog',{name:'GIF picker'});await picker.getByRole('button',{name:'Memes',exact:true}).click();
   const choice=picker.locator('.gif-grid .panel').filter({hasText:'Original synthetic picture'}).first();
   await choice.scrollIntoViewIfNeeded();
@@ -161,7 +161,7 @@ try{
   const browserRoot=(await req('browserreader','/api/users/'+members.browserreader.handle)).posts.find(p=>p.body==='Synthetic posted from meme picker');assert.equal(browserRoot.communityMeme.id,pending.id);
   await posted.getByRole('button',{name:/^Reply [0-9]+$/}).click();
   await posted.getByRole('textbox',{name:'Write a reply',exact:true}).fill('Synthetic meme reply from picker');
-  await posted.getByRole('button',{name:'GIF',exact:true}).click();
+  await posted.getByRole('button',{name:'Add GIF',exact:true}).click();
   await picker.getByRole('button',{name:'Memes',exact:true}).click();
   const replyChoice=picker.locator('.gif-grid .panel').filter({hasText:'Original synthetic picture'}).first();
   await replyChoice.scrollIntoViewIfNeeded();

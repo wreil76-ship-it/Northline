@@ -175,7 +175,7 @@ try{
     await created.getByAltText("Synthetic quoted source GIF").waitFor({timeout:30000});
 
     box=await openQuote(root,"author");
-    await box.getByRole("button",{name:"GIF",exact:true}).click();
+    await box.getByRole("button",{name:"Add GIF",exact:true}).click();
     await page.getByRole("dialog",{name:"GIF picker"}).getByRole("button",{name:"Synthetic attachment GIF",exact:true}).click();
     await box.getByText("GIF attachment",{exact:true}).waitFor();
     assert.equal((await submit(box,posts.root)).post.giphyId,gifId);
