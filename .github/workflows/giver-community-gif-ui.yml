@@ -10,6 +10,9 @@ on:
       - 'src/components/GifPicker.tsx'
       - 'src/components/Composer.tsx'
       - 'scripts/verify-community-gif-ui.mjs'
+      - 'scripts/verify-ordinary-gif-upload.mjs'
+      - 'src/lib/gif-header.ts'
+      - 'src/app/api/media/route.ts'
       - '.github/workflows/giver-community-gif-ui.yml'
 permissions:
   contents: read
@@ -30,3 +33,6 @@ jobs:
 
       - name: Exercise static meme uploads, explicit legacy boundaries and real mobile picker
         run: PLAYWRIGHT_DRIVER_PATH="$RUNNER_TEMP/giver-community-gif-browser" node scripts/verify-community-memes.mjs
+
+      - name: Exercise ordinary animated GIF uploads through mobile media picker
+        run: PLAYWRIGHT_DRIVER_PATH="$RUNNER_TEMP/giver-community-gif-browser" node scripts/verify-ordinary-gif-upload.mjs

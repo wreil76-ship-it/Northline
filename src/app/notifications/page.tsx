@@ -1,8 +1,9 @@
 "use client";
 
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { FounderBadge } from "@/components/FounderBadge";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type MouseEvent } from "react";
 import { Avatar } from "@/components/Avatar";
 import { useMe } from "@/components/AppFrame";
 import { timeAgo } from "@/components/RichText";
@@ -10,6 +11,17 @@ import { api } from "@/lib/client";
 import { NOTIFICATIONS_READ_EVENT, NOTIFICATIONS_CHANGED_EVENT, type Notification, type NotificationInbox } from "@/lib/notification-types";
 import { REACTIONS } from "@/lib/reactions";
 
+function moderationLabel(item: Notification) {
+  return item.moderationType === "gif" ? "GIF" : item.moderationType === "meme" ? "meme" : "Context Note";
+}
+function moderationDestination(item: Notification) {
+  if (item.moderationType === "context_note") return item.kind === "approval" ? "/safety" : "/context-review";
+  if (item.moderationType === "gif" || item.moderationType === "meme") {
+    const kind = item.moderationType;
+    return item.kind === "approval" ? "/community-gifs?kind="+kind+"&mine=1" : "/moderation/community-gifs?kind="+kind;
+  }
+  return null;
+}
 function detail(item: Notification) {
   switch (item.kind) {
     case "reaction":
@@ -20,10 +32,16 @@ function detail(item: Notification) {
     case "boost": return "boosted your post";
     case "follower": return "followed you";
     case "radar": return "posted · On my radar";
+    case "approval": return "Your "+moderationLabel(item)+" was approved";
+    case "review_needed": return "A "+moderationLabel(item)+" needs review";
   }
 }
 
 function Inbox() {
+  const router = useRouter();
+  const activeReads = useRef(new Set<string>());
+  const mounted = useRef(false);
+  useEffect(() => { mounted.current=true; return () => { mounted.current=false; }; }, []);
   const [data, setData] = useState<NotificationInbox | null>(null);
   const [error, setError] = useState("");
   const [revision, setRevision] = useState(0);
@@ -36,7 +54,7 @@ function Inbox() {
 
   useEffect(() => {
     const controller = new AbortController();
-    void api<NotificationInbox>("/api/notifications?followers=1&radar=1", { signal: controller.signal, cache: "no-store" })
+    void api<NotificationInbox>("/api/notifications?followers=1&radar=1&moderation=1", { signal: controller.signal, cache: "no-store" })
       .then((inbox) => { if (!controller.signal.aborted) setData(inbox); })
       .catch((err: Error) => { if (!controller.signal.aborted) setError(err.message); })
       .finally(() => { if (!controller.signal.aborted) setLoading(false); });
@@ -77,12 +95,35 @@ function Inbox() {
     }
   }
 
+  function openActivity(event: MouseEvent<HTMLAnchorElement>, item: Notification, path: string) {
+    // Follow is separate; opening an activity is the only automatic read action.
+    // Modified clicks still work as normal links, without claiming a read.
+    if (!item.unread || !item.readToken || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    const token = item.readToken;
+    if(activeReads.current.has(token)) return;
+    activeReads.current.add(token);
+    const controller = new AbortController();
+    const timeout = window.setTimeout(() => controller.abort(), 2500);
+    void api<{ok:boolean;unread:number}>("/api/notifications?followers=1&radar=1&moderation=1", {
+      method:"POST",body:JSON.stringify({readToken:token}),signal:controller.signal,
+    }).then(() => {
+      setData(inbox => inbox ? {...inbox,items:inbox.items.map(entry => entry.readToken===token?{...entry,unread:false}:entry)} : inbox);
+      window.dispatchEvent(new Event(NOTIFICATIONS_READ_EVENT));
+    }).catch(() => { /* Opening content does not depend on marking it read. */ })
+      .finally(() => {
+        window.clearTimeout(timeout);
+        activeReads.current.delete(token);
+        if(mounted.current) router.push(path);
+      });
+  }
+
   async function markRead() {
     if (!data?.through || marking || loading) return;
     setError("");
     setMarking(true);
     try {
-      await api("/api/notifications?followers=1&radar=1", { method: "POST", body: JSON.stringify({ through: data.through }) });
+      await api("/api/notifications?followers=1&radar=1&moderation=1", { method: "POST", body: JSON.stringify({ through: data.through }) });
       setData((inbox) => inbox ? { ...inbox, items: inbox.items.map((item) => ({ ...item, unread: false })) } : inbox);
       setStatus("Notifications marked as read.");
       window.dispatchEvent(new Event(NOTIFICATIONS_READ_EVENT));
@@ -115,8 +156,9 @@ function Inbox() {
           {data.items.map((item) => {
             const handle = item.actorProfile && item.actorProfile.handle === item.handle && /^[a-z0-9._]{3,20}$/.test(item.actorProfile.handle) ? item.actorProfile.handle : null;
             const profilePath = handle ? `/u/${encodeURIComponent(handle)}` : null;
-            const activityPath = item.kind === "follower" ? profilePath : item.postId ? `/p/${item.postId}` : null;
-            const label = item.kind === "follower" ? `Open follower profile for @${handle}` : `Open conversation: ${detail(item)}`;
+            const system = item.kind === "approval" || item.kind === "review_needed";
+            const activityPath = system ? moderationDestination(item) : item.kind === "follower" ? profilePath : item.postId ? `/p/${item.postId}` : null;
+            const label = system ? detail(item) : item.kind === "follower" ? `Open follower profile for @${handle}` : `Open conversation: ${detail(item)}`;
             const activity = <>
               <span>{detail(item)}</span>
               <span className="small muted"><time dateTime={item.createdAt}>{timeAgo(item.createdAt)}</time></span>
@@ -127,7 +169,7 @@ function Inbox() {
               <div className="notification-row">
                 {profilePath ? (
                   <Link href={profilePath} prefetch={false}
-                    className="notification-actor" aria-label={`Open profile for @${handle}`}>
+                    className="notification-actor" aria-label={`Open profile for @${handle}`} onClick={event=>openActivity(event,item,profilePath)}>
                     <Avatar name={item.displayName} color={item.avatarColor} src={item.avatarUrl} />
                     <span><b>{item.displayName}</b> <FounderBadge earned={item.founderBadge} />
                       <span className="small muted">@{item.handle}</span></span>
@@ -140,7 +182,7 @@ function Inbox() {
                   </div>
                 )}
                 {activityPath ? (
-                  <Link className="notification-description" href={activityPath} prefetch={false} aria-label={label}>
+                  <Link className="notification-description" href={activityPath} prefetch={false} aria-label={label} onClick={event=>openActivity(event,item,activityPath)}>
                     {activity}
                   </Link>
                 ) : (

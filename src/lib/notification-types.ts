@@ -5,7 +5,9 @@ export const NOTIFICATIONS_CHANGED_EVENT = "giver:notifications-changed";
 
 export type Notification = {
   id: string;
-  kind: "reaction" | "reply" | "mention" | "boost" | "follower" | "radar";
+  kind: "reaction" | "reply" | "mention" | "boost" | "follower" | "radar" | "approval" | "review_needed";
+  readToken?: string;
+  moderationType?: "gif" | "meme" | "context_note";
   // Followers are account activity, not a post.
   postId: string | null;
   // Additive label only for a currently visible Cabin reply; existing clients

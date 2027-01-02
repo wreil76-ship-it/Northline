@@ -1,6 +1,8 @@
+import { communityGifsEnabled, pendingReviewable } from "./community-gifs";
+import { NOTE_ELIGIBLE } from "./context-note-policy";
 import { createHash } from "node:crypto";
 import { avatarUrl } from "./avatar-url";
-import { sql, sqlOne } from "./db";
+import { sql, sqlOne, withTransaction } from "./db";
 import type { Notification, NotificationInbox } from "./notification-types";
 import { publicAgeSql } from "./age-policy";
 import { cabinRootReplyOwnerSql } from "./reply-notification";
@@ -25,7 +27,7 @@ function conversationVisible(author: string, post: string) {
 // and follow approvals are reflected without copying post contents into an inbox.
 const CANDIDATES = () => `
   with viewer as (select notifications_seen_at as seen_at,
-    follower_notifications_seen_at as follower_seen_at, radar_notifications_seen_at as radar_seen_at, now() as through from users where id = $1),
+    follower_notifications_seen_at as follower_seen_at, radar_notifications_seen_at as radar_seen_at, moderation_notifications_seen_at as moderation_seen_at, now() as through from users where id = $1),
   bounds as (
     select case when $2::boolean then greatest(seen_at, through - interval '30 days')
                 else through - interval '30 days' end as since,
@@ -33,6 +35,8 @@ const CANDIDATES = () => `
                 else through - interval '30 days' end as follower_since,
            case when $2::boolean then greatest(radar_seen_at, through - interval '30 days')
                 else through - interval '30 days' end as radar_since,
+           case when $2::boolean then greatest(moderation_seen_at, through - interval '30 days')
+                else through - interval '30 days' end as moderation_since,
            through from viewer
   ),
   reply_events as (
@@ -78,7 +82,7 @@ const CANDIDATES = () => `
            a.handle, a.display_name, a.founder_badge, a.avatar_color, a.avatar_id,
            case when e.kind = 'reply' then c.name else null end as cabin_name,
            (a.visibility = 'public' or exists (select 1 from follows f where f.follower_id = $1
-              and f.followee_id = a.id and f.status = 'accepted')) as actor_profile_visible
+              and f.followee_id = a.id and f.status = 'accepted')) as actor_profile_visible, null::text as moderation_type
     from events e join users a on a.id = e.actor_id
       join posts p on p.id = e.post_id join users u on u.id = p.author_id
       left join cabins c on c.id = p.cabin_id
@@ -99,16 +103,47 @@ const CANDIDATES = () => `
            a.handle, a.display_name, a.founder_badge, a.avatar_color, a.avatar_id,
            null::text as cabin_name,
            (a.visibility = 'public' or exists (select 1 from follows access where access.follower_id = $1
-              and access.followee_id = a.id and access.status = 'accepted')) as actor_profile_visible
+              and access.followee_id = a.id and access.status = 'accepted')) as actor_profile_visible, null::text as moderation_type
     from follows f join users a on a.id = f.follower_id cross join bounds
     where $3::boolean and f.followee_id = $1 and f.follower_id <> $1 and f.status = 'accepted'
       and f.alert_id is not null and f.alerted_at > follower_since and f.alerted_at <= through
       and not a.suspended and ${publicAgeSql("a")} and ${notBlockedOrMuted("a.id")}
+    union all
+    select ev.event_kind, null::uuid, null::uuid, ev.created_at, null::text, ev.id,
+           ''::text, 'Giv’er'::text, false, '#777777'::text, null::uuid, null::text, false, ev.item_type
+    from moderation_notification_events ev cross join bounds
+    where $5::boolean and ev.created_at > moderation_since and ev.created_at <= through
+      and ((ev.event_kind='approval' and ev.owner_id=$1) or
+           (ev.event_kind='review_needed' and $6::boolean and ev.owner_id<>$1))
+      and (
+        (ev.item_type='context_note' and exists (
+          select 1 from context_notes n join posts p on p.id=n.post_id
+            join users u on u.id=p.author_id join users c on c.id=n.author_id
+          where n.id=ev.item_id and n.author_id=ev.owner_id and ${NOTE_ELIGIBLE}
+            and not p.safety_quarantined and not c.suspended and ${publicAgeSql("u")} and ${publicAgeSql("c")}
+            and ((ev.event_kind='approval' and n.status='published') or
+                 (ev.event_kind='review_needed' and n.status='pending' and p.author_id<>$1))
+        )) or
+        (ev.item_type in ('gif','meme') and $7::boolean and exists (
+          select 1 from media m join community_gifs g on g.media_id=m.id join users u on u.id=m.owner_id
+          where m.id=ev.item_id and m.owner_id=ev.owner_id and g.kind=ev.item_type
+            and m.community_gif and not m.safety_quarantined and not g.safety_reported and not u.suspended and ${publicAgeSql("u")}
+            and ((ev.event_kind='approval' and m.review_status='approved') or
+                 (ev.event_kind='review_needed' and m.review_status='pending' and ${pendingReviewable}))
+        ))
+      )
+  ), identified as (
+    select v.*, encode(sha256(convert_to(concat_ws(':',$1::text,v.kind,
+      coalesce(v.actor_id::text,''),coalesce(v.post_id::text,''),coalesce(v.alert_id::text,''),
+      to_char(v.created_at at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"')),'UTF8')),'hex') as event_key
+    from visible v
   )`;
 
 type Row = {
   kind: Notification["kind"] | null;
   actor_id: string;
+  event_key: string;
+  moderation_type: Notification["moderationType"] | null;
   actor_profile_visible: boolean;
   follow_status: "accepted" | "pending" | null;
   post_id: string | null;
@@ -125,25 +160,29 @@ type Row = {
   through: string;
 };
 
-export async function notificationInbox(userId: string, includeFollowers = false, includeRadar = false): Promise<NotificationInbox> {
+export async function notificationInbox(userId: string, includeFollowers = false, includeRadar = false, moderation = false, reviewer = false): Promise<NotificationInbox> {
   const rows = await sql<Row>(`${CANDIDATES()}
     select v.*, (select f.status from follows f where f.follower_id = $1 and f.followee_id = v.actor_id) as follow_status,
-           v.created_at > case when v.kind = 'follower' then viewer.follower_seen_at when v.kind = 'radar' then viewer.radar_seen_at else viewer.seen_at end as unread,
+           (v.created_at > case when v.kind = 'follower' then viewer.follower_seen_at when v.kind = 'radar' then viewer.radar_seen_at
+                when v.kind in ('approval','review_needed') then viewer.moderation_seen_at else viewer.seen_at end
+             and not exists(select 1 from notification_read_receipts rr where rr.user_id=$1 and rr.event_key=v.event_key)) as unread,
            to_char(viewer.through at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as through
     from viewer left join lateral (
-      select * from visible order by created_at desc, kind, post_id, actor_id limit 50
-    ) v on true`, [userId, false, includeFollowers, includeRadar]);
+      select * from identified order by created_at desc, kind, post_id, actor_id, event_key limit 50
+    ) v on true`, [userId, false, includeFollowers, includeRadar, moderation, reviewer, communityGifsEnabled()]);
   return {
     through: rows[0]?.through ?? "",
     items: rows.flatMap((row): Notification[] => row.kind ? [{
       // Keep the activity item but do not leak a private actor reference in its key.
-      id: row.alert_id ?? (row.actor_profile_visible ? `${row.kind}:${row.post_id}:${row.actor_id}` : createHash("sha256").update(`${row.kind}:${row.post_id}:${row.actor_id}`).digest("hex")),
+      id: row.moderation_type ? row.event_key : row.alert_id ?? (row.actor_profile_visible ? `${row.kind}:${row.post_id}:${row.actor_id}` : createHash("sha256").update(`${row.kind}:${row.post_id}:${row.actor_id}`).digest("hex")),
       kind: row.kind,
+      readToken: row.event_key,
+      ...(row.moderation_type ? { moderationType: row.moderation_type } : {}),
       postId: row.post_id,
       ...(row.cabin_name ? { cabinName: row.cabin_name } : {}),
       reaction: row.reaction,
       handle: row.actor_profile_visible ? row.handle : "",
-      displayName: row.actor_profile_visible ? row.display_name : "A member",
+      displayName: row.moderation_type ? "Giv’er" : row.actor_profile_visible ? row.display_name : "A member",
       founderBadge: row.actor_profile_visible && Boolean(row.founder_badge),
       avatarColor: row.actor_profile_visible ? row.avatar_color : "#777777",
       avatarUrl: row.actor_profile_visible ? avatarUrl(row.handle, row.avatar_id) : null,
@@ -158,19 +197,39 @@ export async function notificationInbox(userId: string, includeFollowers = false
   };
 }
 
-export async function notificationUnreadCount(userId: string, includeFollowers = false, includeRadar = false) {
+export async function notificationUnreadCount(userId: string, includeFollowers = false, includeRadar = false, moderation = false, reviewer = false) {
   const row = await sqlOne<{ n: string }>(`${CANDIDATES()}
-    select count(*)::text as n from (select 1 from visible limit 100) capped`, [userId, true, includeFollowers, includeRadar]);
+    select count(*)::text as n from (select 1 from identified v where not exists(select 1 from notification_read_receipts rr where rr.user_id=$1 and rr.event_key=v.event_key) limit 100) capped`, [userId, true, includeFollowers, includeRadar, moderation, reviewer, communityGifsEnabled()]);
   return Number(row?.n ?? 0);
 }
 
-export async function markNotificationsRead(userId: string, through: string, includeFollowers = false, includeRadar = false) {
+export async function markNotificationsRead(userId: string, through: string, includeFollowers = false, includeRadar = false, moderation = false) {
   await sql(`update users set notifications_seen_at = greatest(notifications_seen_at, least(now(), $2::timestamptz)),
                follower_notifications_seen_at = case when $3::boolean
                  then greatest(follower_notifications_seen_at, least(now(), $2::timestamptz))
                  else follower_notifications_seen_at end,
                radar_notifications_seen_at = case when $4::boolean
                  then greatest(radar_notifications_seen_at, least(now(), $2::timestamptz))
-                 else radar_notifications_seen_at end
-             where id = $1`, [userId, through, includeFollowers, includeRadar]);
+                 else radar_notifications_seen_at end,
+               moderation_notifications_seen_at = case when $5::boolean
+                 then greatest(moderation_notifications_seen_at, least(now(), $2::timestamptz))
+                 else moderation_notifications_seen_at end
+             where id = $1`, [userId, through, includeFollowers, includeRadar, moderation]);
+  await sql("delete from notification_read_receipts where user_id=$1 and event_at <= now()-interval '30 days'", [userId]);
+}
+
+// Only a token from this member's still-visible, server-derived event is valid.
+// No caller-controlled recipient, actor, post or timestamp is accepted.
+export async function markNotificationRead(userId: string, token: string, includeFollowers: boolean, includeRadar: boolean, moderation: boolean, reviewer: boolean) {
+  return withTransaction(async query => {
+    const [row] = await query<{found:boolean}>(`${CANDIDATES()}, selected as (
+      select event_key,created_at from identified where event_key=$8 limit 1
+    ), written as (
+      insert into notification_read_receipts(user_id,event_key,event_at)
+      select $1,event_key,created_at from selected on conflict do nothing returning event_key
+    )
+    select exists(select 1 from selected) as found`,[userId,false,includeFollowers,includeRadar,moderation,reviewer,communityGifsEnabled(),token]);
+    await query("delete from notification_read_receipts where user_id=$1 and event_at<=now()-interval '30 days'",[userId]);
+    return row?.found===true;
+  });
 }

@@ -1,0 +1,42 @@
+name: Giv’er individual and moderation notifications
+on:
+  pull_request:
+    paths:
+      - 'migrations/136_notification_receipts.sql'
+      - 'scripts/verify-individual-moderation-notifications.mjs'
+      - 'src/app/api/notifications/route.ts'
+      - 'src/app/api/context-notes/**'
+      - 'src/app/api/media/route.ts'
+      - 'src/app/api/community-gifs/**'
+      - 'src/app/api/moderation/community-gifs/**'
+      - 'src/app/notifications/page.tsx'
+      - 'src/app/community-gifs/page.tsx'
+      - 'src/app/moderation/community-gifs/page.tsx'
+      - 'src/components/AppFrame.tsx'
+      - 'src/components/CommunityGifLibrary.tsx'
+      - 'src/components/Composer.tsx'
+      - 'src/lib/community-gifs.ts'
+      - 'src/lib/gif-header.ts'
+      - 'src/lib/moderation-notification-events.ts'
+      - 'src/lib/notification-types.ts'
+      - 'src/lib/notifications.ts'
+      - 'src/lib/social.ts'
+      - '.github/workflows/giver-individual-moderation-notifications.yml'
+permissions:
+  contents: read
+jobs:
+  individual-and-moderation-notifications:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: npm ci && npm run typecheck && npm run build
+      - name: Install isolated browser driver
+        run: |
+          mkdir -p "$RUNNER_TEMP/giver-notification-browser"
+          npm install --prefix "$RUNNER_TEMP/giver-notification-browser" --no-save --package-lock=false playwright@1.64.1
+          "$RUNNER_TEMP/giver-notification-browser/node_modules/.bin/playwright" install chromium --with-deps
+      - name: Exercise actual mobile notification taps, context note and media approval, and individual read receipts
+        run: PLAYWRIGHT_DRIVER_PATH="$RUNNER_TEMP/giver-notification-browser" node scripts/verify-individual-moderation-notifications.mjs
