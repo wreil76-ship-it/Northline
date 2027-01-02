@@ -1894,6 +1894,12 @@ struct PostTile: View {
                             else { PhotoAttachment(api: model.api, id: id) }
                         }
                     }
+                    if model.member?.id == member.id, model.member?.agePolicy?.restricted != true,
+                       let attachment=post.permittedCommunityAttachment(viewerID:member.id) {
+                        NativeCommunityAttachment(api:model.api,attachment:attachment,
+                            allowAutomatic:!quote && report == nil && !block && !suggest && !replying && !confirmDelete && !editing)
+                            .id(member.id + ":" + attachment.postID + ":" + attachment.asset.id + ":" + attachment.asset.status)
+                    }
                     if let giphyId = post.giphyId { NativeGiphyAttachment(api: model.api, id: giphyId) }
                     if let quoted = post.quote {
                         VStack(alignment: .leading, spacing: 5) {
@@ -1929,6 +1935,13 @@ struct PostTile: View {
                                             if quoted.mediaKind == "video" { VideoAttachment(api: model.api, id: id).id(member.id + ":" + quoted.id + ":" + id) }
                                             else { PhotoAttachment(api: model.api, id: id) }
                                         }
+                                    }
+                                    if post.hidden == false, post.removed == false,
+                                       model.member?.id == member.id, model.member?.agePolicy?.restricted != true,
+                                       let attachment=quoted.permittedCommunityAttachment(viewerHandle:member.handle) {
+                                        NativeCommunityAttachment(api:model.api,attachment:attachment,
+                                            allowAutomatic:!quote && report == nil && !block && !suggest && !replying && !confirmDelete && !editing)
+                                            .id(member.id + ":" + attachment.postID + ":" + attachment.asset.id + ":" + attachment.asset.status)
                                     }
                                     if let originalID = post.originalQuoteNavigationID,
                                        !model.deletedPostIDs.contains(originalID) {
@@ -5133,6 +5146,28 @@ final class GiverPreviewProtocol: URLProtocol, @unchecked Sendable {
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func startLoading() {
         guard let url = request.url, let client else { return }
+        let communityPreview=ProcessInfo.processInfo.arguments.contains("--giver-preview-community-media")
+        let gifID="00000000-0000-4000-8000-000000000401"
+        let memeID="00000000-0000-4000-8000-000000000402"
+        let gifPostID="00000000-0000-4000-8000-000000000001"
+        let memePostID="00000000-0000-4000-8000-000000000002"
+        if communityPreview,url.path.hasPrefix("/api/community-gifs/") {
+            let params=URLComponents(url:url,resolvingAgainstBaseURL:false)?.queryItems ?? []
+            let kind=url.lastPathComponent == memeID ? "meme" : "gif"
+            let expectedID=kind == "gif" ? gifID : memeID
+            let postID=kind == "gif" ? gifPostID : memePostID
+            let authorized=url.lastPathComponent == expectedID && request.httpMethod == "GET" &&
+                params.count == 2 && params.contains(.init(name:"post",value:postID)) &&
+                params.contains(.init(name:"kind",value:kind)) && request.value(forHTTPHeaderField:"Accept") == "image/webp"
+            let encoded=kind == "gif" ?
+                "UklGRoQAAABXRUJQVlA4WAoAAAACAAAAHwAAFwAAQU5JTQYAAAAAAAAAAABBTk1GKAAAAAAAAAAAAB8AABcAAMIBAAJWUDhMDwAAAC8fwAUABxD9j/4HIqL/AQBBTk1GKAAAAAAAAAAAAB8AABcAAMIBAABWUDhMDwAAAC8fwAUABxDR//4HIqL/AQA=" :
+                "UklGRhwAAABXRUJQVlA4TA8AAAAvH8AFAAfQ/4j+ByKi/wEA"
+            let response=HTTPURLResponse(url:url,statusCode:authorized ? 200 : 404,httpVersion:nil,
+                headerFields:["Content-Type":authorized ? "image/webp" : "application/json","Cache-Control":"private, no-store"])!
+            client.urlProtocol(self,didReceive:response,cacheStoragePolicy:.notAllowed)
+            if authorized { client.urlProtocol(self,didLoad:Data(base64Encoded:encoded)!) }
+            client.urlProtocolDidFinishLoading(self); return
+        }
         let galleryPreview = ProcessInfo.processInfo.arguments.contains("--giver-preview-photo-gallery")
         let galleryIDs = ["00000000-0000-4000-8000-000000000101","00000000-0000-4000-8000-000000000102","00000000-0000-4000-8000-000000000103","00000000-0000-4000-8000-000000000104"]
         if galleryPreview, let index = galleryIDs.firstIndex(where:{url.path == "/api/media/" + $0}) {
@@ -5191,10 +5226,18 @@ final class GiverPreviewProtocol: URLProtocol, @unchecked Sendable {
         let reactionPreview = ProcessInfo.processInfo.arguments.contains("--giver-preview-reactions")
         if reactionPreview { first["body"]="Synthetic reaction fixture"; first=Self.reactionFixture(first) }
         if galleryPreview { first["body"]="Photo gallery fixture"; first["photoIds"]=galleryIDs; first["mediaReviewStatus"]="approved" }
-        let second: [String: Any] = [
+        if communityPreview {
+            first["body"]="Synthetic community GIF"; first["hidden"]=false; first["removed"]=false
+            first["communityGif"]=["id":gifID,"title":"Synthetic red and blue GIF","status":"approved","width":32,"height":24]
+        }
+        var second: [String: Any] = [
             "id":"00000000-0000-4000-8000-000000000002","body":"A little kindness goes a long way. Glad to have a Canadian place to connect.",
             "author":marc,"likeCount":8,"replyCount":1,"viewCount":29,"boostCount":1,"createdAt":now,"province":"Québec"
         ]
+        if communityPreview {
+            second["body"]="Synthetic community meme"; second["hidden"]=false; second["removed"]=false
+            second["communityMeme"]=["id":memeID,"title":"Synthetic green meme","status":"approved","kind":"meme","width":32,"height":24]
+        }
         var scrollFixturePosts: [[String:Any]] = []
         var scrollFixtureReply: [String:Any] = [:]
         if feedStabilityPreview {
@@ -5446,6 +5489,8 @@ final class GiverPreviewProtocol: URLProtocol, @unchecked Sendable {
             }
             else if args.contains("--giver-preview-media-review") { data = ["posts":[pendingMediaPreview,rejectedMediaPreview]] }
             else { data = ["posts": args.contains("--giver-preview-quote") ? [quotedPreview,redactedPreview] : [first,second]] }
+        case "/api/posts/00000000-0000-4000-8000-000000000001" where communityPreview:
+            data = ["post":first,"parent":NSNull(),"replies":[second]]
         case "/api/posts/00000000-0000-4000-8000-000000000001" where textReplyPreview:
             Self.profileLock.lock(); let replies = Self.previewTextReplies; Self.profileLock.unlock()
             var original = first; original["replyCount"] = replies.count

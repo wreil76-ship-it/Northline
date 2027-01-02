@@ -332,10 +332,57 @@ struct PostReactionSnapshot: Equatable {
     }
     func toggled(_ choice: PostReaction) -> String? { selection == choice.rawValue ? nil : choice.rawValue }
 }
+// First-party community attachments are not GIPHY IDs or ordinary media.
+enum CommunityAssetKind: String, Equatable, Sendable {
+    case gif, meme
+    var label: String { self == .gif ? "GIF" : "meme" }
+    var maximumDimension: Int { self == .gif ? 320 : 640 }
+}
+struct CommunityPostAsset: Decodable, Equatable, Sendable {
+    let id, title, status: String
+    let width, height: Int
+    let uploadedBy, kind: String?
+    func valid(for type: CommunityAssetKind) -> Bool {
+        UUID(uuidString:id) != nil && (status == "approved" || status == "pending") &&
+        (1...type.maximumDimension).contains(width) && (1...type.maximumDimension).contains(height) &&
+        (type == .gif ? (kind == nil || kind == "gif") : kind == "meme")
+    }
+    var fingerprint: [String?] { [id,title,status,String(width),String(height),uploadedBy,kind] }
+}
+struct CommunityPostAttachment: Equatable, Sendable {
+    let asset: CommunityPostAsset
+    let kind: CommunityAssetKind
+    let postID: String
+    var approved: Bool { asset.status == "approved" }
+    static func permitted(gif:CommunityPostAsset?,meme:CommunityPostAsset?,postID:String,isOwner:Bool) -> Self? {
+        guard UUID(uuidString:postID) != nil else { return nil }
+        let candidate: (CommunityPostAsset,CommunityAssetKind)
+        switch (gif,meme) {
+        case (let asset?,nil): candidate=(asset,.gif)
+        case (nil,let asset?): candidate=(asset,.meme)
+        default: return nil
+        }
+        guard candidate.0.valid(for:candidate.1), candidate.0.status == "approved" || isOwner else { return nil }
+        return Self(asset:candidate.0,kind:candidate.1,postID:postID)
+    }
+    func authorizedPath(base:URL) -> URL? {
+        guard UUID(uuidString:postID) != nil, asset.valid(for:kind) else { return nil }
+        var parts=URLComponents(url:base,resolvingAgainstBaseURL:false)
+        parts?.path="/api/community-gifs/" + asset.id
+        parts?.queryItems=[.init(name:"post",value:postID),.init(name:"kind",value:kind.rawValue)]
+        return parts?.url
+    }
+    // The authenticated endpoint serves normalized WebP (not original GIF bytes).
+    static func validBytes(_ data:Data) -> Bool {
+        data.count >= 12 && data.count <= 256 * 1024 &&
+        data.prefix(4).elementsEqual("RIFF".utf8) && data.dropFirst(8).prefix(4).elementsEqual("WEBP".utf8)
+    }
+}
 struct Post: Decodable, Identifiable {
     let id, body: String
     let author: Member
     let giphyId, mediaId, boostedBy: String?
+    let communityGif, communityMeme: CommunityPostAsset?
     let cabinId, cabinName: String?
     let photoIds: [String]?
     let mediaReviewStatus: String?
@@ -370,10 +417,17 @@ struct Post: Decodable, Identifiable {
     // Screen refresh must revoke any previously displayed attachment if the server redacts it.
     var mediaAccessFingerprint: [String?] {
         let textPolicy: [String?] = [body, piiFlags?.sorted().joined(separator:","), quote?.body]
-        return textPolicy + [editedAt, quote?.editedAt, mediaId, mediaKind, mediaReviewStatus, hidden.map { String($0) }, removed.map { String($0) },
+        let mediaPolicy:[String?] = [editedAt, quote?.editedAt, mediaId, mediaKind, mediaReviewStatus, hidden.map { String($0) }, removed.map { String($0) },
          quote?.id, quote?.mediaId, quote?.mediaKind, quote?.mediaReviewStatus,
          quote?.unavailable.map { String($0) }, quote?.hidden.map { String($0) }, quote?.removed.map { String($0) },
          photoIds?.joined(separator: ","), quote?.photoIds?.joined(separator: ",")]
+        let ownCommunity = (communityGif?.fingerprint ?? []) + (communityMeme?.fingerprint ?? [])
+        let quotedCommunity = (quote?.communityGif?.fingerprint ?? []) + (quote?.communityMeme?.fingerprint ?? [])
+        return textPolicy + mediaPolicy + ownCommunity + quotedCommunity
+    }
+    func permittedCommunityAttachment(viewerID:String) -> CommunityPostAttachment? {
+        guard hidden == false, removed == false else { return nil }
+        return .permitted(gif:communityGif,meme:communityMeme,postID:id,isOwner:author.id == viewerID)
     }
     func permittedPhotoIDs(viewerID:String) -> [String]? {
         guard removed != true,hidden != true else { return nil }
@@ -396,7 +450,12 @@ struct QuotedPost: Decodable {
     let cabinId, cabinName: String?
     let authorFounderBadge: Bool?
     let mediaId, mediaKind, mediaReviewStatus: String?
+    let communityGif, communityMeme: CommunityPostAsset?
     let photoIds: [String]?
+    func permittedCommunityAttachment(viewerHandle:String) -> CommunityPostAttachment? {
+        guard originalNavigationID != nil else { return nil }
+        return .permitted(gif:communityGif,meme:communityMeme,postID:id,isOwner:authorHandle == viewerHandle)
+    }
     var mediaReviewState: MediaReviewState { MediaReviewState(mediaReviewStatus) }
     func permittedPhotoIDs(viewerHandle:String) -> [String]? {
         guard originalNavigationID != nil else { return nil }
@@ -1432,6 +1491,23 @@ private final class NoRedirects: NSObject, URLSessionTaskDelegate, Sendable {
               url.scheme == base.scheme, url.host == base.host, url.port == base.port else {
             throw URLError(.badURL)
         }
+        return try await authenticatedImageData(url:url, community:false)
+    }
+    func communityAssetData(_ attachment:CommunityPostAttachment) async throws -> Data {
+        guard let url=attachment.authorizedPath(base:base), url.scheme == base.scheme,
+              url.host == base.host, url.port == base.port else { throw URLError(.badURL) }
+        return try await authenticatedImageData(url:url,community:true)
+    }
+    func reportCommunityAsset(_ attachment:CommunityPostAttachment,category:String) async throws {
+        guard attachment.authorizedPath(base:base) != nil,
+              category == "child_safety" || ReportCategory(rawValue:category) != nil else { throw URLError(.badURL) }
+        let reply:Reply = try await write("/api/reports", [
+            "targetType":"community_gif","gifId":attachment.asset.id,"postId":attachment.postID,
+            "kind":attachment.kind.rawValue,"category":category
+        ])
+        guard reply.ok == true else { throw URLError(.badServerResponse) }
+    }
+    private func authenticatedImageData(url:URL,community:Bool) async throws -> Data {
         try Task.checkCancellation()
         let generation = sessionGeneration
         let waiter = UUID()
@@ -1442,11 +1518,14 @@ private final class NoRedirects: NSObject, URLSessionTaskDelegate, Sendable {
             pending = existing
         } else {
             var request = URLRequest(url: url)
-            request.setValue("image/*", forHTTPHeaderField: "Accept")
+            request.setValue(community ? "image/webp" : "image/*", forHTTPHeaderField: "Accept")
             let task = Task(priority: .utility) { [session] in
                 let (data, response) = try await session.data(for: request)
                 guard let response = response as? HTTPURLResponse, response.statusCode == 200,
                       response.mimeType?.hasPrefix("image/") == true, data.count <= 8 * 1024 * 1024 else {
+                    throw URLError(.cannotDecodeContentData)
+                }
+                if community && (response.mimeType != "image/webp" || !CommunityPostAttachment.validBytes(data)) {
                     throw URLError(.cannotDecodeContentData)
                 }
                 return data
