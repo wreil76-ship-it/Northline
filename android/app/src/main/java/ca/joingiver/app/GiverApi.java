@@ -34,6 +34,8 @@ final class GiverApi {
         default long videoSize(String path)throws Exception{throw new IOException("Video unavailable.");}
         default byte[] videoRange(String path,long start,int count,long total)throws Exception{throw new IOException("Video unavailable.");}
         default JSONObject uploadPostPhoto(byte[] photo,String csrf)throws Exception{throw new IOException("Post photo upload unavailable.");}
+        default JSONObject uploadPrivateGIF(byte[] gif,String csrf)throws Exception{throw new IOException("GIF upload unavailable.");}
+        default byte[] communityGIFBytes(String id,String postId)throws Exception{return null;}
         default JSONObject uploadAvatar(byte[] photo,String csrf)throws Exception { throw new IOException("Profile photo upload unavailable."); }
         void clear();
         default boolean mayRestoreSession(){return false;}
@@ -87,6 +89,17 @@ final class GiverApi {
         }
         @Override public JSONObject uploadAvatar(byte[] photo,String csrf)throws Exception{return uploadImage("/api/me/avatar",photo,csrf,"profile.jpg");}
         @Override public JSONObject uploadPostPhoto(byte[] photo,String csrf)throws Exception{return uploadImage("/api/media",photo,csrf,"photo.jpg");}
+        @Override public JSONObject uploadPrivateGIF(byte[] gif,String csrf)throws Exception{
+            if(!CommunityGIF.originalHeader(gif)||gif.length>CommunityGIF.MAX_ORIGINAL)throw new Failure(400,"Choose an original GIF up to 4 MiB.");
+            String boundary="GiverGIF"+UUID.randomUUID().toString().replace("-","");
+            ByteArrayOutputStream body=new ByteArrayOutputStream();
+            body.write(("--"+boundary+"\r\nContent-Disposition: form-data; name=\"file\"; filename=\"attachment.gif\"\r\nContent-Type: image/gif\r\n\r\n").getBytes(StandardCharsets.UTF_8));
+            body.write(gif);body.write("\r\n".getBytes(StandardCharsets.UTF_8));
+            String[][] fields={{"kind","gif"},{"rights","true"},{"contribute","false"},{"credit","false"}};
+            for(String[] field:fields)body.write(("--"+boundary+"\r\nContent-Disposition: form-data; name=\""+field[0]+"\"\r\n\r\n"+field[1]+"\r\n").getBytes(StandardCharsets.UTF_8));
+            body.write(("--"+boundary+"--\r\n").getBytes(StandardCharsets.UTF_8));
+            return requestBytes("POST","/api/community-gifs",body.toByteArray(),"multipart/form-data; boundary="+boundary,csrf);
+        }
         private JSONObject uploadImage(String path,byte[] photo,String csrf,String filename)throws Exception{
             if(photo==null||photo.length==0||photo.length>4*1024*1024)throw new Failure(400,"Choose a photo no larger than 4 MB.");
             String boundary="GiverAvatar"+UUID.randomUUID().toString().replace("-","");
@@ -151,6 +164,24 @@ final class GiverApi {
                 return value;
             } finally { connection.disconnect(); }
         }
+        // Never take an arbitrary media URL. The post-scoped endpoint
+        // rechecks membership, block/mute, safety/review and byte quotas.
+        @Override public byte[] communityGIFBytes(String id,String postId)throws Exception{
+            if(!Contract.validId(id)||!Contract.validId(postId))return null;
+            URI uri=URI.create(ORIGIN+"/api/community-gifs/"+Contract.id(id)+"?post="+Contract.id(postId));
+            restore();HttpsURLConnection c=(HttpsURLConnection)uri.toURL().openConnection();
+            c.setInstanceFollowRedirects(false);c.setUseCaches(false);c.setConnectTimeout(6500);c.setReadTimeout(8000);
+            c.setRequestProperty("Accept","image/webp");c.setRequestProperty("Cache-Control","no-store");
+            for(Map.Entry<String,List<String>> e:cookies.get(uri,Collections.emptyMap()).entrySet())for(String value:e.getValue())c.addRequestProperty(e.getKey(),value);
+            try{
+                if(c.getResponseCode()!=200)return null;
+                String mime=c.getContentType();long size=c.getContentLengthLong();
+                if(mime==null||!"image/webp".equalsIgnoreCase(mime.split(";")[0].trim())||size<1||size>CommunityGIF.MAX_NORMALIZED)return null;
+                byte[] out=new byte[(int)size];
+                try(InputStream in=c.getInputStream()){for(int pos=0;pos<out.length;){int n=in.read(out,pos,out.length-pos);if(n<1)return null;pos+=n;}if(in.read()!=-1)return null;}
+                return out;
+            }finally{c.disconnect();}
+        }
         @Override public byte[] avatar(String path)throws Exception{return image(path,false);}
         @Override public byte[] postPhoto(String path)throws Exception{return image(path,true);}
         private byte[] image(String path,boolean postPhoto)throws Exception{
@@ -212,6 +243,11 @@ final class GiverApi {
     }
     private final Transport transport;
     private String csrf;
+    private final java.util.concurrent.atomic.AtomicLong sessionEpoch=new java.util.concurrent.atomic.AtomicLong();
+    long sessionVersion(){return sessionEpoch.get();}
+    private void requireSession(long expected)throws Failure{
+        if(sessionVersion()!=expected)throw new Failure(401,"Sign in again before continuing.");
+    }
     GiverApi(Context context) { this(new HttpsTransport(new SessionVault(context.getApplicationContext()))); }
     boolean mayRestoreSession(){return transport.mayRestoreSession();}
     GiverApi(Transport transport) { this.transport = transport; }
@@ -229,6 +265,23 @@ final class GiverApi {
     byte[] postPhoto(String id)throws Exception{
         if(!Contract.validId(id))return null;
         return transport.postPhoto("/api/media/"+Contract.id(id));
+    }
+    byte[] communityGIFBytes(String id,String postId,long expected)throws Exception{
+        if(!Contract.validId(id)||!Contract.validId(postId)||sessionVersion()!=expected)return null;
+        byte[] result=transport.communityGIFBytes(id,postId);
+        return sessionVersion()==expected?result:null;
+    }
+    JSONObject uploadPrivateGIF(byte[] gif,boolean rights,long expected)throws Exception{
+        requireSession(expected);
+        if(!rights||!CommunityGIF.originalHeader(gif)||gif.length>CommunityGIF.MAX_ORIGINAL)throw new Failure(400,"Choose an original GIF up to 4 MiB and confirm sharing rights.");
+        if(csrf==null)me();if(csrf==null||csrf.isEmpty())throw new Failure(401,"Sign in to continue.");
+        try{
+            requireSession(expected);
+            JSONObject result=transport.uploadPrivateGIF(gif,csrf);
+            requireSession(expected);
+            if(!Contract.validId(result.optString("id"))||!"pending".equals(result.optString("reviewStatus")))throw new IOException("Invalid GIF upload response.");
+            return result;
+        }catch(Failure failure){if(failure.status==401&&sessionVersion()==expected)clear();throw failure;}
     }
     JSONObject uploadPostPhoto(byte[] image)throws Exception{
         if(image==null||image.length==0||image.length>4*1024*1024)throw new Failure(400,"Choose a photo under 4 MB.");
@@ -267,6 +320,29 @@ final class GiverApi {
         if(result==null||result.length!=count)throw new IOException("Incomplete video range.");return result;
     }
     JSONObject write(String path, JSONObject body) throws Exception { return request("POST", path, body, true); }
+    // Recheck account and staff entitlement on the very request that opens an alert.
+    // Malformed/absent receipts never send a write; never substitute a bulk receipt.
+    JSONObject openAlertReceipt(JSONObject item,String member,long expected)throws Exception{
+        if(!Contract.validId(member)||sessionVersion()!=expected)return json("allowed",false);
+        JSONObject fresh=me();
+        if(sessionVersion()!=expected||!member.equals(fresh.optString("id")))return json("allowed",false);
+        if(!Contract.normalAccess(fresh)||!AlertReceiptPolicy.canOpen(item,fresh))return json("allowed",false,"viewer",fresh);
+        String receipt=AlertReceiptPolicy.readToken(item);
+        if(receipt!=null){
+            if(sessionVersion()!=expected)return json("allowed",false);
+            final String token=csrf;
+            if(token==null||token.isEmpty())return json("allowed",false);
+            try{transport.request("POST","/api/notifications?followers=1&radar=1&moderation=1",json("readToken",receipt),token);}
+            catch(Failure failure){
+                if(sessionVersion()!=expected)return json("allowed",false);
+                if(failure.status==401){clear();throw failure;}
+                if(failure.status==403)throw failure;
+            }
+            catch(Exception ignored){/* Read failure does not make a permitted destination unusable. */}
+        }
+        if(sessionVersion()!=expected)return json("allowed",false);
+        return json("allowed",true,"viewer",fresh);
+    }
     JSONObject me() throws Exception {
         JSONObject result = get("/api/me");
         JSONObject member = result.optJSONObject("user");
@@ -365,10 +441,12 @@ final class GiverApi {
     }
     JSONObject publish(String body,String reply,String quote,boolean confirmPii)throws Exception{return publish(body,reply,quote,confirmPii,null);}
     JSONObject publish(String body,String reply,String quote,boolean confirmPii,java.util.List<String> ids)throws Exception{return publish(body,reply,quote,confirmPii,ids,null);}
-    JSONObject publish(String body,String reply,String quote,boolean confirmPii,java.util.List<String> ids,String videoId)throws Exception{
+    JSONObject publish(String body,String reply,String quote,boolean confirmPii,java.util.List<String> ids,String videoId)throws Exception{return publish(body,reply,quote,confirmPii,ids,videoId,null);}
+    JSONObject publish(String body,String reply,String quote,boolean confirmPii,java.util.List<String> ids,String videoId,String gifId)throws Exception{
         JSONObject payload=json("body",safePublicBody(body),"confirmPii",confirmPii);
         org.json.JSONArray photos=validPhotoIds(ids);if(photos.length()>0)payload.put("photoIds",photos);
         if(videoId!=null){if(photos.length()>0||!Contract.validId(videoId))throw new Failure(400,"Choose one video or up to four photos.");payload.put("mediaId",videoId);}
+        if(gifId!=null){if(photos.length()>0||videoId!=null||!Contract.validId(gifId))throw new Failure(400,"Choose one GIF with no other attachments.");payload.put("communityGifId",gifId);}
         if (reply != null) payload.put("replyToId",Contract.id(reply));
         if (quote != null) payload.put("quoteOfId",Contract.id(quote));
         return write("/api/posts",payload);
@@ -385,10 +463,12 @@ final class GiverApi {
     JSONObject publishCabin(String cabin,String body)throws Exception{return publishCabin(cabin,body,false);}
     JSONObject publishCabin(String cabin,String body,boolean confirmPii)throws Exception{return publishCabin(cabin,body,confirmPii,null);}
     JSONObject publishCabin(String cabin,String body,boolean confirmPii,java.util.List<String> ids)throws Exception{return publishCabin(cabin,body,confirmPii,ids,null);}
-    JSONObject publishCabin(String cabin,String body,boolean confirmPii,java.util.List<String> ids,String videoId)throws Exception{
+    JSONObject publishCabin(String cabin,String body,boolean confirmPii,java.util.List<String> ids,String videoId)throws Exception{return publishCabin(cabin,body,confirmPii,ids,videoId,null);}
+    JSONObject publishCabin(String cabin,String body,boolean confirmPii,java.util.List<String> ids,String videoId,String gifId)throws Exception{
         JSONObject payload=json("body",safePublicBody(body),"confirmPii",confirmPii);
         org.json.JSONArray photos=validPhotoIds(ids);if(photos.length()>0)payload.put("photoIds",photos);
         if(videoId!=null){if(photos.length()>0||!Contract.validId(videoId))throw new Failure(400,"Choose one video or up to four photos.");payload.put("mediaId",videoId);}
+        if(gifId!=null){if(photos.length()>0||videoId!=null||!Contract.validId(gifId))throw new Failure(400,"Choose one GIF with no other attachments.");payload.put("communityGifId",gifId);}
         return write(cabinPath(cabin)+"/posts",payload);
     }
     JSONObject news(String region)throws Exception{
@@ -428,6 +508,9 @@ final class GiverApi {
         if(!reply.optBoolean("ok"))throw new IOException("Invalid account deletion response.");
         clear();
     }
+    void reportCommunityGIF(String gifId,String postId,String category)throws Exception{
+        write("/api/reports",json("targetType","community_gif","gifId",Contract.id(gifId),"postId",Contract.id(postId),"category",category));
+    }
     void report(String target, String value, String category, String details) throws Exception {
         JSONObject data = json("targetType",target,"category",category,"details",details);
         if (target.equals("post")) data.put("postId",Contract.id(value));
@@ -438,7 +521,7 @@ final class GiverApi {
     }
     void relate(String handle,String action) throws Exception { write("/api/users/"+Contract.handle(handle)+"/relate",json("action",action)); }
     void logout() throws Exception { try{write("/api/auth/logout",new JSONObject());}finally{clear();} }
-    void clear() { csrf=null; transport.clear(); }
+    void clear() { sessionEpoch.incrementAndGet();csrf=null; transport.clear(); }
     static String query(String value) throws UnsupportedEncodingException {
         return URLEncoder.encode(value,"UTF-8");
     }

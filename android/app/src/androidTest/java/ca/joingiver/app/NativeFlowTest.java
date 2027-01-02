@@ -25,6 +25,10 @@ public class NativeFlowTest {
         volatile JSONObject submitted,cabinSubmitted,queuedSong,privacySubmitted,reported; volatile boolean photoFixture,failSecondPhotoOnce,videoFixture,failVideoPublishOnce;
         volatile int videoUploads;final java.util.Set<String> videoHeads=java.util.concurrent.ConcurrentHashMap.newKeySet(),videoRanges=java.util.concurrent.ConcurrentHashMap.newKeySet();final java.util.concurrent.ConcurrentHashMap<String,Integer> photoReadCounts=new java.util.concurrent.ConcurrentHashMap<>(); volatile int photoUploadCalls,photoSuccesses; final java.util.Set<String> photoReads=java.util.concurrent.ConcurrentHashMap.newKeySet(); final java.util.concurrent.ConcurrentHashMap<String,byte[]> photoUploads=new java.util.concurrent.ConcurrentHashMap<>(); volatile int publishAttempts; volatile boolean piiMode,muted,blocked,hideLists,indexable=true; volatile String vis="public",mentionPolicy="everyone",replyPolicy="everyone",dmPolicy="following"; volatile boolean request1=true,request2=true,keywordMuted; final java.util.concurrent.ConcurrentHashMap<String,String> kinds=new java.util.concurrent.ConcurrentHashMap<>(); volatile boolean booksJoined,musicJoined,parityFixture,hideAppleTrack;volatile int roomHeartbeats,roomLeaves,trackThreadReads;final java.util.concurrent.ConcurrentHashMap<String,Long> roomSequences=new java.util.concurrent.ConcurrentHashMap<>(); volatile int cabinReads,newsReads,jukeboxReads;
         volatile boolean profileOpened, radar, pinned, followed, portraitRequested;
+        volatile boolean alertReceiptFixture,gifFixture,failGIFPublishOnce;
+        volatile int gifUploads,receiptWrites;volatile String lastReceipt;
+        final java.util.Set<String> gifReads=java.util.concurrent.ConcurrentHashMap.newKeySet();
+        final java.util.Set<String> readReceipts=java.util.concurrent.ConcurrentHashMap.newKeySet();
         volatile boolean deletionSucceeded,sessionCleared,restrictedAccount;volatile int deletionAttempts;
         volatile boolean loginEyeFixture;volatile int loginAttempts;
         volatile boolean lifecycleFixture,rememberedSession,sessionOutage,sessionRevoked,logoutOutage;volatile int lifecycleLogins,sessionReads,logoutAttempts;
@@ -50,8 +54,16 @@ public class NativeFlowTest {
         JSONObject viewer() throws Exception {return GiverApi.json("id",VIEWER,"handle","testviewer","displayName",name,"bio",bio,"province",province,"avatarId",avatarId==null?JSONObject.NULL:avatarId,"agePolicy",GiverApi.json("access",restrictedAccount?"ineligible":"normal"),"visibility",vis,"hideFollowLists",hideLists,"searchIndexable",indexable,"mentionPolicy",mentionPolicy,"replyPolicy",replyPolicy,"dmPolicy",dmPolicy);}
         JSONObject actor() throws Exception {return GiverApi.json("id",ACTOR,"handle","testactor","displayName","Test actor","founderBadge",true,"avatarId",ORIGINAL);}
         JSONObject post() throws Exception {return GiverApi.json("id",POST,"body",postBody,"hidden",false,"removed",false,"author",actor(),"reaction",JSONObject.NULL,"likeCount",2,"replyCount",0,"quote",GiverApi.json("id",ORIGINAL,"body","Synthetic original","authorName","Test actor","unavailable",false,"removed",false,"hidden",false));}
+        JSONObject gifAsset(String id,String status)throws Exception{return GiverApi.json("id",id,"title","GIF","width",16,"height",16,"status",status);}
         JSONArray feedPosts()throws Exception {
             JSONArray rows=new JSONArray();
+            if(gifFixture){
+                if(submitted!=null&&submitted.has("communityGifId"))rows.put(GiverApi.json("id",multiId(72),"body","Synthetic GIF post","author",viewer(),"hidden",false,"removed",false,"communityGif",gifAsset(multiId(71),"pending")));
+                rows.put(post().put("communityGif",gifAsset(multiId(73),"approved")));
+                rows.put(GiverApi.json("id",multiId(74),"body","Other pending GIF","author",actor(),"hidden",false,"removed",false,"communityGif",gifAsset(multiId(75),"pending")));
+                rows.put(GiverApi.json("id",multiId(76),"body","Hidden GIF","author",actor(),"hidden",true,"removed",false,"communityGif",gifAsset(multiId(77),"approved")));
+                return rows;
+            }
             if(videoFixture){
                 if(submitted!=null&&submitted.has("mediaId"))rows.put(GiverApi.json("id",multiId(50),"body",submitted.optString("body"),"author",viewer(),"hidden",false,"removed",false,"mediaKind","video","mediaId",multiId(60)));
                 rows.put(post().put("mediaKind","video").put("mediaId",multiId(61)).put("quote",GiverApi.json("id",ORIGINAL,"body","Synthetic quoted clip","authorName","Test actor","authorHandle","testactor","unavailable",false,"removed",false,"hidden",false,"mediaKind","video","mediaId",multiId(62))));
@@ -258,13 +270,30 @@ public class NativeFlowTest {
             if(path.equals("/api/posts")&&method.equals("POST")){
                 assertEquals("fixture-token",token);assertFalse(ComposeShareLinks.inspect(payload.getString("body")).blocked);publishAttempts++;
                 if(piiMode&&payload.getString("body").contains("Synthetic address")&&!payload.optBoolean("confirmPii"))throw new GiverApi.Failure(409,"This post may contain personal information. Confirm before publishing.",new JSONArray().put("address"));
+                if(gifFixture&&payload.has("communityGifId")){
+                    assertEquals(multiId(71),payload.optString("communityGifId"));assertFalse(payload.has("mediaId"));assertFalse(payload.has("photoIds"));
+                    if(failGIFPublishOnce){failGIFPublishOnce=false;throw new GiverApi.Failure(503,"Synthetic GIF post unavailable. Retry.");}
+                }
                 if(videoFixture&&failVideoPublishOnce&&payload.has("mediaId")){failVideoPublishOnce=false;throw new GiverApi.Failure(503,"Synthetic post unavailable. Retry.");}
                 submitted=payload;
                 if(multiFeed&&payload.has("replyToId"))replies.merge(payload.getString("replyToId"),1,Integer::sum);
                 return GiverApi.json("ok",true);
             }
-            if(path.equals("/api/notifications?unread=1&followers=1&radar=1")){assertEquals("GET",method);return GiverApi.json("unread",2);}
-            if(path.equals("/api/notifications?followers=1&radar=1"))return GiverApi.json("items",new JSONArray().put(GiverApi.json("kind",radar?"radar":"reaction","handle","testactor","actorProfile",actor().put("followStatus",followed?"accepted":JSONObject.NULL),"postId",POST,"unread",true)));
+            if(path.equals("/api/notifications?unread=1&followers=1&radar=1&moderation=1")){assertEquals("GET",method);return GiverApi.json("unread",2);}
+            if(path.equals("/api/notifications?followers=1&radar=1&moderation=1")){
+                if(!alertReceiptFixture)return GiverApi.json("items",new JSONArray().put(GiverApi.json("kind",radar?"radar":"reaction","handle","testactor","actorProfile",actor().put("followStatus",followed?"accepted":JSONObject.NULL),"postId",POST,"unread",true)));
+                final String first="a".repeat(64),second="b".repeat(64);
+                if(method.equals("POST")){
+                    assertEquals("fixture-token",token);assertEquals(1,payload.length());assertFalse(payload.has("through"));
+                    lastReceipt=payload.getString("readToken");receiptWrites++;assertTrue(java.util.Arrays.asList(first,second).contains(lastReceipt));readReceipts.add(lastReceipt);return GiverApi.json("ok",true,"unread",1);
+                }
+                assertEquals("GET",method);
+                return GiverApi.json("items",new JSONArray()
+                    .put(GiverApi.json("kind","reaction","handle","testactor","actorProfile",actor().put("followStatus","accepted"),"postId",POST,"unread",!readReceipts.contains(first),"readToken",first))
+                    .put(GiverApi.json("kind","mention","postId",ORIGINAL,"unread",!readReceipts.contains(second),"readToken",second))
+                    .put(GiverApi.json("kind","approval","moderationType","gif","unread",false))
+                    .put(GiverApi.json("kind","review_needed","moderationType","meme","unread",true,"readToken","c".repeat(64))));
+            }
             if(path.equals("/api/users/testactor/relate")&&method.equals("POST")){
                 assertEquals("fixture-token",token);String action=payload.getString("action");if(action.equals("mute")||action.equals("unmute")){muted=action.equals("mute");radar=false;return GiverApi.json("muted",muted);}if(action.equals("block")){blocked=true;return GiverApi.json("blocked",true);}if(action.equals("follow")){assertEquals(ACTOR,payload.getString("notificationActorId"));assertFalse(followed);followed=true;return GiverApi.json("status","accepted");}assertTrue(action.equals("radar-on")||action.equals("radar-off"));radar=action.equals("radar-on");return GiverApi.json("radar",radar);
             }
@@ -289,6 +318,15 @@ public class NativeFlowTest {
             uploaded=image;avatarId=ORIGINAL;return GiverApi.json("avatarId",avatarId,"metadataStripped",true);
         }
 
+        @Override public JSONObject uploadPrivateGIF(byte[] original,String token)throws Exception{
+            assertTrue(gifFixture);assertEquals("fixture-token",token);assertArrayEquals(syntheticGIF(),original);gifUploads++;
+            return GiverApi.json("id",multiId(71),"reviewStatus","pending");
+        }
+        @Override public byte[] communityGIFBytes(String id,String postId)throws Exception{
+            assertTrue(gifFixture);assertTrue(Contract.validId(id));assertTrue(Contract.validId(postId));
+            assertTrue((id.equals(multiId(71))&&postId.equals(multiId(72)))||(id.equals(multiId(73))&&postId.equals(POST)));
+            gifReads.add(id);return syntheticAnimatedWebP();
+        }
         @Override public JSONObject uploadPostPhoto(byte[] image,String token)throws Exception{
             assertTrue(photoFixture);assertEquals("fixture-token",token);photoUploadCalls++;
             if(failSecondPhotoOnce&&photoUploadCalls==2){failSecondPhotoOnce=false;throw new GiverApi.Failure(429,"Synthetic second photo retry");}
@@ -1027,6 +1065,44 @@ public class NativeFlowTest {
             java.lang.reflect.Method callback=MainActivity.class.getDeclaredMethod("onPostPhotosPicked",java.util.List.class);callback.setAccessible(true);callback.invoke(a,uris);
         }catch(Exception e){throw new AssertionError(e);}});
     }
+    private static byte[] syntheticGIF(){return java.util.Base64.getDecoder().decode("R0lGODlhEAAQAIEAAP8AAAAAAAAAAAAAACH/C05FVFNDQVBFMi4wAwEAAAAh+QQAKAAAACwAAAAAEAAQAAAIHQABCBxIsKDBgwgTKlzIsKHDhxAjSpxIsaLFgQEBACH5BAEoAAEALAAAAAAQABAAgQAA/wAAAAAAAAAAAAgdAAEIHEiwoMGDCBMqXMiwocOHECNKnEixosWBAQEAOw==");}
+    private static byte[] syntheticAnimatedWebP(){return java.util.Base64.getDecoder().decode("UklGRsQAAABXRUJQVlA4WAoAAAACAAAADwAADwAAQU5JTQYAAAAAAAAAAABBTk1GSgAAAAAAAAAAAA8AAA8AAJABAAJWUDggMgAAADABAJ0BKhAAEAABQCYloAADcAD+8ut///mwP/bz/wR6Af//0uD//pcH//S4P/SkAAAAQU5NRkYAAAAAAAAAAAAPAAAPAACQAQAAVlA4IC4AAAA0AQCdASoQABAAAAAmJaAAA3AA/vtV4///S4P/+lwf/9Lg/9Lg//rV5Vesq6AA");}
+    @Test public void nativeOriginalGifPickerUploadKeepsAnimationAndPrivateReview()throws Exception{
+        Fixture fixture=new Fixture();fixture.gifFixture=true;fixture.failGIFPublishOnce=true;
+        android.content.Context context=InstrumentationRegistry.getInstrumentation().getTargetContext();
+        android.content.ContentValues values=new android.content.ContentValues();values.put(android.provider.MediaStore.Images.Media.DISPLAY_NAME,"synthetic-"+System.nanoTime()+".gif");values.put(android.provider.MediaStore.Images.Media.MIME_TYPE,"image/gif");
+        android.net.Uri uri=context.getContentResolver().insert(android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI,values);assertNotNull(uri);
+        try(java.io.OutputStream out=context.getContentResolver().openOutputStream(uri)){assertNotNull(out);out.write(syntheticGIF());}
+        try(ActivityScenario<MainActivity> scenario=ActivityScenario.launch(MainActivity.class)){
+            scenario.onActivity(a->{try{Field f=MainActivity.class.getDeclaredField("api");f.setAccessible(true);f.set(a,new GiverApi(fixture));}catch(Exception e){throw new AssertionError(e);}});
+            edit(scenario,"Handle or email","testviewer");edit(scenario,"Password","synthetic password");click(scenario,"Sign in");awaitText(scenario,"Synthetic Canadian post");
+            deliverPostPickerResult(scenario,java.util.Collections.singletonList(uri));
+            if(android.os.Build.VERSION.SDK_INT<28){awaitText(scenario,"Use Giv’er in your browser for animated GIFs on this Android version.");assertEquals(0,fixture.gifUploads);return;}
+            awaitText(scenario,"GIF attachment");assertEquals(0,fixture.gifUploads);
+            clickInDraft(scenario,"What’s the word, eh?","Full Send");awaitText(scenario,"Choose one GIF with no other attachments and confirm your sharing rights.");assertEquals(0,fixture.gifUploads);
+            click(scenario,"I made this GIF or have permission to share it.");
+            clickInDraft(scenario,"What’s the word, eh?","Full Send");awaitText(scenario,"Synthetic GIF post unavailable. Retry.");assertEquals(1,fixture.gifUploads);
+            clickInDraft(scenario,"What’s the word, eh?","Full Send");awaitText(scenario,"Synthetic GIF post");assertEquals(1,fixture.gifUploads);assertEquals(multiId(71),fixture.submitted.optString("communityGifId"));
+            scrollPostIntoView(scenario,multiId(72));assertFalse(fixture.gifReads.contains(multiId(71)));
+            clickPostControl(scenario,multiId(72),"Play GIF");awaitPhotoDrawable(scenario,multiId(72),"GIF attachment");
+            assertTrue(fixture.gifReads.contains(multiId(71)));clickPostControl(scenario,multiId(72),"Stop GIF");
+            scenario.onActivity(a->assertFalse(photoDrawable(postView(a,multiId(72)),"GIF attachment")));
+            scrollPostIntoView(scenario,multiId(74));scenario.onActivity(a->assertNull(findClickable(postView(a,multiId(74)),"Play GIF")));
+            assertFalse(fixture.gifReads.contains(multiId(75)));assertFalse(fixture.gifReads.contains(multiId(77)));
+        }finally{context.getContentResolver().delete(uri,null,null);}
+    }
+    @Test public void openingOneAlertMarksOnlyItsReceiptAndHidesUnauthorizedReview()throws Exception{
+        Fixture fixture=new Fixture();fixture.alertReceiptFixture=true;
+        try(ActivityScenario<MainActivity> scenario=ActivityScenario.launch(MainActivity.class)){
+            scenario.onActivity(a->{try{Field f=MainActivity.class.getDeclaredField("api");f.setAccessible(true);f.set(a,new GiverApi(fixture));}catch(Exception e){throw new AssertionError(e);}});
+            edit(scenario,"Handle or email","testviewer");edit(scenario,"Password","synthetic password");click(scenario,"Sign in");awaitText(scenario,"Synthetic Canadian post");
+            click(scenario,"Alerts");awaitText(scenario,"● reacted to your post");awaitText(scenario,"● mentioned you");awaitText(scenario,"Your GIF was approved");
+            scenario.onActivity(a->assertNull(findClickable(a.getWindow().getDecorView(),"Open review")));
+            assertEquals(0,fixture.receiptWrites);click(scenario,"View profile of Test actor @testactor");awaitText(scenario,"@testactor");
+            assertEquals(1,fixture.receiptWrites);assertEquals("a".repeat(64),fixture.lastReceipt);assertFalse(fixture.readReceipts.contains("b".repeat(64)));
+            click(scenario,"Alerts");awaitText(scenario,"reacted to your post");awaitText(scenario,"● mentioned you");assertEquals(1,fixture.receiptWrites);
+        }
+    }
     private void scrollPostIntoView(ActivityScenario<MainActivity> scenario,String id){
         scenario.onActivity(a->{android.widget.ScrollView scroll=scrollOf(a);View v=postView(a,id);assertNotNull(id,v);scroll.scrollTo(0,Math.max(0,scroll.getScrollY()+postOffset(a,id)));});
     }
@@ -1155,7 +1231,7 @@ public class NativeFlowTest {
             edit(scenario,"Handle or email","testviewer");edit(scenario,"Password","synthetic password");click(scenario,"Sign in");awaitText(scenario,"Synthetic Canadian post");
             assertTrue(fixture.videoHeads.isEmpty());assertTrue(fixture.videoRanges.isEmpty());
             deliverVideoResult(scenario,selected);awaitText(scenario,"Video selected · 2 s · 320×180");
-            scenario.onActivity(a->{View choose=findClickable(a.getWindow().getDecorView(),"Choose photos (up to 4)");assertNotNull(choose);assertFalse(choose.isEnabled());});
+            scenario.onActivity(a->{View choose=findClickable(a.getWindow().getDecorView(),"Choose photos or a GIF");assertNotNull(choose);assertFalse(choose.isEnabled());});
             assertEquals(0,fixture.videoUploads);click(scenario,"Full Send");awaitText(scenario,"Synthetic post unavailable. Retry.");assertEquals(1,fixture.videoUploads);assertNull(fixture.submitted);
             click(scenario,"Full Send");for(int i=0;i<60&&fixture.submitted==null;i++)Thread.sleep(100);assertNotNull(fixture.submitted);assertEquals(multiId(60),fixture.submitted.optString("mediaId"));assertEquals("",fixture.submitted.optString("body"));assertFalse(fixture.submitted.has("photoIds"));assertEquals(1,fixture.videoUploads);
             awaitText(scenario,"Synthetic Canadian post");scrollPostIntoView(scenario,multiId(50));assertTrue(fixture.videoHeads.isEmpty());
