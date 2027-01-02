@@ -353,7 +353,7 @@ struct PostReactionSnapshot: Equatable {
     func toggled(_ choice: PostReaction) -> String? { selection == choice.rawValue ? nil : choice.rawValue }
 }
 // First-party community attachments are not GIPHY IDs or ordinary media.
-enum CommunityAssetKind: String, Equatable, Sendable {
+enum CommunityAssetKind: String, CaseIterable, Hashable, Sendable {
     case gif, meme
     var label: String { self == .gif ? "GIF" : "meme" }
     var maximumDimension: Int { self == .gif ? 320 : 640 }
@@ -368,6 +368,38 @@ struct CommunityPostAsset: Decodable, Equatable, Sendable {
         (type == .gif ? (kind == nil || kind == "gif") : kind == "meme")
     }
     var fingerprint: [String?] { [id,title,status,String(width),String(height),uploadedBy,kind] }
+}
+// The search endpoint returns approved, publicly listed assets only, with
+// no review status or original bytes. Do not treat general own-library rows
+// or user-supplied URLs as selectable search results.
+struct CommunityBrowseAttachment: Equatable, Sendable, Identifiable {
+    let asset: CommunityPostAsset
+    let kind: CommunityAssetKind
+    let accountID:String
+    var id: String { asset.id }
+    var valid: Bool { UUID(uuidString:accountID) != nil && asset.status == "approved" && asset.valid(for:kind) }
+    func authorizedPath(base: URL) -> URL? {
+        guard valid else { return nil }
+        var parts=URLComponents(url:base,resolvingAgainstBaseURL:false)
+        parts?.path="/api/community-gifs/" + asset.id
+        parts?.queryItems=[.init(name:"browse",value:"1"),.init(name:"kind",value:kind.rawValue)]
+        return parts?.url
+    }
+}
+private struct CommunitySearchItem: Decodable, Sendable {
+    let id, title: String
+    let width, height: Int
+    let uploadedBy, kind, status: String?
+    func approved(for requested:CommunityAssetKind,accountID:String) -> CommunityBrowseAttachment? {
+        // v96's search response omits status. An explicitly non-approved
+        // future status must fail closed rather than being normalized.
+        guard status == nil || status == "approved", !title.isEmpty,
+              title.unicodeScalars.count <= 45,
+              uploadedBy == nil || uploadedBy?.range(of:"^[a-z0-9._]{3,20}$",options:.regularExpression) != nil else { return nil }
+        let asset=CommunityPostAsset(id:id,title:title,status:"approved",width:width,height:height,uploadedBy:uploadedBy,kind:kind)
+        let result=CommunityBrowseAttachment(asset:asset,kind:requested,accountID:accountID)
+        return result.valid ? result : nil
+    }
 }
 struct CommunityPostAttachment: Equatable, Sendable {
     let asset: CommunityPostAsset
@@ -1207,12 +1239,27 @@ private final class NoRedirects: NSObject, URLSessionTaskDelegate, Sendable {
         return result.cabin
     }
     func publish(_ body: String, replyControl: String? = nil, mediaId: String? = nil,
-                 replyToId: String? = nil, quoteOfId: String? = nil, giphyId: String? = nil, photoIds: [String]? = nil, cabinId: String? = nil, confirmPii: Bool = false, communityGifId: String? = nil) async throws {
+                 replyToId: String? = nil, quoteOfId: String? = nil, giphyId: String? = nil, photoIds: [String]? = nil, cabinId: String? = nil, confirmPii: Bool = false, communityGifId: String? = nil, communityMemeId: String? = nil, communityOwnerID:String? = nil) async throws {
         let body = try protectedPublicText(body)
         if let problem = PostBodyLength.problem(body) { throw APIError(status: 400, message: problem) }
         guard giphyId == nil else { throw APIError(status: 400, message: "External GIF attachments are not available in the native app.") }
         if let cabinId {
             guard Cabin.validID(cabinId), replyToId == nil else { throw APIError(status: 400, message: "Choose a valid Cabin for a new post.") }
+        }
+        if communityGifId != nil || communityMemeId != nil {
+            guard mediaId == nil, photoIds == nil, giphyId == nil,
+                  communityGifId == nil || communityMemeId == nil else {
+                throw APIError(status: 400, message: "Choose one GIF or meme with no other attachments.")
+            }
+            if let id=communityGifId ?? communityMemeId { try validateID(id) }
+        }
+        if let account=communityOwnerID {
+            guard communityGifId != nil || communityMemeId != nil else { throw URLError(.badURL) }
+            if csrf == nil { _ = try await viewer() }
+            guard viewerID == account, viewerAgeAccess == nil || viewerAgeAccess == .normal else {
+                throw APIError(status:403,message:"Your account changed. Select the community media again.")
+            }
+            try Task.checkCancellation()
         }
         if let photoIds {
             guard (1...4).contains(photoIds.count), Set(photoIds.map { $0.lowercased() }).count == photoIds.count, mediaId == nil, giphyId == nil else {
@@ -1223,18 +1270,14 @@ private final class NoRedirects: NSObject, URLSessionTaskDelegate, Sendable {
             let capability: GalleryCapability = try await read("/api/me")
             guard capability.photoGallery == true else { throw APIError(status: 503, message: "Multiple photos aren't available yet. Try one photo.") }
         }
-        if let communityGifId {
-            guard mediaId == nil, photoIds == nil, giphyId == nil else { throw APIError(status: 400, message: "Choose one GIF with no other attachments.") }
-            try validateID(communityGifId)
-        }
         struct Input: Encodable {
             let body: String
             let replyControl, mediaId, replyToId, quoteOfId, giphyId: String?
             let photoIds: [String]?
             let confirmPii: Bool?
-            let communityGifId: String?
+            let communityGifId, communityMemeId: String?
         }
-        let payload = Input(body: body, replyControl: replyControl, mediaId: mediaId, replyToId: replyToId, quoteOfId: quoteOfId, giphyId: giphyId, photoIds: photoIds, confirmPii:confirmPii ? true : nil, communityGifId:communityGifId)
+        let payload = Input(body: body, replyControl: replyControl, mediaId: mediaId, replyToId: replyToId, quoteOfId: quoteOfId, giphyId: giphyId, photoIds: photoIds, confirmPii:confirmPii ? true : nil, communityGifId:communityGifId,communityMemeId:communityMemeId)
         if let cabinId {
             // No fallback to the regular composer if the server is older.
             if csrf == nil { _ = try await viewer() }
@@ -1521,6 +1564,45 @@ private final class NoRedirects: NSObject, URLSessionTaskDelegate, Sendable {
             throw URLError(.badURL)
         }
         return try await authenticatedImageData(url:url, community:false)
+    }
+    // Explicit member-initiated search. The server authorizes and filters by
+    // review, public account, block/mute, keywords, kind and current safety hold.
+    func searchCommunityAssets(_ query:String, kind:CommunityAssetKind, accountID:String) async throws -> [CommunityBrowseAttachment] {
+        let term=query.precomposedStringWithCanonicalMapping.trimmingCharacters(in:.whitespacesAndNewlines)
+        guard term.unicodeScalars.count <= 45, term.isEmpty || term.range(of:"^[\\p{L}\\p{M} ]+$",options:.regularExpression) != nil else {
+            throw APIError(status:400,message:"Use a short search term with letters and spaces.")
+        }
+        if csrf == nil { _ = try await viewer() }
+        guard viewerID == accountID, viewerAgeAccess == nil || viewerAgeAccess == .normal else {
+            throw APIError(status:403,message:"Your account changed. Open the community picker again.")
+        }
+        try Task.checkCancellation()
+        let generation=sessionGeneration
+        struct Search: Encodable { let q,kind:String }
+        struct Results: Decodable,Sendable { let items:[CommunitySearchItem] }
+        let response:Results = try await write("/api/community-gifs",Search(q:term,kind:kind.rawValue))
+        guard generation == sessionGeneration,viewerID == accountID,!Task.isCancelled else { throw CancellationError() }
+        guard response.items.count <= 12 else { throw URLError(.cannotDecodeContentData) }
+        var seen=Set<String>()
+        return response.items.compactMap { item in
+            guard let result=item.approved(for:kind,accountID:accountID), seen.insert(result.id.lowercased()).inserted else { return nil }
+            return result
+        }
+    }
+    func communityBrowseData(_ item:CommunityBrowseAttachment) async throws -> Data {
+        guard viewerID == item.accountID, viewerAgeAccess == nil || viewerAgeAccess == .normal,
+              let url=item.authorizedPath(base:base), url.scheme == base.scheme,
+              url.host == base.host, url.port == base.port else { throw URLError(.badURL) }
+        return try await authenticatedImageData(url:url,community:true)
+    }
+    func reportCommunityBrowseAsset(_ item:CommunityBrowseAttachment,category:String) async throws {
+        guard item.valid, category == "child_safety" || ReportCategory(rawValue:category) != nil else { throw URLError(.badURL) }
+        if csrf == nil { _ = try await viewer() }
+        guard viewerID == item.accountID, viewerAgeAccess == nil || viewerAgeAccess == .normal else { throw CancellationError() }
+        let generation=sessionGeneration
+        let reply:Reply=try await write("/api/reports",["targetType":"community_gif","gifId":item.id,"kind":item.kind.rawValue,"category":category])
+        guard generation == sessionGeneration,viewerID == item.accountID,!Task.isCancelled else { throw CancellationError() }
+        guard reply.ok == true else { throw URLError(.badServerResponse) }
     }
     func communityAssetData(_ attachment:CommunityPostAttachment) async throws -> Data {
         guard let url=attachment.authorizedPath(base:base), url.scheme == base.scheme,

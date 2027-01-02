@@ -44,10 +44,31 @@ private actor CommunityWebPFrames {
         return (detached,delay.isFinite ? min(1,max(0.04,delay)) : 0.1)
     }
 }
+private enum NativeCommunitySource {
+    case post(CommunityPostAttachment), library(CommunityBrowseAttachment)
+    var asset:CommunityPostAsset { switch self { case .post(let value):return value.asset; case .library(let value):return value.asset } }
+    var kind:CommunityAssetKind { switch self { case .post(let value):return value.kind; case .library(let value):return value.kind } }
+    var approved:Bool { asset.status == "approved" }
+    @MainActor func data(api:GiverAPI) async throws -> Data {
+        switch self { case .post(let value):return try await api.communityAssetData(value)
+        case .library(let value):return try await api.communityBrowseData(value) }
+    }
+    @MainActor func report(api:GiverAPI,category:String) async throws {
+        switch self { case .post(let value):try await api.reportCommunityAsset(value,category:category)
+        case .library(let value):try await api.reportCommunityBrowseAsset(value,category:category) }
+    }
+}
 struct NativeCommunityAttachment: View {
     let api: GiverAPI
-    let attachment: CommunityPostAttachment
+    private let attachment: NativeCommunitySource
     let allowAutomatic: Bool
+    private let onReported: () -> Void
+    init(api:GiverAPI,attachment:CommunityPostAttachment,allowAutomatic:Bool) {
+        self.api=api; self.attachment = .post(attachment); self.allowAutomatic=allowAutomatic; self.onReported={}
+    }
+    init(api:GiverAPI,libraryAsset:CommunityBrowseAttachment,onReported:@escaping ()->Void) {
+        self.api=api; self.attachment = .library(libraryAsset); self.allowAutomatic=true; self.onReported=onReported
+    }
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var phase
     @State private var visible=false
@@ -67,7 +88,7 @@ struct NativeCommunityAttachment: View {
         #if DEBUG
         // The two isolated preview test modes deliberately represent the two
         // motion settings, regardless of the CI host's accessibility preset.
-        if ProcessInfo.processInfo.arguments.contains("--giver-preview-community-media") {
+        if ProcessInfo.processInfo.arguments.contains("--giver-preview-community-media") || ProcessInfo.processInfo.arguments.contains("--giver-preview-community-picker") {
             return ProcessInfo.processInfo.arguments.contains("--giver-preview-community-reduced-motion")
         }
         #endif
@@ -84,7 +105,7 @@ struct NativeCommunityAttachment: View {
     private var label:String { attachment.asset.title.isEmpty ? "Community " + attachment.kind.label : attachment.asset.title }
     private var accessiblePlayback:String {
         #if DEBUG
-        if ProcessInfo.processInfo.arguments.contains("--giver-preview-community-media") {
+        if ProcessInfo.processInfo.arguments.contains("--giver-preview-community-media") || ProcessInfo.processInfo.arguments.contains("--giver-preview-community-picker") {
             return playing ? "Playing frame \(frameIndex) of \(frameCount)" : "Still frame \(frameIndex) of \(frameCount)"
         }
         #endif
@@ -147,7 +168,7 @@ struct NativeCommunityAttachment: View {
         .onChange(of:effectiveReduceMotion) { _,value in choice=nil; if value { image=stillImage; frameIndex=0 } }
         .sheet(isPresented:$reporting) {
             CommunityAssetReportScreen(api:api,attachment:attachment) {
-                reported=true; reset()
+                reported=true; reset(); onReported()
             }
         }
     }
@@ -166,7 +187,7 @@ struct NativeCommunityAttachment: View {
         guard canLoad, decoder == nil, !failed else { return }
         let id=requestID
         do {
-            let data=try await api.communityAssetData(attachment)
+            let data=try await attachment.data(api:api)
             guard !Task.isCancelled,canLoad,requestID == id else { return }
             guard let decoded=CommunityWebPFrames(data:data,kind:attachment.kind),
                   let first=await decoded.frame(at:0) else { throw URLError(.cannotDecodeContentData) }
@@ -196,7 +217,7 @@ struct NativeCommunityAttachment: View {
 }
 private struct CommunityAssetReportScreen: View {
     let api:GiverAPI
-    let attachment:CommunityPostAttachment
+    let attachment:NativeCommunitySource
     let onReported:()->Void
     @Environment(\.dismiss) private var dismiss
     @State private var category=""
@@ -222,12 +243,98 @@ private struct CommunityAssetReportScreen: View {
                             waiting=true; error=nil
                             Task {
                                 defer { waiting=false }
-                                do { try await api.reportCommunityAsset(attachment,category:category); onReported(); dismiss() }
+                                do { try await attachment.report(api:api,category:category); onReported(); dismiss() }
                                 catch { self.error=error.localizedDescription }
                             }
                         }.disabled(category.isEmpty || waiting)
                     }
                 }.interactiveDismissDisabled(waiting)
+        }
+    }
+}
+
+// Only approved first-party community media. No provider, external browser,
+// original file download, automatic upload, or background search.
+struct NativeCommunityPicker: View {
+    @ObservedObject var model:AppModel
+    let accountID:String
+    let onAttach:(CommunityBrowseAttachment)->Void
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var phase
+    @State private var kind:CommunityAssetKind = .gif
+    @State private var query=""
+    @FocusState private var searchFocused:Bool
+    @State private var submittedQuery=""
+    @State private var requestID=UUID()
+    @State private var items:[CommunityBrowseAttachment]=[]
+    @State private var reportedIDs=Set<String>()
+    @State private var loading=true
+    @State private var error:String?
+    private struct SearchRequest:Equatable { let kind:CommunityAssetKind; let term:String; let id:UUID }
+    private var request:SearchRequest { .init(kind:kind,term:submittedQuery,id:requestID) }
+    private var eligible:Bool { model.member?.id == accountID && model.member?.agePolicy?.restricted != true }
+    var body:some View {
+        NavigationStack {
+            VStack(spacing:12) {
+                Picker("Community media",selection:$kind) {
+                    Text("GIFs").tag(CommunityAssetKind.gif)
+                    Text("Memes").tag(CommunityAssetKind.meme)
+                }.pickerStyle(.segmented).accessibilityIdentifier("community-picker-kind")
+                HStack {
+                    TextField("Search community media",text:$query)
+                        .textFieldStyle(.roundedBorder).submitLabel(.search).focused($searchFocused)
+                        .accessibilityIdentifier("community-picker-query")
+                        .onSubmit(search)
+                    Button("Search",action:search).accessibilityIdentifier("community-picker-search")
+                        .disabled(query.unicodeScalars.count > 45 || !eligible)
+                }
+                ScrollView {
+                    LazyVStack(alignment:.leading,spacing:16) {
+                        if loading { ProgressView("Loading community media…") }
+                        else if let error { Text(error).foregroundStyle(GiverColors.muted).accessibilityIdentifier("community-picker-error") }
+                        else if items.isEmpty { Text("No approved community media found.").foregroundStyle(GiverColors.muted) }
+                        if eligible && !loading {
+                            ForEach(items.filter { $0.kind == kind }) { item in
+                                VStack(alignment:.leading,spacing:8) {
+                                    Text(item.asset.title).font(.headline)
+                                    NativeCommunityAttachment(api:model.api,libraryAsset:item) { _ = reportedIDs.insert(item.id) }
+                                    if !reportedIDs.contains(item.id) { Button {
+                                        guard eligible, phase == .active, item.kind == kind, item.valid,
+                                              items.contains(item), !reportedIDs.contains(item.id), !loading else { return }
+                                        onAttach(item); dismiss()
+                                    } label: {
+                                        Text("Attach " + item.asset.title).frame(maxWidth:.infinity,minHeight:44)
+                                            .contentShape(Rectangle())
+                                    }.buttonStyle(.borderedProminent).tint(GiverColors.accent)
+                                        .accessibilityIdentifier("attach-community-" + item.id) }
+                                }.padding(12).background(GiverColors.panel,in:RoundedRectangle(cornerRadius:12))
+                            }
+                        }
+                    }
+                }
+            }.padding(16).background(GiverColors.bg)
+                .navigationTitle("Community GIFs and memes").navigationBarTitleDisplayMode(.inline)
+                .toolbar { ToolbarItem(placement:.cancellationAction) { Button("Close") { dismiss() } } }
+        }
+        .task(id:request) { await load(request) }
+        .onChange(of:kind) { _,_ in searchFocused=false }
+        .onChange(of:model.member?.id) { _,_ in if !eligible { items=[];dismiss() } }
+        .onChange(of:model.member?.agePolicy?.access) { _,_ in if !eligible { items=[];dismiss() } }
+    }
+    private func search() {
+        guard eligible, query.unicodeScalars.count <= 45 else { return }
+        searchFocused=false;items=[]; loading=true; error=nil; submittedQuery=query; requestID=UUID()
+    }
+    private func load(_ value:SearchRequest) async {
+        items=[]; loading=true; error=nil
+        guard eligible else { loading=false; return }
+        do {
+            let results=try await model.api.searchCommunityAssets(value.term,kind:value.kind,accountID:accountID)
+            guard !Task.isCancelled,eligible,value == request else { return }
+            items=results.filter { !reportedIDs.contains($0.id) }; loading=false
+        } catch {
+            guard !Task.isCancelled,eligible,value == request else { return }
+            items=[]; loading=false; self.error=error.localizedDescription
         }
     }
 }

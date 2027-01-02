@@ -2079,6 +2079,7 @@ final class ComposeDraft: ObservableObject {
     @Published var uploadedPhotos: [String] = []
     @Published var videoData: Data? = nil
     @Published var rawGIF: NativeComposerGIFDraft? = nil
+    @Published var communityAsset: CommunityBrowseAttachment? = nil
     @Published var uploaded: String? = nil
     @Published var replyControl: String = "everyone"
     var configured = false
@@ -2094,6 +2095,7 @@ final class ComposeDraft: ObservableObject {
         uploadedPhotos = []
         videoData = nil
         rawGIF = nil
+        communityAsset = nil
         uploaded = nil
         replyControl = "everyone"
         configured = false; preparedPhotoItems = nil; preparedVideoItem = nil
@@ -2184,6 +2186,12 @@ struct ComposeScreen: View {
         get { retainsDraft ? draftStorage.rawGIF : localRawGIF }
         nonmutating set { if retainsDraft { draftStorage.rawGIF = newValue } else { localRawGIF = newValue } }
     }
+    @State private var localCommunityAsset: CommunityBrowseAttachment? = nil
+    private var communityAsset: CommunityBrowseAttachment? {
+        get { retainsDraft ? draftStorage.communityAsset : localCommunityAsset }
+        nonmutating set { if retainsDraft { draftStorage.communityAsset = newValue } else { localCommunityAsset = newValue } }
+    }
+    @State private var showCommunityPicker = false
     @State private var showPhotoPicker = false
     @State private var showVideoPicker = false
     @State private var localUploaded: String? = nil
@@ -2231,14 +2239,27 @@ struct ComposeScreen: View {
             }
             #endif
         }
+        .sheet(isPresented:$showCommunityPicker) {
+            if let account=model.member?.id {
+                NativeCommunityPicker(model:model,accountID:account) { item in
+                    guard model.member?.id == account,model.member?.agePolicy?.restricted != true,
+                          !waiting,!preparingMedia,item.valid,item.accountID == account,rawGIF == nil,photoItems.isEmpty,photoData.isEmpty,videoItem == nil,videoData == nil else { return }
+                    communityAsset=item; clearPiiConfirmation(); errorText=nil
+                }
+            }
+        }
         .photosPicker(isPresented: $showPhotoPicker, selection: photoItemsBinding, maxSelectionCount: 4, selectionBehavior: .ordered, matching: .images, preferredItemEncoding: .current)
         .photosPicker(isPresented: $showVideoPicker, selection: videoItemBinding, matching: .videos)
         .onChange(of:bodyText) { _,_ in clearPiiConfirmation() }
         .onChange(of:replyControl) { _,_ in clearPiiConfirmation() }
         .onChange(of:photoItems) { _,_ in clearPiiConfirmation() }
         .onChange(of:videoItem) { _,_ in clearPiiConfirmation() }
-        .onChange(of:model.member?.id) { _,_ in clearPiiConfirmation() }
-        .onChange(of:model.member?.agePolicy?.access) { _,_ in clearPiiConfirmation() }
+        .onChange(of:model.member?.id) { _,_ in communityAsset=nil; showCommunityPicker=false; clearPiiConfirmation() }
+        .onChange(of:model.member?.agePolicy?.access) { _,_ in
+            if model.member?.agePolicy?.restricted == true { communityAsset=nil; showCommunityPicker=false }
+            clearPiiConfirmation()
+        }
+        .onChange(of:communityAsset) { _,_ in clearPiiConfirmation() }
         .task(id: photoItems) { await preparePhotos() }
         .task(id: videoItem) { await prepareVideo() }
         .task(id: mentionQuery) {
@@ -2355,16 +2376,20 @@ struct ComposeScreen: View {
                         .accessibilityAddTraits(rawGIF?.rights == true ? .isSelected : [])
                         .accessibilityIdentifier("composer-gif-rights")
                     }
-                    if !photoItems.isEmpty || !photoData.isEmpty || videoData != nil || rawGIF != nil {
+                    if let item=communityAsset {
+                        Label("Attached: " + item.asset.title,systemImage:"photo.stack")
+                            .accessibilityIdentifier("composer-community-attachment")
+                    }
+                    if !photoItems.isEmpty || !photoData.isEmpty || videoData != nil || rawGIF != nil || communityAsset != nil {
                         Button("Remove attachment") {
-                            photoItems = []; videoItem = nil; photos = []; photoData = []; uploadedPhotos = []; videoData = nil; uploaded = nil; preparingMedia = false; rawGIF = nil
+                            photoItems = []; videoItem = nil; photos = []; photoData = []; uploadedPhotos = []; videoData = nil; uploaded = nil; preparingMedia = false; rawGIF = nil; communityAsset=nil
                         }
                     }
                     #if DEBUG
                     if ProcessInfo.processInfo.arguments.contains("--giver-preview"),
                        ProcessInfo.processInfo.arguments.contains("--giver-preview-ordinary-gif") {
                         Button("Use synthetic original GIF") {
-                            guard !preparingMedia, rawGIF == nil, photoItems.isEmpty, videoItem == nil else { return }
+                            guard !preparingMedia, rawGIF == nil, communityAsset == nil, photoItems.isEmpty, videoItem == nil else { return }
                             rawGIF = NativeComposerGIFDraft(data:NativeOriginalGIFFixture.data)
                             clearPiiConfirmation()
                         }.accessibilityIdentifier("fixture-select-original-gif")
@@ -2389,7 +2414,7 @@ struct ComposeScreen: View {
                         Spacer(minLength: 0)
                         Button { submit() } label: { GiverPill(title: waiting ? "Posting…" : "Full Send", selected: true) }
                             .accessibilityIdentifier("publish-public-draft")
-                            .disabled(waiting || preparingMedia || privateShareBlocked || rawGIF?.rights == false || (!photoItems.isEmpty && rawGIF == nil && photoData.count != photoItems.count) || (bodyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && photoData.isEmpty && videoData == nil && rawGIF == nil && quoteOfId == nil))
+                            .disabled(waiting || preparingMedia || privateShareBlocked || rawGIF?.rights == false || (!photoItems.isEmpty && rawGIF == nil && photoData.count != photoItems.count) || (bodyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && photoData.isEmpty && videoData == nil && rawGIF == nil && communityAsset == nil && quoteOfId == nil))
                     }
         }.padding(inlineCancel == nil ? 18 : 10).disabled(waiting)
             .background(GiverColors.bg, in: RoundedRectangle(cornerRadius: 12))
@@ -2416,16 +2441,22 @@ struct ComposeScreen: View {
                     .frame(minHeight: 44)
             }
             .accessibilityIdentifier("composer-add-media")
-            .disabled(preparingMedia || rawGIF != nil)
+            .disabled(preparingMedia || rawGIF != nil || communityAsset != nil)
             Menu {
                 Button("Choose my GIF") { showPhotoPicker = true }
                     .accessibilityIdentifier("composer-select-own-gif")
-                Link("Browse Community GIFs and memes on Giv’er web", destination:URL(string:"https://joingiver.ca/community-gifs")!)
+                Button("Community GIFs and memes") {
+                    if inlineCancel != nil {
+                        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder),to:nil,from:nil,for:nil)
+                    }
+                    showCommunityPicker=true
+                }
+                    .accessibilityIdentifier("composer-select-community-gif")
             } label: {
                 Label("Add GIF", systemImage: "photo.stack").frame(minHeight: 44)
             }
             .accessibilityIdentifier("composer-add-gif")
-            .disabled(preparingMedia || !photoItems.isEmpty || videoItem != nil || rawGIF != nil)
+            .disabled(preparingMedia || !photoItems.isEmpty || videoItem != nil || rawGIF != nil || communityAsset != nil)
         }.font(.subheadline)
     }
     private func preparePhotos() async {
@@ -2510,6 +2541,11 @@ struct ComposeScreen: View {
         guard !waiting, !preparingMedia, let account = model.member?.id, model.member?.agePolicy?.restricted != true else { return }
         guard !confirmPii || confirmationAvailable else { return }
         guard rawGIF?.rights != false else { errorText = "Confirm that you have permission to share this GIF."; return }
+        if let item=communityAsset {
+            guard item.valid,item.accountID == account,rawGIF == nil,photoItems.isEmpty,photoData.isEmpty,uploadedPhotos.isEmpty,videoItem == nil,videoData == nil,uploaded == nil else {
+                errorText="Choose one GIF or meme with no other attachments."; return
+            }
+        }
         let draft = bodyText
         guard !privateShareBlocked else { errorText = PublicShareProtection.warning; return }
         guard PostBodyLength.problem(bodyText) == nil else { return }
@@ -2538,7 +2574,7 @@ struct ComposeScreen: View {
                     uploadedPhotos.append(try await model.api.uploadPhoto(photoData[uploadedPhotos.count]))
                 }
                 if let videoData, uploaded == nil { uploaded = try await model.api.uploadVideo(videoData) }
-                try await model.api.publish(bodyText, replyControl: replyControl, mediaId: uploadedPhotos.count == 1 ? uploadedPhotos[0] : uploaded, replyToId: replyToId, quoteOfId: quoteOfId, photoIds: uploadedPhotos.count > 1 ? uploadedPhotos : nil, cabinId: cabinId,confirmPii:confirmPii,communityGifId:rawGIF?.uploadedID)
+                try await model.api.publish(bodyText, replyControl: replyControl, mediaId: uploadedPhotos.count == 1 ? uploadedPhotos[0] : uploaded, replyToId: replyToId, quoteOfId: quoteOfId, photoIds: uploadedPhotos.count > 1 ? uploadedPhotos : nil, cabinId: cabinId,confirmPii:confirmPii,communityGifId:communityAsset?.kind == .gif ? communityAsset?.id : rawGIF?.uploadedID,communityMemeId:communityAsset?.kind == .meme ? communityAsset?.id : nil,communityOwnerID:communityAsset?.accountID)
                 guard model.member?.id == account, bodyText == draft else { return }
                 clearPiiConfirmation()
                 // Complete state updates before the parent closes the inline
@@ -5139,6 +5175,9 @@ final class GiverPreviewProtocol: URLProtocol, @unchecked Sendable {
     private static var previewOriginalGIFUploaded = false
     private static var previewOriginalGIFPublished = false
     private static var previewOriginalGIFReply = false
+    private static var previewCommunityPicked: String? = nil
+    private static var previewCommunityReply = false
+    private static var previewCommunitySearches = Set<String>()
     private static var previewReaction: String? = ProcessInfo.processInfo.arguments.contains("--giver-preview-reaction-unknown") ? "future-kind" : nil
     private static func reactionFixture(_ post: [String:Any], mutate: Bool = false, selection: String? = nil) -> [String:Any] {
         profileLock.lock(); defer { profileLock.unlock() }
@@ -5179,18 +5218,21 @@ final class GiverPreviewProtocol: URLProtocol, @unchecked Sendable {
         // attempt to revive legacy provider status/key traffic.
         precondition(url.host == "giver-preview.invalid" && !url.path.hasPrefix("/api/giphy/") && !url.path.hasPrefix("/api/youtube/"), "Forbidden native provider network request in fixture")
         let communityPreview=ProcessInfo.processInfo.arguments.contains("--giver-preview-community-media")
+        let communityPickerPreview=ProcessInfo.processInfo.arguments.contains("--giver-preview-community-picker")
         let gifID="00000000-0000-4000-8000-000000000401"
         let memeID="00000000-0000-4000-8000-000000000402"
         let gifPostID="00000000-0000-4000-8000-000000000001"
         let memePostID="00000000-0000-4000-8000-000000000002"
-        if communityPreview,url.path.hasPrefix("/api/community-gifs/") {
+        if (communityPreview || communityPickerPreview),url.path.hasPrefix("/api/community-gifs/") {
             let params=URLComponents(url:url,resolvingAgainstBaseURL:false)?.queryItems ?? []
             let kind=url.lastPathComponent == memeID ? "meme" : "gif"
             let expectedID=kind == "gif" ? gifID : memeID
             let postID=kind == "gif" ? gifPostID : memePostID
+            let contextAllowed = communityPickerPreview ?
+                (params.contains(.init(name:"browse",value:"1")) || params.contains(.init(name:"post",value:"00000000-0000-4000-8000-000000000499"))) :
+                params.contains(.init(name:"post",value:postID))
             let authorized=url.lastPathComponent == expectedID && request.httpMethod == "GET" &&
-                params.count == 2 && params.contains(.init(name:"post",value:postID)) &&
-                params.contains(.init(name:"kind",value:kind)) && request.value(forHTTPHeaderField:"Accept") == "image/webp"
+                params.count == 2 && contextAllowed && params.contains(.init(name:"kind",value:kind)) && request.value(forHTTPHeaderField:"Accept") == "image/webp"
             // Synthetic full-frame red/blue GIF and green PNG normalized by
             // the actual server's sharp WebP settings (900ms/700ms frames).
             let encoded=kind == "gif" ?
@@ -5235,6 +5277,7 @@ final class GiverPreviewProtocol: URLProtocol, @unchecked Sendable {
         let currentDetails = Self.details()
         var owner: [String: Any] = ["id": "demo-owner", "handle": "demo", "displayName": currentDetails.displayName, "founderBadge": true, "avatarColor": "#ad4756", "dmPolicy": "following", "isAdmin":adminPreview]
         owner.merge(Self.privacy()) { _,new in new }
+        if communityPickerPreview { owner["id"]="00000000-0000-4000-8000-000000000005" }
         if ineligiblePreview || declarePreview {
             owner["agePolicy"] = ["enabled": true, "access": ineligiblePreview ? "ineligible" : "declare", "canRedeclare": declarePreview]
             owner["dmPolicy"] = "off"
@@ -5398,6 +5441,32 @@ final class GiverPreviewProtocol: URLProtocol, @unchecked Sendable {
                 let id = "00000000-0000-4000-8000-" + String(format:"%012d", 300 + Self.previewTextReplies.count)
                 status = 201; data = ["post":["id":id,"body":body,"replyToId":first["id"] as? String ?? "","author":owner,"likeCount":0,"replyCount":0,"createdAt":now]]
             }
+        case "/api/community-gifs" where communityPickerPreview && request.httpMethod == "POST":
+            let input=(try? JSONSerialization.jsonObject(with:requestBytes()) as? [String:Any]) ?? [:]
+            let kind=input["kind"] as? String ?? "", term=input["q"] as? String ?? ""
+            let id=kind == "gif" ? gifID : memeID
+            let title=kind == "gif" ? "Synthetic red blue GIF" : "Synthetic green meme"
+            if Set(input.keys) == Set(["q","kind"]), ["gif","meme"].contains(kind), ["","red","green"].contains(term),
+               request.value(forHTTPHeaderField:"X-CSRF-Token") == "fixture-only", request.value(forHTTPHeaderField:"Content-Type") == "application/json" {
+                Self.profileLock.lock(); Self.previewCommunitySearches.insert(kind+":"+term); Self.profileLock.unlock()
+                var valid:[String:Any]=["id":id,"title":title,"width":32,"height":24,"uploadedBy":NSNull(),"tags":[] as [String]]
+                if kind == "meme" { valid["kind"]="meme" }
+                var pending=valid; pending["id"]="00000000-0000-4000-8000-000000000498"; pending["status"]="pending"; pending["title"]="Unapproved fixture"
+                data=["items":[valid,pending]]
+            } else { status=400;data=["error":"Unexpected synthetic community search or original media upload."] }
+        case "/api/media" where communityPickerPreview && request.httpMethod == "POST":
+            status=400;data=["error":"Approved community media must not be uploaded again."]
+        case "/api/posts" where communityPickerPreview && request.httpMethod == "POST":
+            let input=(try? JSONSerialization.jsonObject(with:requestBytes()) as? [String:Any]) ?? [:]
+            let reply=input["replyToId"] as? String
+            Self.profileLock.lock(); defer { Self.profileLock.unlock() }
+            let expected=reply == nil ? gifID : memeID
+            let correct=reply == nil ? input["communityGifId"] as? String == expected && input["communityMemeId"] == nil && Self.previewCommunitySearches.contains("gif:red") :
+                reply == gifPostID && input["communityMemeId"] as? String == expected && input["communityGifId"] == nil && Self.previewCommunitySearches.contains("meme:")
+            if correct,Self.previewCommunityPicked == nil,input["mediaId"] == nil,input["photoIds"] == nil,input["giphyId"] == nil,request.value(forHTTPHeaderField:"X-CSRF-Token") == "fixture-only" {
+                Self.previewCommunityPicked=expected; Self.previewCommunityReply=reply != nil
+                status=201;data=["ok":true]
+            } else { status=400;data=["error":"Unexpected approved attachment or duplicate synthetic publication."] }
         case "/api/community-gifs" where ProcessInfo.processInfo.arguments.contains("--giver-preview-ordinary-gif") && request.httpMethod == "POST":
             let multipart = requestBytes()
             // Assert original bytes and explicit private semantics; no real provider involved.
@@ -5550,6 +5619,16 @@ final class GiverPreviewProtocol: URLProtocol, @unchecked Sendable {
                 }
                 data = ["posts":fixtureRows]
             }
+            else if communityPickerPreview {
+                Self.profileLock.lock(); let picked=Self.previewCommunityPicked, isReply=Self.previewCommunityReply; Self.profileLock.unlock()
+                var rows=[first,second]
+                if picked == gifID && !isReply {
+                    var post=first; post["id"]="00000000-0000-4000-8000-000000000499"; post["body"]="Approved community GIF published"; post["author"]=owner
+                    post["communityGif"]=["id":gifID,"title":"Synthetic red blue GIF","status":"approved","width":32,"height":24]
+                    rows.insert(post,at:0)
+                }
+                data=["posts":rows]
+            }
             else if args.contains("--giver-preview-ordinary-gif") {
                 Self.profileLock.lock(); let published=Self.previewOriginalGIFPublished, isReply=Self.previewOriginalGIFReply; Self.profileLock.unlock()
                 var fixtureRows=[first,second]
@@ -5564,6 +5643,12 @@ final class GiverPreviewProtocol: URLProtocol, @unchecked Sendable {
             }
             else if args.contains("--giver-preview-media-review") { data = ["posts":[pendingMediaPreview,rejectedMediaPreview]] }
             else { data = ["posts": args.contains("--giver-preview-quote") ? [quotedPreview,redactedPreview] : [first,second]] }
+        case "/api/posts/00000000-0000-4000-8000-000000000001" where communityPickerPreview:
+            Self.profileLock.lock(); let posted=Self.previewCommunityPicked == memeID && Self.previewCommunityReply; Self.profileLock.unlock()
+            var original=first; original["replyCount"]=posted ? 1 : 0
+            var reply=first; reply["id"]="00000000-0000-4000-8000-000000000499"; reply["body"]="Approved community meme reply published"; reply["replyToId"]=first["id"]; reply["author"]=owner
+            reply["communityMeme"]=["id":memeID,"title":"Synthetic green meme","status":"approved","kind":"meme","width":32,"height":24]
+            data=["post":original,"parent":NSNull(),"replies":posted ? [reply] : []]
         case "/api/posts/00000000-0000-4000-8000-000000000001" where communityPreview:
             data = ["post":first,"parent":NSNull(),"replies":[second]]
         case "/api/posts/00000000-0000-4000-8000-000000000001" where ProcessInfo.processInfo.arguments.contains("--giver-preview-ordinary-gif"):
