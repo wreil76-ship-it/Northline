@@ -21,12 +21,11 @@
 }
 .menuTrigger:hover, .menuTrigger[aria-expanded="true"] { background: var(--bg-soft); color: var(--text); }
 .menu {
-  position: absolute; z-index: 20; inset-inline-end: 0; top: calc(100% + 4px);
+  position: fixed; z-index: 20; top: 0; left: 0;
   width: min(236px, calc(100vw - 36px)); padding: 4px; border: 1px solid var(--line);
   border-radius: 12px; background: var(--bg-elev); box-shadow: var(--shadow);
-  overflow-y: auto; overscroll-behavior: contain;
+  overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch;
 }
-.menu[data-above="true"] { top: auto; bottom: calc(100% + 4px); }
 .menu[hidden] { display: none; }
 .menu button {
   display: flex; gap: 8px; align-items: center; text-align: start; width: 100%; min-height: 44px;
