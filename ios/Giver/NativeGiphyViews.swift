@@ -323,8 +323,12 @@ struct NativeCommunityAttachment: View {
                 })
                 HStack(spacing:12) {
                     if frameCount > 1 && attachment.kind == .gif {
-                        Button(wantsPlayback ? "Pause GIF" : "Play GIF") { choice = !wantsPlayback }
-                            .frame(minHeight:44)
+                        Button { choice = !wantsPlayback } label: {
+                            Text(wantsPlayback ? "Pause GIF" : "Play GIF")
+                                .foregroundStyle(GiverColors.accent)
+                                .frame(minWidth:44,minHeight:44)
+                                .contentShape(Rectangle())
+                        }.buttonStyle(.plain)
                             .accessibilityIdentifier("community-toggle-" + attachment.asset.id)
                     }
                     if let by=attachment.asset.uploadedBy { Text("Uploaded by @" + by).foregroundStyle(GiverColors.muted) }

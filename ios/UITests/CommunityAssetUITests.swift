@@ -77,13 +77,28 @@ final class CommunityAssetUITests:XCTestCase {
         let toggle=app.buttons["community-toggle-"+gif].firstMatch
         XCTAssertTrue(reveal(toggle,in:app),"A two-frame native GIF must provide a playback control")
         XCTAssertEqual(toggle.label,"Pause GIF")
+        XCTAssertGreaterThanOrEqual(toggle.frame.width,44)
+        XCTAssertGreaterThanOrEqual(toggle.frame.height,44)
+        print("SYNTHETIC pause target: frame=\(toggle.frame), hittable=\(toggle.isHittable), value=\(String(describing:first.value))")
         toggle.tap()
         let paused=NSPredicate(format:"label == %@","Play GIF")
-        XCTAssertEqual(XCTWaiter.wait(for:[XCTNSPredicateExpectation(predicate:paused,object:toggle)],timeout:5),.completed)
+        let pauseResult=XCTWaiter.wait(for:[XCTNSPredicateExpectation(predicate:paused,object:toggle)],timeout:5)
+        // Keep the exact Pause state and actual still pixels mandatory. If a
+        // tap lands on the background card or AX remains stale, report which
+        // control/image and conversation screen are present before failing.
+        if pauseResult != .completed {
+            print("SYNTHETIC pause failure: toggle=\(toggle.debugDescription), image=\(first.debugDescription), conversation=\(app.navigationBars["Conversation"].exists)")
+        }
+        XCTAssertEqual(pauseResult,.completed)
         XCTAssertTrue(reveal(first,in:app,up:false,requireHittable:false))
         assertStill(first,expected:.red,context:"Paused GIF")
         XCTAssertTrue(reveal(toggle,in:app))
-        toggle.tap()
+        XCTAssertGreaterThanOrEqual(toggle.frame.width,44)
+        XCTAssertGreaterThanOrEqual(toggle.frame.height,44)
+        XCTAssertEqual(toggle.label,"Play GIF")
+        // Tap near the label's top edge, not the text glyph center, to prove
+        // the expanded 44-point control is genuinely interactive.
+        toggle.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.15)).tap()
         XCTAssertTrue(reveal(first,in:app,up:false,requireHittable:false))
         assertAnimation(first,context:"Resumed GIF")
         let image=app.images["community-asset-"+meme].firstMatch
