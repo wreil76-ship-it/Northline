@@ -8,6 +8,7 @@ import {CommunityGifAttachment,type CommunityGif} from "./CommunityGifAttachment
 import { GiphyMedia } from "./GiphyMedia";
 import type { GiphyGif } from "@/lib/giphy-client";
 import { GifPicker } from "./GifPicker";
+import { isGifHeader } from "@/lib/gif-header";
 import { MentionTextarea } from "./MentionTextarea";
 import type { Post } from "./PostCard";
 import { MAX_VIDEO_BYTES, MAX_VIDEO_DURATION, MAX_VIDEO_MIB, VIDEO_ACCEPT, VIDEO_TOO_LONG, VIDEO_TOO_LARGE, VIDEO_UPLOAD_DEADLINE_MS, VIDEO_PROCESS_DEADLINE_MS, videoDurationTooLong } from "@/lib/video-limits";
@@ -46,6 +47,8 @@ export function Composer({
   const [gif, setGif] = useState<GiphyGif | null>(null);
   const [communityGif,setCommunityGif]=useState<CommunityGif|null>(null);
   const [pickerOpen, setPickerOpen] = useState(false);
+  const [rawGif,setRawGif]=useState<{file:File;rights:boolean;uploadedId?:string}|null>(null);
+  const [choosing,setChoosing]=useState(false);
   const [error, setError] = useState("");
   const [pii, setPii] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
@@ -75,9 +78,9 @@ export function Composer({
     }catch{setError(CONVERSION_FAILURE);}finally{locked.current=false;setConverting(false);}
   }
   const durationError = selected.some(item => item.video && videoDurationTooLong(item.duration ?? NaN)) ? VIDEO_TOO_LONG : "";
-  const dirty = Boolean(body.trim() || selected.length || gif || communityGif);
-  const fileDisabled = busy || selected.length >= 4 || Boolean(gif) || Boolean(communityGif) || Boolean(selected[0]?.video);
-  useEffect(() => { onDraftStateChange?.({ dirty, busy: busy||converting }); }, [dirty, busy, converting, onDraftStateChange]);
+  const dirty = Boolean(body.trim() || selected.length || gif || communityGif || rawGif);
+  const fileDisabled = busy || choosing || Boolean(rawGif) || selected.length >= 4 || Boolean(gif) || Boolean(communityGif) || Boolean(selected[0]?.video);
+  useEffect(() => { onDraftStateChange?.({ dirty, busy: busy||converting||choosing }); }, [dirty, busy, converting, choosing, onDraftStateChange]);
 
   function cancel() {
     if (locked.current || !onCancel) return;
@@ -89,7 +92,7 @@ export function Composer({
     for (const url of previewURLs.current) URL.revokeObjectURL(url);
     previewURLs.current.clear();
     setSelected([]);
-    setGif(null);setCommunityGif(null);
+    setGif(null);setCommunityGif(null);setRawGif(null);
   }
 
   function removePhoto(preview: string) {
@@ -98,8 +101,18 @@ export function Composer({
     setSelected(items => items.filter(item => item.preview !== preview));
   }
 
-  function choose(files: File[]) {
-    if (!files.length) return;
+  async function choose(files: File[]) {
+    if (!files.length || locked.current) return;
+    locked.current=true;setChoosing(true);
+    try {
+    // Read only the six-byte signature, even if the browser supplies the wrong MIME.
+    // Never render unvalidated animation directly in the browser.
+    const animated=await Promise.all(files.map(async file => file.type.toLowerCase()==="image/gif" || /\.gif$/i.test(file.name) || isGifHeader(new Uint8Array(await file.slice(0,6).arrayBuffer()))));
+    if(animated.some(Boolean)){
+      if(files.length!==1||selected.length||gif||communityGif||rawGif){setError("Choose one GIF with no other attachments. Remove the existing attachment first.");return;}
+      if(files[0].size>4*1024*1024){setError("GIFs must be 4 MiB or smaller.");return;}
+      setRawGif({file:files[0],rights:false});setError("");return;
+    }
     const next = files.map(file => ({file, video: file.type.startsWith("video/") || /\.(mp4|mov|webm)$/i.test(file.name)}));
     if (gif || communityGif || (next.some(item => item.video) && (selected.length > 0 || next.length !== 1)) || selected.some(item => item.video)) {
       setError("Choose up to four photos, or one video or GIF. Remove the existing attachment first.");
@@ -119,6 +132,7 @@ export function Composer({
       return {...item,preview};
     });
     setSelected(items => [...items,...previews]);
+    }catch{setError("That attachment could not be read. Choose it again.");}finally{locked.current=false;setChoosing(false);}
   }
 
   async function upload(file: File, video: boolean) {
@@ -151,6 +165,7 @@ export function Composer({
   async function submit(confirmPii = false) {
     if (locked.current) return;
     if(durationError){setError(durationError);return;}
+    if(rawGif&&!rawGif.rights){setError("Confirm that you have permission to share this GIF.");return;}
     if(blockedLink){setError(PUBLIC_LINK_WARNING);return;}
     locked.current = true;
     onDraftStateChange?.({ dirty, busy: true });
@@ -158,6 +173,14 @@ export function Composer({
     setError("");
     try {
       const ids: string[] = [];
+      let rawGifId=rawGif?.uploadedId;
+      if(rawGif&&!rawGifId){
+        setUploading(true);
+        const form=new FormData();form.set("file",rawGif.file);form.set("kind","gif");form.set("rights","true");form.set("contribute","false");form.set("credit","false");
+        const uploaded=await api<{id:string}>("/api/community-gifs",{method:"POST",body:form});
+        rawGifId=uploaded.id;setRawGif(current=>current?{...current,uploadedId:uploaded.id}:null);
+        setUploading(false);
+      }
       if (selected.length) {
         setUploading(true);
         for (const item of selected) {
@@ -178,7 +201,7 @@ export function Composer({
           mediaId: selected[0]?.video ? ids[0] : null,
           ...(ids.length && !selected[0]?.video ? { photoIds: ids } : {}),
           giphyId: gif?.id ?? null,
-          communityGifId:communityGif?.kind==="meme"?null:communityGif?.id??null,
+          communityGifId:rawGifId??(communityGif?.kind==="meme"?null:communityGif?.id??null),
           ...(communityGif?.kind==="meme"?{communityMemeId:communityGif.id}:{}),
           confirmPii,
         }),
@@ -225,6 +248,7 @@ export function Composer({
         <div className="small muted">GIF attachment</div>
         <button className="ghost" type="button" disabled={busy} onClick={clearMedia}>Remove</button>
       </div> : null}
+      {rawGif?<div className="media stack"><strong>GIF attachment</strong><p className="small muted">Your GIF is not added to the public GIF library. Attaching it to a post requests safety review before other members can see it.</p><label><input type="checkbox" checked={rawGif.rights} disabled={busy} onChange={e=>setRawGif(current=>current?{...current,rights:e.target.checked}:null)}/> I made this GIF or have permission to share it.</label><button type="button" className="ghost" disabled={busy} onClick={clearMedia}>Remove GIF</button></div>:null}
       {selected.length ? <>
         <div className={selected.length > 1 ? "photo-grid" : "media"}>
           {selected.map((item,index) => <div className="photo-preview" key={item.preview}>
@@ -243,18 +267,18 @@ export function Composer({
         </p>
       ) : null}
       {durationError || error ? <p className="small error" role="alert">{durationError || error}</p> : null}
-      {uploading ? <p className="small muted" role="status">{selected[0]?.video ? "Uploading and processing video… Keep this page open." : "Uploading photos…"}</p> : null}
+      {uploading ? <p className="small muted" role="status">{rawGif ? "Uploading GIF…" : selected[0]?.video ? "Uploading and processing video… Keep this page open." : "Uploading photos…"}</p> : null}
       <div className={attachmentStyles.controls} data-composer-media-controls>
         <input ref={fileInput} hidden type="file" multiple disabled={fileDisabled} accept={`image/jpeg,image/png,image/webp,image/gif,${VIDEO_ACCEPT}`}
           onChange={(event) => {
             const files = Array.from(event.currentTarget.files ?? []);
             event.currentTarget.value = "";
-            choose(files);
+            void choose(files);
           }} />
         <button type="button" className="ghost" disabled={fileDisabled} aria-describedby={mediaHintId} onClick={() => fileInput.current?.click()}>
           Add photo/video
         </button>
-        <button type="button" className="ghost" disabled={busy || selected.length > 0} onClick={() => setPickerOpen(true)}>
+        <button type="button" className="ghost" disabled={busy || choosing || Boolean(rawGif) || selected.length > 0} onClick={() => setPickerOpen(true)}>
           Add GIF
         </button>
         <span className="sr-only" id={mediaHintId}>Up to four photos, 4 MB each, or one video or GIF. Videos up to {MAX_VIDEO_DURATION} seconds, {MAX_VIDEO_MIB} MB and 1080p. Longer clips are compressed for playback.</span>
@@ -272,11 +296,11 @@ export function Composer({
           {compact && !dirty && !busy && !converting ? <button type="button" className="ghost" onClick={() => { setExpanded(false); requestAnimationFrame(() => expandButton.current?.focus({preventScroll:true})); }}>Collapse</button> : null}
           {onCancel ? <button className="ghost" type="button" disabled={busy} onClick={cancel}>Cancel</button> : null}
           {pii.length > 0 ? (
-            <button className="danger" type="button" disabled={busy||converting||blockedLink||Boolean(durationError)} onClick={() => submit(true)}>
+            <button className="danger" type="button" disabled={busy||choosing||converting||blockedLink||Boolean(durationError)||Boolean(rawGif&&!rawGif.rights)} onClick={() => submit(true)}>
               Post anyway
             </button>
           ) : (
-            <button className="primary" type="button" disabled={busy||converting||blockedLink||Boolean(durationError)} onClick={() => submit(false)}>
+            <button className="primary" type="button" disabled={busy||choosing||converting||blockedLink||Boolean(durationError)||Boolean(rawGif&&!rawGif.rights)} onClick={() => submit(false)}>
               {busy ? "Posting…" : replyToId ? "Reply" : quote ? "Post quote" : "Full Send"}
             </button>
           )}

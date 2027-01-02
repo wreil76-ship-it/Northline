@@ -19,7 +19,7 @@ const db=new PGlite(join(dir,"db")),users={};
 try {
  await db.exec("create table schema_migrations (name text primary key)");
  for(const f of (await readdir("migrations")).filter(x=>x.endsWith(".sql")).sort()){await db.exec(await readFile(join("migrations",f),"utf8"));await db.query("insert into schema_migrations(name) values($1)",[f]);}
- for(const label of ["owner","moderator","reviewer","author","viewer","blocker","private","keyword","bodymute","contributor","ordinary","reporter","reportertwo","quota","draftuser","draftother"]){
+ for(const label of ["owner","moderator","reviewer","author","viewer","blocker","private","keyword","bodymute","contributor","ordinary","reporter","reportertwo","quota","draftuser","draftother","globalracerone","globalracertwo"]){
    const handle="gif"+label,id=randomUUID(),token=randomBytes(32).toString("base64url");
    users[label]={id,handle,token,cookies:new Map([["nl_session",token]])};
    await db.query("insert into users(id,handle,display_name,email,password_hash,province,visibility,role,age_band,age_declared_at,created_at) values($1,$2,$3,$4,$7,'Ontario, Canada',$5,$6,'adult',now(),now()-interval '48 hours')",[id,handle,"Synthetic "+label,handle+"@fixture.invalid",label==="private"?"approved":"public",["owner","moderator","reviewer"].includes(label)?"moderator":"user",fixtureHash]);
@@ -375,8 +375,7 @@ try{
  assert.ok(quotaFull.items.some(x=>x.id===blockerPending));
  const otherMine=await call(viewer,endpoint);assert.ok(!otherMine.items.some(x=>x.id===twentyFifth||x.id===blockerPending));
  await bytes(viewer,twentyFifth,"",404);
- await upload(blocker,{delay:24,expect:409});
- assert.equal((await call(blocker,endpoint)).items.length,25);
+
  const quotaCtx=await browser.newContext({viewport:{width:390,height:780},serviceWorkers:"block"});
  await quotaCtx.route("**/*",r=>new URL(r.request().url()).origin===base?r.continue():r.abort());
  await quotaCtx.addCookies([{name:"nl_session",value:blocker.token,url:base}]);
@@ -384,31 +383,53 @@ try{
  await quotaPage.getByRole("button",{name:"My GIFs",exact:true}).click();
  await quotaPage.getByText("Synthetic quota boundary · Awaiting review",{exact:true}).waitFor();
  assert.equal(await quotaPage.getByRole("button",{name:"Delete GIF",exact:true}).count(),25);
+ // Exact reported entry point: contribute another GIF when the account
+ // already has 25; explicit rights, pending review and privacy remain.
+ await quotaPage.getByText("Upload your own GIF",{exact:true}).click();
+ assert.equal(await quotaPage.getByText("25-upload member limit",{exact:false}).count(),0);
+ await quotaPage.getByLabel("Choose GIF").setInputFiles({name:"over-old-cap.gif",mimeType:"image/gif",buffer:gif(24)});
+ await quotaPage.getByLabel("I made this GIF",{exact:false}).check();
+ await quotaPage.getByLabel("Contribute to the searchable Giv’er",{exact:false}).check();
+ await quotaPage.getByLabel("Title",{exact:true}).fill("Synthetic above old limit");
+ const twentySixthResponse=quotaPage.waitForResponse(r=>r.request().method()==="POST"&&new URL(r.url()).pathname===endpoint);
+ await quotaPage.getByRole("button",{name:"Submit GIF for review",exact:true}).click();
+ const admitted=await twentySixthResponse;assert.equal(admitted.status(),201);
+ const twentySixth=(await admitted.json()).id;
+ await quotaPage.getByText("Synthetic above old limit · Awaiting review",{exact:true}).waitFor();
+ assert.equal(await quotaPage.getByRole("button",{name:"Delete GIF",exact:true}).count(),26);
+ const allMine=(await call(blocker,endpoint)).items;
+ assert.equal(allMine.length,26);assert.equal(new Set(allMine.map(x=>x.id)).size,26);
+ assert.ok(allMine.some(x=>x.id===blockerPending)&&allMine.some(x=>x.id===twentySixth&&x.reviewQueued));
+ await bytes(viewer,twentySixth,"",404);
  await quotaCtx.close();
- // Pausing must still allow the owner to manage all 25 items, without titles or bytes.
+ // Pausing must still allow the owner to manage all 26 items, without titles or bytes.
  await stop();env.GIVER_COMMUNITY_GIFS_ENABLED="0";await start();
- const pausedFull=await call(blocker,endpoint);assert.equal(pausedFull.enabled,false);assert.equal(pausedFull.items.length,25);
+ const pausedFull=await call(blocker,endpoint);assert.equal(pausedFull.enabled,false);assert.equal(pausedFull.items.length,26);
  assert.ok(pausedFull.items.every(x=>x.title===""&&x.tags.length===0&&!x.credit&&!x.reviewQueued));
  await bytes(blocker,twentyFifth,"",404);
  await stop();env.GIVER_COMMUNITY_GIFS_ENABLED="1";const full=new PGlite(join(dir,"db"));
  try{
    const [{n}]=(await full.query("select count(*)::int as n from media where community_gif")).rows;
-   // Distribute synthetic fill across owners with room; leave the attempted uploader below cap.
+   // Fill the site-wide cap without a hidden per-member allocation.
    const eligible=new Set((await full.query("select id from users where visibility='public' and age_band='adult' and not suspended")).rows.map(x=>x.id));
    const seedAccounts=Object.values(users).filter(u=>eligible.has(u.id)&&u.id!==viewer.id&&u.id!==moderator.id&&u.id!==blocker.id);
-   const existing=(await full.query("select owner_id,count(*)::int as n from media where community_gif group by owner_id")).rows;
-   const used=new Map(existing.map(x=>[x.owner_id,x.n]));
-   for(let i=n;i<200;i++){
-     const account=seedAccounts.find(u=>(used.get(u.id)??0)<25);
-     assert.ok(account,"synthetic fixture has room below each member limit");
+   for(let i=n;i<199;i++){
+     const account=seedAccounts[0];assert.ok(account);
      const x=randomUUID();await full.query("insert into media(id,owner_id,mime,bytes,width,height,review_status,community_gif) values($1,$2,'image/webp',$3,1,1,'pending',true)",[x,account.id,payload]);
      await full.query("insert into community_gifs(media_id,sha256,frames,duration_ms,listed,title) values($1,$2,2,240,$3,$4)",[x,randomBytes(32).toString("hex"),i===n,i===n?"Synthetic pending":""]);if(i===n)pendingQuota=x;
-     used.set(account.id,(used.get(account.id)??0)+1);
    }
    await full.query("insert into rate_events(bucket,created_at) select $1,now() from generate_series(1,100)",["community-gif-personal-daily:"+author.id]);
  }finally{await full.close();}
 
- await start();await upload(viewer,{delay:24,expect:507});await bytes(author,id,"",429);await bytes(author,id,"",200,"HEAD");await bytes(blocker,blockerPending);
+ await start();
+ // Two users compete for the last globally available slot. Admission may
+ // reject an overlapping decoder/body with 429 before the global gate runs.
+ const finalRace=await Promise.all([upload(users.globalracerone,{delay:31,expect:null}),upload(users.globalracertwo,{delay:32,expect:null})]);
+ assert.equal(finalRace.filter(r=>r.status===201).length,1);
+ assert.ok(finalRace.some(r=>r.status===429||r.status===507));
+ const loser=finalRace[0].status===201?users.globalracertwo:users.globalracerone;
+ await upload(loser,{delay:33,expect:507});
+ await upload(viewer,{delay:24,expect:507});await bytes(author,id,"",429);await bytes(author,id,"",200,"HEAD");await bytes(blocker,blockerPending);
  // An actual 429 from the authorized member cap leaves a friendly retry
  // control and no image; scroll/visibility do not repeatedly auto-request.
  const capCtx=await browser.newContext({viewport:{width:390,height:780},serviceWorkers:"block",reducedMotion:"no-preference"});let capReads=0;
@@ -417,7 +438,7 @@ try{
  const capMedia=capPage.locator('[aria-label="Community GIF"]').first();await capMedia.scrollIntoViewIfNeeded();await capMedia.getByText("GIF no longer available or could not load.",{exact:true}).waitFor();
  await capMedia.getByRole("button",{name:"Play GIF",exact:true}).waitFor();assert.equal(await capMedia.locator("img").count(),0);
  await capPage.evaluate(()=>{window.scrollTo(0,0);document.dispatchEvent(new Event("visibilitychange"));});await capMedia.scrollIntoViewIfNeeded();await delay(200);assert.equal(capReads,1,"failed automatic GIF does not retry");
- await capCtx.close();await stop();const capacityDb=new PGlite(join(dir,"db"));try{await capacityDb.query("insert into rate_events(bucket,created_at) select 'community-gif-global-daily',now() from generate_series(1,500)");}finally{await capacityDb.close();}
+ await capCtx.close();await stop();const capacityDb=new PGlite(join(dir,"db"));try{assert.equal((await capacityDb.query("select count(*)::int as n from media where community_gif")).rows[0].n,200,"last-slot race never exceeds global cap");await capacityDb.query("insert into rate_events(bucket,created_at) select 'community-gif-global-daily',now() from generate_series(1,500)");}finally{await capacityDb.close();}
  await start();await bytes(blocker,blockerPending,"",429);await bytes(author,id,"",200,"HEAD");await bytes(moderator,pendingQuota,"?review=1",200);
  await review(owner,twentyFifth);await bytes(viewer,twentyFifth,"?browse=1&still=1",429);
  const browseCap=await browser.newContext({viewport:{width:390,height:780},serviceWorkers:"block",reducedMotion:"reduce"});let browseCapReads=0;
@@ -433,5 +454,5 @@ try{
  await capPicker.getByRole("button",{name:"Close",exact:true}).click();await browseCap.close();
  console.log("Actual mobile approved GIF picker: foreground/viewport and clipped-dialog loading without Preview, normal animation, reduced-motion first frame, same-result no duplicate GET, report, explicit Attach and reply, cap placeholder/no retry; private owner preview unchanged.");
  console.log("Actual standalone mobile browse: automatic approved GIF, no Preview, reduced-motion first frame, foreground/viewport gate, no duplicate scroll GET, Stop animation first frame, shared global cap placeholder and no retry.");
- console.log("Actual Chromium community GIF composer: explicit rights/listing/tag/upload, no external providers, viewport-gated autoplay/loop/stop/replay/report, reduced-motion manual mode, no retries after real member/global caps, search/automatic approved picker/explicit attach, uploader gallery, standalone reuse. API quote/reply, block, unlist source remains private-to-post, private draft review, approved follower, unauthorized reuse and child report fail closed. Member boundary 24 to 25, complete private and paused owner lists, 26th denial, global storage capacity and daily public playback cap deny further requests; separate staff review reserve still works. Reporter deletion, keyword parity, withdrawal, self-review, emergency pause management, and concurrent shared count/byte admission verified.");
+ console.log("Actual Chromium community GIF composer: explicit rights/listing/tag/upload, no external providers, viewport-gated autoplay/loop/stop/replay/report, reduced-motion manual mode, no retries after real member/global caps, search/automatic approved picker/explicit attach, uploader gallery, standalone reuse. API quote/reply, block, unlist source remains private-to-post, private draft review, approved follower, unauthorized reuse and child report fail closed. Member boundary 24 to 26 via the actual mobile library, complete private and paused owner lists, global last-slot upload race and storage capacity and daily public playback cap deny further requests; separate staff review reserve still works. Reporter deletion, keyword parity, withdrawal, self-review, emergency pause management, and concurrent shared count/byte admission verified.");
 }catch(e){console.error(log.slice(-18000));throw e;}finally{await browser?.close();await stop();await rm(dir,{recursive:true,force:true});}

@@ -8,6 +8,7 @@ import {CommunityGifAttachment} from "@/components/CommunityGifAttachment";
 type Item={id:string;title:string;handle:string;listed:boolean;durationMs:number};
 export default function CommunityGifReview(){
  const [kind,setKind]=useState<"gif"|"meme">("gif"),[locked,setLocked]=useState(false);
+ useEffect(()=>{if(new URLSearchParams(window.location.search).get("kind")==="meme")setKind("meme");},[]);
  return <><div className="row" role="group" aria-label="Community review media type">
   <button className="ghost" type="button" aria-pressed={kind==="gif"} disabled={locked} onClick={()=>setKind("gif")}>GIFs</button>
   <button className="ghost" type="button" aria-pressed={kind==="meme"} disabled={locked} onClick={()=>setKind("meme")}>Memes</button>

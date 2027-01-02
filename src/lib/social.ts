@@ -1,4 +1,4 @@
-import {communityGifsEnabled,validCommunityGif,canAttachCommunityGif,postCommunityGif,type PostCommunityGif} from "./community-gifs";
+import {communityGifsEnabled,validCommunityGif,canAttachCommunityGif,recordAttachedCommunityReview,postCommunityGif,type PostCommunityGif} from "./community-gifs";
 import {lockChildSafetyHoldGate} from "./child-safety-holds";
 import type { ScrollPosition } from "./scroll-cursor";
 import { sql, sqlOne, withTransaction } from "./db";
@@ -760,6 +760,7 @@ export async function createPost(opts: {
     ],
     );
     if (!post) throw new Error("Could not save post");
+    if(validCommunityGif(communityId)) await recordAttachedCommunityReview(query,opts.author.id,communityId,communityKind);
     if(opts.jukebox&&reservation?.slot) {
       const j=opts.jukebox,s=reservation.slot;
       await query("insert into jukebox_tracks(post_id,member_id,title,artist,link,track_key,name_key,provider,starts_at,ends_at) values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)",

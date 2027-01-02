@@ -211,7 +211,8 @@ try{
  try{for(let n=0;n<24;n++)await seed(seedDb,'limit',n%2?'meme':'gif');
   await seedDb.query("insert into rate_events(bucket,created_at) select $1,now() from generate_series(1,100)",['community-gif-personal-daily:'+members.ratelimit.id]);
  }finally{await seedDb.close();}
- await start();await bytes('ratelimit',quotaGif,'',429);await bytes('ratelimit',quotaMeme,'?kind=meme',429);await bytes('ratelimit',quotaMeme,'?kind=meme',200,'HEAD');await upload('limit',{input:png,status:201});await upload('limit',{input:gif(21),kind:null,type:'image/gif',status:409});await upload('limit',{input:pngTwo,status:409});
+ await start();await bytes('ratelimit',quotaGif,'',429);await bytes('ratelimit',quotaMeme,'?kind=meme',429);await bytes('ratelimit',quotaMeme,'?kind=meme',200,'HEAD');await upload('limit',{input:png,status:201});await upload('limit',{input:gif(21),kind:null,type:'image/gif',status:201});await upload('limit',{input:pngTwo,status:201});
+ assert.equal((await req('limit',endpoint)).items.length,13);assert.equal((await req('limit',endpoint+'?kind=meme')).items.length,14);
  await stop();const countDb=new PGlite(dbPath);
  try{
   const {rows:[usage]}=await countDb.query("select count(*)::int as n from media where community_gif");
@@ -233,6 +234,6 @@ try{
   assert.ok(after.n<200&&after.bytes<=25*1024*1024&&after.bytes+packed.length>25*1024*1024);
   await byteDb.close();await start();await upload('bytes',{input:source,status:507});
  }finally{await byteDb.close().catch(()=>{});}
- console.log('Community memes passed: genuine static processing, metadata/rights, separate legacy contracts, pending review, reuse and quote/reply/thread/profile/saved, block/mute, withdrawal/deletion, report and metadata-only child hold, mixed upload rate/member/global count/byte caps.');
+ console.log('Community memes passed: genuine static processing, metadata/rights, separate legacy contracts, pending review, reuse and quote/reply/thread/profile/saved, block/mute, withdrawal/deletion, report and metadata-only child hold, mixed upload rate, >25 combined uploads, complete owner lists, and global count/byte caps.');
 }catch(error){console.error(log.slice(-5000));throw error;}
 finally{if(browser)await browser.close();await stop();await rm(dir,{recursive:true,force:true});}

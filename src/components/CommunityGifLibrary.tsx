@@ -3,7 +3,7 @@ import {useEffect,useRef,useState} from "react";
 import {api} from "@/lib/client";
 import {CommunityGifAttachment,type CommunityGif} from "./CommunityGifAttachment";
 type Own=Omit<CommunityGif,"status">&{listed:boolean;credit:boolean;reviewQueued:boolean;status:"pending"|"approved"|"rejected"};
-type Props={initialUploader?:string;initialKind?:"gif"|"meme";onSelect?:(gif:CommunityGif)=>void;onProvider?:()=>void;onClose?:()=>void;paused?:boolean};
+type Props={initialUploader?:string;initialKind?:"gif"|"meme";initialMine?:boolean;onSelect?:(gif:CommunityGif)=>void;onProvider?:()=>void;onClose?:()=>void;paused?:boolean};
 export function CommunityGifLibrary(props:Props){
  const [kind,setKind]=useState<"gif"|"meme">(props.initialKind??"gif"),[locked,setLocked]=useState(false);
  return <div className="stack">
@@ -14,9 +14,9 @@ export function CommunityGifLibrary(props:Props){
   <LibraryPane key={kind} {...props} kind={kind} onBusy={setLocked}/>
  </div>;
 }
-function LibraryPane({initialUploader,onSelect,onProvider,onClose,paused=false,kind,onBusy}:Props&{kind:"gif"|"meme";onBusy:(busy:boolean)=>void}){
+function LibraryPane({initialUploader,initialMine,onSelect,onProvider,onClose,paused=false,kind,onBusy}:Props&{kind:"gif"|"meme";onBusy:(busy:boolean)=>void}){
  const meme=kind==="meme",label=meme?"meme":"GIF",upper=meme?"Meme":"GIF",plural=meme?"memes":"GIFs",my=meme?"My Memes":"My GIFs",kindQuery=meme?"?kind=meme":"",kindBody=meme?{kind:"meme"}:{};
- const [query,setQuery]=useState(""),[uploader,setUploader]=useState(initialUploader??""),[items,setItems]=useState<CommunityGif[]>([]),[mine,setMine]=useState<Own[]>([]),[showMine,setShowMine]=useState(paused),[preview,setPreview]=useState<string|null>(null);
+ const [query,setQuery]=useState(""),[uploader,setUploader]=useState(initialUploader??""),[items,setItems]=useState<CommunityGif[]>([]),[mine,setMine]=useState<Own[]>([]),[showMine,setShowMine]=useState(paused||Boolean(initialMine)),[preview,setPreview]=useState<string|null>(null);
  const [file,setFile]=useState<File|null>(null),[contribute,setContribute]=useState(false),[credit,setCredit]=useState(false),[rights,setRights]=useState(false),[title,setTitle]=useState(""),[tags,setTags]=useState(""),[message,setMessage]=useState(""),[busy,setBusyState]=useState(false),[loading,setLoading]=useState(true);
  function setBusy(value:boolean){onBusy(value);setBusyState(value);}
  const [submitId,setSubmitId]=useState<string|null>(null),[submitTitle,setSubmitTitle]=useState(""),[submitTags,setSubmitTags]=useState(""),[submitRights,setSubmitRights]=useState(false),[submitCredit,setSubmitCredit]=useState(false);
@@ -81,7 +81,7 @@ function LibraryPane({initialUploader,onSelect,onProvider,onClose,paused=false,k
     </div>:<button type="button" className="ghost" disabled={busy} onClick={()=>startSubmit(gif.id)}>Submit to community library</button>}
    </div>:null}
    {gif.listed?<button className="ghost" disabled={busy} onClick={()=>void remove(gif.id,true)}>Unlist {upper}</button>:null}<button className="danger" disabled={busy} onClick={()=>void remove(gif.id,false)}>Delete {upper}</button></div>)}</>}
-   {!paused?<details className="panel stack"><summary>Upload your own {label}</summary><p className="small muted">{meme?"JPEG or PNG still images, up to 4 MiB and 1600 × 1600. Giv’er removes file metadata and re-encodes to at most 640 × 640 and 256 KiB.":"Up to 4 MiB, eight seconds, 640 × 640 and 64 frames. Giv’er removes file metadata and re-encodes to at most 320 × 320 and 256 KiB."} {meme?"A meme":"A GIF"} needs safety review before other members can view it. Saving privately does not submit a {label} for review. Tick the community contribution box to send it for review now, or submit it later from {my}. Private drafts are not searched or sent to a provider. Attaching a {label} to a post permits restricted human safety review, including approved-follower posts. Do not upload someone’s personal information, private image or content you do not have permission to share. GIFs and memes share the existing 25-upload member limit.</p>
+   {!paused?<details className="panel stack"><summary>Upload your own {label}</summary><p className="small muted">{meme?"JPEG or PNG still images, up to 4 MiB and 1600 × 1600. Giv’er removes file metadata and re-encodes to at most 640 × 640 and 256 KiB.":"Up to 4 MiB, eight seconds, 640 × 640 and 64 frames. Giv’er removes file metadata and re-encodes to at most 320 × 320 and 256 KiB."} {meme?"A meme":"A GIF"} needs safety review before other members can view it. Saving privately does not submit a {label} for review. Tick the community contribution box to send it for review now, or submit it later from {my}. Private drafts are not searched or sent to a provider. Attaching a {label} to a post permits restricted human safety review, including approved-follower posts. Do not upload someone’s personal information, private image or content you do not have permission to share. GIFs and memes share site-wide storage capacity. Uploads may need to wait if storage is full.</p>
     <label>Choose {label}<input type="file" accept={meme?"image/jpeg,image/png":"image/gif"} aria-label={"Choose "+label} onChange={e=>setFile(e.target.files?.[0]??null)}/></label>
     <label><input type="checkbox" checked={rights} onChange={e=>setRights(e.target.checked)}/> I made this {label} or have permission to share it. If I contribute it, I also have permission for Giv’er members to reuse it.</label>
     <label><input type="checkbox" checked={contribute} onChange={e=>setContribute(e.target.checked)}/> Contribute to the searchable Giv’er community library after review (public accounts only).</label>

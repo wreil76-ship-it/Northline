@@ -2,6 +2,7 @@ import { isResponse, requireUser } from "@/lib/guard";
 import { error, json } from "@/lib/http";
 import { hitRateLimit } from "@/lib/rate-limit";
 import { processImage, readUploadedImage } from "@/lib/images";
+import { isGifHeader } from "@/lib/gif-header";
 import { saveProcessedMedia } from "@/lib/avatars";
 
 export async function POST(request: Request) {
@@ -14,6 +15,9 @@ export async function POST(request: Request) {
   const uploaded = await readUploadedImage(request);
   if (!uploaded.ok) return error(uploaded.error, uploaded.status);
 
+  // Do not silently flatten GIF uploads from older clients or mismatched MIME types.
+  // Avatars continue to use the untouched static-image pipeline.
+  if (isGifHeader(uploaded.input)) return error("Use Add GIF to attach an animated GIF without losing its animation.", 400);
   const processed = await processImage(uploaded.input, { width: 1600, height: 1600, fit: "inside" });
   if ("error" in processed) return error(processed.error, 400);
 
