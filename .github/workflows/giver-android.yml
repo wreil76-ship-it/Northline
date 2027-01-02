@@ -104,3 +104,69 @@ jobs:
           path: ${{ runner.temp }}/giver-android-candidate/
           if-no-files-found: error
           retention-days: 14
+
+  android-legacy-gif-fallback:
+    # Same free standard runner and pinned toolchain. Focused API26 check only;
+    # the API36 job above still produces the unsigned release artifact.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Install pinned Gradle and select Java 17
+        run: |
+          set -euo pipefail
+          echo "JAVA_HOME=$JAVA_HOME_17_X64" >> "$GITHUB_ENV"
+          curl -fLsS --retry 2 https://services.gradle.org/distributions/gradle-8.13-bin.zip -o "$RUNNER_TEMP/gradle.zip"
+          echo "20f1b1176237254a6fc204d8434196fa11a4cfb387567519c61556e8710aed78  $RUNNER_TEMP/gradle.zip" | sha256sum -c -
+          unzip -q "$RUNNER_TEMP/gradle.zip" -d "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/gradle-8.13/bin" >> "$GITHUB_PATH"
+          test -f "$ANDROID_HOME/platforms/android-36/android.jar"
+      - name: Start isolated API 26 emulator if an official image is available
+        run: |
+          set -euo pipefail
+          test -c /dev/kvm
+          sudo chmod 666 /dev/kvm
+          sdk="$(find "$ANDROID_HOME/cmdline-tools" -type f -path "*/bin/sdkmanager" | sort -V | tail -n 1)"
+          test -x "$sdk"
+          "$sdk" --list > "$RUNNER_TEMP/giver-sdk-list.txt"
+          image=""
+          for candidate in 'system-images;android-26;google_apis;x86_64' 'system-images;android-26;google_apis;x86'; do
+            if grep -F "$candidate " "$RUNNER_TEMP/giver-sdk-list.txt" >/dev/null; then image="$candidate"; break; fi
+          done
+          if [ -z "$image" ]; then
+            echo 'API26 official Google APIs emulator image unavailable; legacy native test has NOT been run.' >&2
+            exit 1
+          fi
+          "$sdk" "emulator" "platform-tools" "$image"
+          export ANDROID_USER_HOME="$RUNNER_TEMP/giver-api26-user"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          printf 'no\n' | "$(dirname "$sdk")/avdmanager" create avd --force -n giver_legacy_ci -k "$image" -p "$ANDROID_AVD_HOME/giver_legacy_ci.avd"
+          "$ANDROID_HOME/emulator/emulator" -list-avds | grep -Fx giver_legacy_ci
+          "$ANDROID_HOME/emulator/emulator" -avd giver_legacy_ci -no-window -noaudio -no-boot-anim -gpu swiftshader_indirect -no-snapshot -wipe-data > "$RUNNER_TEMP/giver-legacy-emulator.log" 2>&1 &
+          export PATH="$ANDROID_HOME/platform-tools:$PATH"
+          timeout 240 adb wait-for-device
+          timeout 240 bash -c 'until [ "$(adb shell getprop sys.boot_completed | tr -d "\r")" = "1" ]; do sleep 2; done'
+          adb shell input keyevent 82
+          test "$(adb shell getprop ro.build.version.sdk | tr -d "\r")" = 26
+      - name: API26 focused fallback with intercepted browser and no external storage
+        working-directory: android
+        run: gradle --no-daemon --stacktrace connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=ca.joingiver.app.LegacyGIFFallbackTest
+      - name: Confirm the exact legacy test ran and was not skipped
+        run: |
+          python3 - <<'PY'
+          import pathlib, xml.etree.ElementTree as ET
+          matches=[]
+          for path in pathlib.Path("android/app/build/outputs/androidTest-results").rglob("TEST-*.xml"):
+              for c in ET.parse(path).getroot().iter("testcase"):
+                  if c.get("classname")=="ca.joingiver.app.LegacyGIFFallbackTest" and c.get("name")=="approvedGifOpensExplicitBrowserInsteadOfStaticDecode":
+                      matches.append(c)
+          assert len(matches)==1, "Expected exactly one focused API26 fallback test"
+          assert all(matches[0].find(tag) is None for tag in ("failure","error","skipped")), "Legacy fallback test did not pass"
+          print("Exact API26 legacy browser fallback verified")
+          PY
+      - name: Print legacy emulator diagnostics on failure
+        if: failure()
+        run: test ! -f "$RUNNER_TEMP/giver-legacy-emulator.log" || tail -100 "$RUNNER_TEMP/giver-legacy-emulator.log"

@@ -112,7 +112,7 @@ public final class MainActivity extends ComponentActivity {
         if(homeDraft!=null&&!owner().equals(homeDraft.owner)){homeDraft=null;homeComposerOpen=false;}
         if(homeEditor==null)return;
         for(PhotoDraft d:photoDrafts)if(d.draft==homeEditor&&owner().equals(d.owner)){
-            homeDraft=new PhotoDraftSnapshot(owner(),"home",d.draft.getText().toString(),d.snapshot(),d.video);break;
+            homeDraft=new PhotoDraftSnapshot(owner(),"home",d.draft.getText().toString(),d.snapshot(),d.video,d.gif);break;
         }
     }
     private void toggleHomeComposer(boolean open){
@@ -141,7 +141,7 @@ public final class MainActivity extends ComponentActivity {
         homeSheet.setVisibility(View.GONE);
         if(homeDraft!=null&&owner().equals(homeDraft.owner)){
             homeEditor.setText(homeDraft.text);
-            for(PhotoDraft d:photoDrafts)if(d.draft==homeEditor){d.items.addAll(homeDraft.photos);d.video=homeDraft.video;d.update();break;}
+            for(PhotoDraft d:photoDrafts)if(d.draft==homeEditor){d.items.addAll(homeDraft.photos);d.video=homeDraft.video;d.gif=homeDraft.gif;d.update();break;}
         }
         final View overlay=editorScroll;
         homeOverlay=overlay;
@@ -349,10 +349,15 @@ public final class MainActivity extends ComponentActivity {
     private final java.util.ArrayList<PhotoDraft> photoDrafts=new java.util.ArrayList<>();
     private final java.util.HashMap<String,PhotoDraftSnapshot> preservedPhotoDrafts=new java.util.HashMap<>();
     private static final class PhotoDraftSnapshot {
-        final String owner,route,text;final java.util.ArrayList<PendingPhoto> photos;final PostVideo.Prepared video;
-        PhotoDraftSnapshot(String owner,String route,String text,java.util.ArrayList<PendingPhoto> photos,PostVideo.Prepared video){this.owner=owner;this.route=route;this.text=text;this.photos=photos;this.video=video;}
+        final String owner,route,text;final java.util.ArrayList<PendingPhoto> photos;final PostVideo.Prepared video;final PendingGIF gif;
+        PhotoDraftSnapshot(String owner,String route,String text,java.util.ArrayList<PendingPhoto> photos,PostVideo.Prepared video,PendingGIF gif){this.owner=owner;this.route=route;this.text=text;this.photos=photos;this.video=video;this.gif=gif;}
     }
     private final java.util.ArrayList<PhotoCell> photoCells=new java.util.ArrayList<>();
+    private final java.util.ArrayList<CommunityGIFCell> gifCells=new java.util.ArrayList<>();
+    private static final class PendingGIF {
+        final byte[] bytes;boolean rights;String uploadedId;
+        PendingGIF(byte[] bytes){this.bytes=bytes;}
+    }
     private final java.util.concurrent.ExecutorService photoExecutor=java.util.concurrent.Executors.newFixedThreadPool(2);
     private final android.os.Handler photoHandler=new android.os.Handler(android.os.Looper.getMainLooper());
     private final Runnable photoScan=this::scanPhotos;
@@ -362,28 +367,35 @@ public final class MainActivity extends ComponentActivity {
         PendingPhoto(byte[] bytes,android.graphics.Bitmap thumbnail){this.bytes=bytes;this.thumbnail=thumbnail;}
     }
     private final class PhotoDraft {
-        final LinearLayout screen,holder;final String owner,key;final EditText draft;
+        final LinearLayout screen,holder;final String owner,key;final EditText draft;final GiverApi draftClient;final long draftEpoch;
         final java.util.ArrayList<PendingPhoto> items=new java.util.ArrayList<>();
-        final Button choose,chooseVideo;final Runnable changed;PostVideo.Prepared video;
+        final Button choose,chooseVideo;final Runnable changed;PostVideo.Prepared video;PendingGIF gif;
         PhotoDraft(LinearLayout box,EditText draft,String key,Runnable changed){
-            screen=root;owner=owner();this.key=key;this.draft=draft;this.changed=changed;holder=column();add(box,holder);
-            choose=button("Choose photos (up to 4)",()->choosePostPhotos(this),false);add(box,choose);
+            screen=root;owner=owner();draftClient=api;draftEpoch=draftClient.sessionVersion();this.key=key;this.draft=draft;this.changed=changed;holder=column();add(box,holder);
+            choose=button("Choose photos or a GIF",()->choosePostPhotos(this),false);add(box,choose);
             chooseVideo=button("Choose a video",()->choosePostVideo(this),false);add(box,chooseVideo);
-            add(box,label("Selected photos or one video stay in this draft until Full Send. Video limit: 60 seconds, 20 MB, 1080p. Giv’er processes media and strips metadata before sharing.",13,MUTED));
+            add(box,label("Choose up to four photos or one video or GIF. Giv’er processes media before sharing.",13,MUTED));
             photoDrafts.add(this);
             PhotoDraftSnapshot saved=preservedPhotoDrafts.remove(key);
-            if(saved!=null&&owner.equals(saved.owner)&&routeKey.equals(saved.route)){items.addAll(saved.photos);video=saved.video;draft.setText(saved.text);update();}
+            if(saved!=null&&owner.equals(saved.owner)&&routeKey.equals(saved.route)){items.addAll(saved.photos);video=saved.video;gif=saved.gif;draft.setText(saved.text);update();}
             holder.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener(){
                 public void onViewAttachedToWindow(View v){}
-                public void onViewDetachedFromWindow(View v){items.clear();video=null;photoDrafts.remove(PhotoDraft.this);if(postPhotoPickerTarget==PhotoDraft.this)postPhotoPickerTarget=null;if(videoPickerTarget==PhotoDraft.this)videoPickerTarget=null;}
+                public void onViewDetachedFromWindow(View v){items.clear();video=null;gif=null;photoDrafts.remove(PhotoDraft.this);if(postPhotoPickerTarget==PhotoDraft.this)postPhotoPickerTarget=null;if(videoPickerTarget==PhotoDraft.this)videoPickerTarget=null;}
             });
         }
-        boolean current(){return !destroyed&&root==screen&&holder.isAttachedToWindow()&&viewer!=null&&Contract.normalAccess(viewer)&&owner.equals(owner());}
+        boolean current(){return !destroyed&&root==screen&&draftClient==api&&draftEpoch==draftClient.sessionVersion()&&holder.isAttachedToWindow()&&viewer!=null&&Contract.normalAccess(viewer)&&owner.equals(owner());}
         boolean hasPhotos(){return !items.isEmpty();}
-        boolean hasMedia(){return hasPhotos()||video!=null;}
+        boolean hasMedia(){return hasPhotos()||video!=null||gif!=null;}
         java.util.ArrayList<PendingPhoto> snapshot(){return new java.util.ArrayList<>(items);}
         void update(){
-            holder.removeAllViews();choose.setEnabled(video==null&&items.size()<4);chooseVideo.setEnabled(video==null&&items.isEmpty());
+            holder.removeAllViews();choose.setEnabled(gif==null&&video==null&&items.size()<4);chooseVideo.setEnabled(!hasMedia());
+            if(gif!=null){
+                add(holder,label("GIF attachment",14,TEXT));
+                add(holder,label("Your GIF is not added to the public GIF library. Attaching it to a post requests safety review before other members can see it.",13,MUTED));
+                CheckBox rights=new CheckBox(MainActivity.this);rights.setTextColor(TEXT);rights.setText("I made this GIF or have permission to share it.");rights.setChecked(gif.rights);
+                rights.setOnCheckedChangeListener((v,checked)->{if(!busy&&current()&&gif!=null){gif.rights=checked;changed.run();}});add(holder,rights);
+                add(holder,button("Remove GIF",()->{if(!busy&&current()){gif=null;changed.run();update();}},false));return;
+            }
             if(video!=null){LinearLayout row=horizontal();if(video.thumbnail!=null){ImageView preview=new ImageView(MainActivity.this);preview.setContentDescription("Selected video preview");preview.setScaleType(ImageView.ScaleType.FIT_CENTER);preview.setImageBitmap(video.thumbnail);row.addView(preview,new LinearLayout.LayoutParams(dp(100),dp(80)));}LinearLayout info=column();add(info,label("Video selected · "+((video.duration+999)/1000)+" s · "+video.width+"×"+video.height,13,MUTED));add(info,button("Remove video",()->{if(current()){video=null;changed.run();update();}},false));row.addView(info,new LinearLayout.LayoutParams(0,-2,1));add(holder,row);return;}
             if(items.isEmpty())return;
             add(holder,label(items.size()+" of 4 photos selected",13,MUTED));
@@ -395,7 +407,7 @@ public final class MainActivity extends ComponentActivity {
                 row.addView(button("Remove photo "+(i+1),()->{if(current()){items.remove(item);changed.run();update();}},false),new LinearLayout.LayoutParams(0,-2,1));add(holder,row);
             }
         }
-        void clear(){items.clear();video=null;holder.removeAllViews();}
+        void clear(){items.clear();video=null;gif=null;holder.removeAllViews();}
     }
 
 
@@ -566,7 +578,7 @@ public final class MainActivity extends ComponentActivity {
     private void dismissGallery(){if(activeGallery!=null)activeGallery.close();}
     private void openGallery(PhotoCell cell,java.util.List<String> ids,int index){
         if(busy||activeGallery!=null||!cell.visible()||index<0||index>=ids.size())return;
-        if(musicSession!=null)musicSession.closePlayer(false);closeNativeClip();photoHandler.removeCallbacks(photoScan);for(PhotoCell other:new java.util.ArrayList<>(photoCells))other.release();
+        if(musicSession!=null)musicSession.closePlayer(false);closeNativeClip();photoHandler.removeCallbacks(photoScan);for(PhotoCell other:new java.util.ArrayList<>(photoCells))other.release();releaseCommunityGIFs();
         videoHandler.removeCallbacks(videoScan);for(VideoCard card:new java.util.ArrayList<>(videoCards))card.stop(false);
         PhotoGallery gallery=new PhotoGallery(ids,index);activeGallery=gallery;gallery.show();
     }
@@ -610,30 +622,108 @@ public final class MainActivity extends ComponentActivity {
             });
         }
     }
+    // Approved, post-scoped first-party animations. Do not fetch hidden,
+    // offscreen, background or pending non-owner media, or auto-retry failures.
+    private final class CommunityGIFCell {
+        final String assetId,postId,member;final boolean pending;final GiverApi client;final long epoch;
+        final LinearLayout screen,holder;final ImageView image;final Button play;
+        Drawable animation;boolean attempted,loading,manual;int generation;
+        CommunityGIFCell(LinearLayout box,String assetId,String postId,boolean pending){
+            this.assetId=assetId;this.postId=postId;this.pending=pending;member=owner();client=api;epoch=client.sessionVersion();screen=root;
+            holder=column();image=new ImageView(MainActivity.this);image.setScaleType(ImageView.ScaleType.FIT_CENTER);image.setContentDescription("GIF attachment");add(holder,image);
+            image.getLayoutParams().height=dp(180);image.setVisibility(View.GONE);
+            if(pending)add(holder,label("GIF awaiting safety review. Only you can view it.",13,MUTED));
+            play=button(CommunityGIFData.supportsNative(android.os.Build.VERSION.SDK_INT)?"Play GIF":"Open GIF in browser",()->{
+                if(!current())return;
+                if(!CommunityGIFData.supportsNative(android.os.Build.VERSION.SDK_INT)){site("/p/"+postId);return;}
+                if(animation!=null||loading){release();return;}
+                manual=true;start();
+            },false);add(holder,play);
+            add(holder,flatButton("Report GIF",MUTED,()->{if(current()){release();reportCommunityGIF(assetId,postId);}}));
+            gifCells.add(this);add(box,holder);
+            holder.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener(){
+                public void onViewAttachedToWindow(View v){schedulePhotoScan();}
+                public void onViewDetachedFromWindow(View v){release();gifCells.remove(CommunityGIFCell.this);}
+            });
+        }
+        boolean current(){return !destroyed&&foreground&&root==screen&&client==api&&epoch==client.sessionVersion()&&member.equals(owner())&&viewer!=null&&Contract.normalAccess(viewer)&&holder.isAttachedToWindow()&&activeGallery==null;}
+        boolean visible(){Rect rect=new Rect();return current()&&holder.getGlobalVisibleRect(rect)&&rect.width()>0&&rect.height()>0;}
+        void release(){
+            generation++;loading=false;manual=false;
+            if(animation instanceof android.graphics.drawable.Animatable)((android.graphics.drawable.Animatable)animation).stop();
+            animation=null;image.setImageDrawable(null);image.setVisibility(View.GONE);
+            play.setText(CommunityGIFData.supportsNative(android.os.Build.VERSION.SDK_INT)?"Play GIF":"Open GIF in browser");
+        }
+        void start(){
+            if(!CommunityGIFData.supportsNative(android.os.Build.VERSION.SDK_INT)||loading||animation!=null||!visible()||photoLoads>=2)return;
+            if(!manual&&!CommunityGIFData.mayAutoplay(android.os.Build.VERSION.SDK_INT,pending,attempted,android.animation.ValueAnimator.areAnimatorsEnabled()))return;
+            int active=0;for(CommunityGIFCell c:gifCells)if(c.loading||c.animation!=null)active++;
+            if(active>=2){if(manual)status.setText("Pause another GIF before playing this one.");return;}
+            attempted=true;loading=true;photoLoads++;int ticket=++generation;play.setText("Stop GIF");
+            photoExecutor.execute(()->{
+                Drawable decoded=null;try{decoded=CommunityGIF.decode(client.communityGIFBytes(assetId,postId,epoch));}catch(Exception ignored){}
+                final Drawable result=decoded;
+                runOnUiThread(()->{
+                    photoLoads=Math.max(0,photoLoads-1);
+                    if(ticket!=generation){schedulePhotoScan();return;}if(!visible()||(!manual&&!android.animation.ValueAnimator.areAnimatorsEnabled())){release();schedulePhotoScan();return;}
+                    loading=false;if(result==null){play.setText("GIF unavailable · tap to retry");return;}
+                    animation=result;image.setImageDrawable(animation);image.setVisibility(View.VISIBLE);
+                    ((android.graphics.drawable.Animatable)animation).start();play.setText("Stop GIF");
+                });
+            });
+        }
+        void sync(){
+            if(!visible()||(!manual&&!android.animation.ValueAnimator.areAnimatorsEnabled())){if(loading||animation!=null)release();return;}
+            if(CommunityGIFData.mayAutoplay(android.os.Build.VERSION.SDK_INT,pending,attempted,android.animation.ValueAnimator.areAnimatorsEnabled()))start();
+        }
+    }
+    private void releaseCommunityGIFs(){for(CommunityGIFCell c:new java.util.ArrayList<>(gifCells))c.release();}
+    private void renderCommunityGIF(LinearLayout box,JSONObject post,boolean quoted){
+        JSONObject gif=CommunityGIFPolicy.asset(post,viewer,quoted);
+        if(gif==null)return;
+        new CommunityGIFCell(box,gif.optString("id"),post.optString("id"),"pending".equals(gif.optString("status")));schedulePhotoScan();
+    }
     private void choosePostPhotos(PhotoDraft draft){
-        if(busy||!draft.current()||draft.video!=null||draft.items.size()>=4)return;
+        if(busy||!draft.current()||draft.video!=null||draft.gif!=null||draft.items.size()>=4)return;
         postPhotoPickerTarget=draft;
         try{postPhotoPicker.launch(new androidx.activity.result.PickVisualMediaRequest.Builder().setMediaType(ActivityResultContracts.PickVisualMedia.ImageOnly.INSTANCE).build());}
         catch(ActivityNotFoundException e){postPhotoPickerTarget=null;status.setText("Photo picker unavailable.");}
     }
+    private boolean declaredGIF(Uri uri){
+        if("image/gif".equalsIgnoreCase(getContentResolver().getType(uri)))return true;
+        // Inspect only the selected local file's advertised name, never transmit it.
+        try(android.database.Cursor cursor=getContentResolver().query(uri,new String[]{android.provider.OpenableColumns.DISPLAY_NAME},null,null,null)){
+            return cursor!=null&&cursor.moveToFirst()&&!cursor.isNull(0)&&cursor.getString(0).toLowerCase(java.util.Locale.ROOT).endsWith(".gif");
+        }catch(RuntimeException ignored){return false;}
+    }
     private void onPostPhotosPicked(java.util.List<Uri> uris){
         PhotoDraft draft=postPhotoPickerTarget;postPhotoPickerTarget=null;
-        if(draft==null||!draft.current()||busy||draft.video!=null||uris==null||uris.isEmpty())return;
+        if(draft==null||!draft.current()||busy||draft.video!=null||draft.gif!=null||uris==null||uris.isEmpty())return;
         if(uris.size()>4-draft.items.size()){status.setText("Choose up to "+(4-draft.items.size())+" more photos.");return;}
         java.util.HashSet<Uri> unique=new java.util.HashSet<>(uris);
         if(unique.size()!=uris.size()){status.setText("Choose different photos.");return;}
         for(Uri uri:uris)if(uri==null||!"content".equals(uri.getScheme())){status.setText("Choose photos using the device photo picker.");return;}
-        java.util.ArrayList<PendingPhoto> selected=new java.util.ArrayList<>();
+        java.util.ArrayList<PendingPhoto> selected=new java.util.ArrayList<>();final PendingGIF[] animation={null};final boolean hadPhotos=!draft.items.isEmpty();
         load(()->{
             try{
-                for(Uri uri:uris)try(java.io.InputStream in=getContentResolver().openInputStream(uri)){
+                for(Uri uri:uris)try(java.io.InputStream source=getContentResolver().openInputStream(uri)){
+                    if(source==null)throw new java.io.IOException("Attachment unavailable.");
+                    java.io.PushbackInputStream in=new java.io.PushbackInputStream(source,6);
+                    byte[] header=CommunityGIF.peek(in);boolean isGIF=CommunityGIF.originalHeader(header);
+                    if(isGIF||declaredGIF(uri)){
+                        if(!isGIF)throw new GiverApi.Failure(400,"The picker returned a still image. Choose the original GIF on Giv’er in your browser.");
+                        if(hadPhotos||uris.size()!=1)throw new GiverApi.Failure(400,"Choose one GIF with no other attachments.");
+                        if(!CommunityGIFData.supportsNative(android.os.Build.VERSION.SDK_INT))throw new GiverApi.Failure(400,"Use Giv’er in your browser for animated GIFs on this Android version.");
+                        animation[0]=new PendingGIF(CommunityGIF.readOriginal(in));continue;
+                    }
                     byte[] bytes=PostPhoto.prepare(in);android.graphics.Bitmap thumb=PostPhoto.decode(bytes,240);
                     if(thumb==null)throw new java.io.IOException("Photo preview unavailable.");
                     selected.add(new PendingPhoto(bytes,thumb));
                 }
-            }catch(java.io.IOException|RuntimeException e){throw new GiverApi.Failure(400,"Could not prepare one of the photos. Choose readable images under 24 MB.");}
+            }catch(GiverApi.Failure e){throw e;}
+             catch(java.io.IOException|RuntimeException e){throw new GiverApi.Failure(400,"Could not prepare the attachment. GIFs must be 4 MiB or smaller; photos under 24 MB.");}
             return new JSONObject();
-        },ignored->{if(draft.current()){draft.items.addAll(selected);draft.changed.run();draft.update();status.setText("Photo previews ready. Full Send shares them.");}});
+        },ignored->{if(draft.current()){draft.items.addAll(selected);draft.gif=animation[0];draft.changed.run();draft.update();status.setText(draft.gif==null?"Photo previews ready. Full Send shares them.":"Confirm your GIF sharing rights before Full Send.");}});
     }
 
     private void choosePostVideo(PhotoDraft draft){
@@ -664,21 +754,29 @@ public final class MainActivity extends ComponentActivity {
         }
         return ids;
     }
+    private String uploadDraftGIF(PendingGIF gif,String draftOwner,GiverApi client,long epoch)throws Exception{
+        if(gif==null)return null;if(client!=api||client.sessionVersion()!=epoch)throw new GiverApi.Failure(401,"Sign in again before sharing a GIF.");JSONObject member=client.me();
+        if(client!=api||client.sessionVersion()!=epoch||!Contract.normalAccess(member)||!draftOwner.equals(member.optString("id")))throw new GiverApi.Failure(401,"Sign in again before sharing a GIF.");
+        if(!gif.rights)throw new GiverApi.Failure(400,"Confirm that you have permission to share this GIF.");
+        if(gif.uploadedId==null)gif.uploadedId=client.uploadPrivateGIF(gif.bytes,true,epoch).getString("id");
+        return gif.uploadedId;
+    }
     private boolean selectedPhotos(EditText draft){for(PhotoDraft p:photoDrafts)if(p.draft==draft&&p.hasMedia())return true;return false;}
     private void preservePhotosForScreen(String next){
         if(!preservingScreen||!routeKey.equals(next)){preservedPhotoDrafts.clear();return;}
         String member=owner();
         preservedPhotoDrafts.entrySet().removeIf(e->!member.equals(e.getValue().owner)||!next.equals(e.getValue().route));
         for(PhotoDraft draft:photoDrafts)if(draft.hasMedia()&&member.equals(draft.owner)&&draft.screen==root)
-            preservedPhotoDrafts.put(draft.key,new PhotoDraftSnapshot(member,next,draft.draft.getText().toString(),draft.snapshot(),draft.video));
+            preservedPhotoDrafts.put(draft.key,new PhotoDraftSnapshot(member,next,draft.draft.getText().toString(),draft.snapshot(),draft.video,draft.gif));
     }
     private void clearPhotoUi(){
         dismissGallery();
         photoHandler.removeCallbacks(photoScan);postPhotoPickerTarget=null;videoPickerTarget=null;
         for(PhotoCell c:new java.util.ArrayList<>(photoCells))c.release();photoCells.clear();
+        releaseCommunityGIFs();gifCells.clear();
         for(PhotoDraft d:new java.util.ArrayList<>(photoDrafts))d.clear();photoDrafts.clear();
     }
-    private void pausePhotoUi(){dismissGallery();photoHandler.removeCallbacks(photoScan);for(PhotoCell c:new java.util.ArrayList<>(photoCells))c.release();}
+    private void pausePhotoUi(){dismissGallery();photoHandler.removeCallbacks(photoScan);for(PhotoCell c:new java.util.ArrayList<>(photoCells))c.release();releaseCommunityGIFs();}
     private void schedulePhotoScan(){photoHandler.removeCallbacks(photoScan);if(!destroyed&&foreground&&pendingAnchor==null&&activeGallery==null)photoHandler.post(photoScan);}
     private void scanPhotos(){
         if(destroyed||!foreground||pendingAnchor!=null||activeGallery!=null)return;
@@ -686,6 +784,7 @@ public final class MainActivity extends ComponentActivity {
             if(!c.visible()){if(c.loaded||c.loading)c.release();}
             else c.load();
         }
+        for(CommunityGIFCell c:new java.util.ArrayList<>(gifCells))c.sync();
     }
     private void renderPostPhotos(LinearLayout box,JSONObject data,boolean quoted){
         java.util.List<String> ids=PostPhotoReferences.ids(data,owner(),viewer==null?"":viewer.optString("handle"),quoted);
@@ -1263,7 +1362,7 @@ public final class MainActivity extends ComponentActivity {
     private void refreshAlertBadge(){
         final Button badge=alertButton;final LinearLayout expected=root;final String member=owner();
         if(badge==null||!Contract.validId(member))return;
-        executor.execute(()->{try{int n=Math.max(0,api.get("/api/notifications?unread=1&followers=1&radar=1").optInt("unread"));
+        executor.execute(()->{try{int n=Math.max(0,api.get("/api/notifications?unread=1&followers=1&radar=1&moderation=1").optInt("unread"));
             runOnUiThread(()->{if(!destroyed&&root==expected&&badge==alertButton&&member.equals(owner())){badge.setText(n==0?"Alerts":"Alerts "+(n>99?"99+":n));badge.setContentDescription(n==0?"Alerts":"Alerts, "+n+" unread");}});
         }catch(Exception ignored){}});
     }
@@ -1336,6 +1435,7 @@ public final class MainActivity extends ComponentActivity {
                 preservePhotosForScreen(routeKey);preservedPhotoDrafts.remove("root:"+routeKey);
                 dismissGallery();photoHandler.removeCallbacks(photoScan);
                 for(PhotoCell cell:new java.util.ArrayList<>(photoCells))cell.release();photoCells.clear();
+                releaseCommunityGIFs();gifCells.clear();
                 clearVideoCards();postMarkers.clear();homeRows.clear();feed.removeAllViews();
                 renderPosts(feed,fresh,this::home);
             }
@@ -1461,12 +1561,15 @@ public final class MainActivity extends ComponentActivity {
             if(safe.blocked){status.setText(ComposeShareLinks.WARNING);return;}
             boolean confirmed=pii.isChecked()&&safe.text.equals(warningBody[0]);
             if(warningBody[0]!=null&&!confirmed){status.setText("Review the personal information warning before sending.");return;}
-            java.util.ArrayList<PendingPhoto> selected=photos.snapshot();PostVideo.Prepared clip=photos.video;boolean hasAttachment=!selected.isEmpty()||clip!=null;
+            java.util.ArrayList<PendingPhoto> selected=photos.snapshot();PostVideo.Prepared clip=photos.video;PendingGIF gif=photos.gif;
+            if(gif!=null&&(!gif.rights||clip!=null||!selected.isEmpty())){status.setText("Choose one GIF with no other attachments and confirm your sharing rights.");return;}
+            boolean hasAttachment=!selected.isEmpty()||clip!=null||gif!=null;
             if(hasAttachment)draft.setEnabled(false);
             mutate(()->{
                 try{
-                    java.util.List<String> ids=uploadDraftPhotos(selected,draftOwner);String videoId=uploadDraftVideo(clip,draftOwner);
-                    return cabinId==null?api.publish(safe.text,reply,quote,confirmed,ids,videoId):api.publishCabin(cabinId,safe.text,confirmed,ids,videoId);
+                    java.util.List<String> ids=uploadDraftPhotos(selected,draftOwner);String videoId=uploadDraftVideo(clip,draftOwner),gifId=uploadDraftGIF(gif,draftOwner,photos.draftClient,photos.draftEpoch);
+                    if(gif!=null&&(photos.draftClient!=api||photos.draftClient.sessionVersion()!=photos.draftEpoch))throw new GiverApi.Failure(401,"Sign in again before sharing a GIF.");
+                    return cabinId==null?api.publish(safe.text,reply,quote,confirmed,ids,videoId,gifId):api.publishCabin(cabinId,safe.text,confirmed,ids,videoId,gifId);
                 }
                 catch(GiverApi.Failure failure){
                     if(hasAttachment)runOnUiThread(()->{if(photos.current())draft.setEnabled(true);});
@@ -1603,11 +1706,11 @@ public final class MainActivity extends ComponentActivity {
         if(ownPost&&protectedBody.contains(ComposeShareLinks.PLACEHOLDER)&&
             (!viewer.has("visibility")||"public".equals(viewer.optString("visibility"))))
             new RepairLinkCard(box,id,viewer.optString("id"),after);
-        renderPostPhotos(box,p,false);renderNativeClip(box,p,false);
+        renderPostPhotos(box,p,false);renderNativeClip(box,p,false);renderCommunityGIF(box,p,false);
         if(!p.isNull("giphyId"))add(box,label("Attachment playback is not yet supported in this Android beta.",13,MUTED));
         JSONObject q=p.optJSONObject("quote");
         if(q!=null){LinearLayout quoted=card(box);quoted.setBackground(bordered(BG,10,LINE));if(Contract.visibleQuote(q)){
-            add(quoted,label("Quoted post • "+q.optString("authorName"),14,MUTED));add(quoted,label(ComposeShareLinks.inspect(q.optString("body")).text,15,TEXT));renderPostPhotos(quoted,q,true);renderNativeClip(quoted,q,true);
+            add(quoted,label("Quoted post • "+q.optString("authorName"),14,MUTED));add(quoted,label(ComposeShareLinks.inspect(q.optString("body")).text,15,TEXT));renderPostPhotos(quoted,q,true);renderNativeClip(quoted,q,true);renderCommunityGIF(quoted,q,true);
             if(!q.isNull("editedAt"))add(quoted,label("Edited",13,MUTED));
             LinearLayout quoteActions=horizontal();quoteActions.setGravity(Gravity.END);quoteActions.addView(flatButton("Open original",MUTED,()->openPostThread(q.optString("id"))),new LinearLayout.LayoutParams(-2,-2));add(quoted,quoteActions);
         }else add(quoted,label("Original post unavailable.",14,MUTED));}
@@ -1874,7 +1977,7 @@ public final class MainActivity extends ComponentActivity {
                 JSONObject data=r.optJSONObject("thread"),p=data==null?null:data.optJSONObject("post");
                 if(!r.optBoolean("stillListed")||!validPost(p,id)){unavailable();return;}
                 for(PhotoDraft d:new java.util.ArrayList<>(photoDrafts))if(d.current()&&d.key.equals("reply:"+id)&&(d.draft.length()>0||d.hasMedia()))
-                    preservedPhotoDrafts.put(d.key,new PhotoDraftSnapshot(owner,routeKey,d.draft.getText().toString(),d.snapshot(),d.video));
+                    preservedPhotoDrafts.put(d.key,new PhotoDraftSnapshot(owner,routeKey,d.draft.getText().toString(),d.snapshot(),d.video,d.gif));
                 discussion.removeAllViews();add(discussion,heading("Discuss this song"));add(discussion,label(trackTitle+" · Replies stay with this track in the Music Cabin.",13,MUTED));
                 post(discussion,p,()->refreshDiscussion(false));composer(discussion,"Reply about this song",id,null,()->refreshDiscussion(false));
                 add(discussion,heading("Replies"));JSONArray replies=data.optJSONArray("replies");int count=0;
@@ -2134,27 +2237,28 @@ public final class MainActivity extends ComponentActivity {
         authenticated(()->api.get("/api/discovery?topic="+GiverApi.query(tag)),x->renderPosts(content,x.optJSONArray("posts"),()->topic(tag)));
     }
     private void alerts(){
-        screen("Notifications",true,false);authenticated(()->api.get("/api/notifications?followers=1&radar=1"),r->{
+        screen("Notifications",true,false);authenticated(()->api.get("/api/notifications?followers=1&radar=1&moderation=1"),r->{
             JSONArray items=r.optJSONArray("items");if(items==null||items.length()==0){add(content,label("No notifications yet.",16,MUTED));return;}
             for(int i=0;i<items.length();i++){
-                JSONObject n=items.optJSONObject(i);if(n==null)continue;LinearLayout box=card(content);JSONObject actor=Contract.alertActor(n);
-                boolean unread=n.optBoolean("unread");String kind=n.optString("kind");
-                String action=kind.equals("radar")?"posted · On my radar":kind.equals("follower")?"followed you":kind.equals("reply")?"replied to your post":kind.equals("mention")?"mentioned you":kind.equals("boost")?"boosted your post":"reacted to your post";
+                JSONObject n=items.optJSONObject(i);if(n==null||!AlertReceiptPolicy.canOpen(n,viewer))continue;LinearLayout box=card(content);JSONObject actor=AlertReceiptPolicy.systemAlert(n)?null:Contract.alertActor(n);
+                boolean unread=Boolean.TRUE.equals(n.opt("unread"));String kind=n.optString("kind");
+                String moderationAction=AlertReceiptPolicy.moderationAction(n),moderationPath=AlertReceiptPolicy.moderationPath(n);
+                String action=moderationAction!=null?moderationAction:kind.equals("radar")?"posted · On my radar":kind.equals("follower")?"followed you":kind.equals("reply")?"replied to your post":kind.equals("mention")?"mentioned you":kind.equals("boost")?"boosted your post":"reacted to your post";
                 if(kind.equals("reaction")){int index=reactionIndex(n.optString("reaction"));if(index>=6)action+=" "+REACTION_EMOJI[index];}
-                LinearLayout item=horizontal();item.setGravity(Gravity.TOP);String name=actor==null?"A member":actor.optString("displayName","A member"),handle=actor==null?"":actor.optString("handle");
+                LinearLayout item=horizontal();item.setGravity(Gravity.TOP);String name=moderationAction!=null?"Giv’er":actor==null?"A member":actor.optString("displayName","A member"),handle=actor==null?"":actor.optString("handle");
                 FrameLayout portrait=new FrameLayout(this);portrait.setBackground(bg(0xff394653,28));portrait.setClipToOutline(true);
                 TextView initials=label(name.isEmpty()?"?":name.substring(0,name.offsetByCodePoints(0,1)).toUpperCase(java.util.Locale.ROOT),19,Color.WHITE);initials.setGravity(Gravity.CENTER);initials.setTypeface(null,Typeface.BOLD);
                 portrait.addView(initials,new FrameLayout.LayoutParams(-1,-1));
                 LinearLayout.LayoutParams portraitParams=new LinearLayout.LayoutParams(dp(44),dp(44));portraitParams.setMarginEnd(dp(10));item.addView(portrait,portraitParams);
                 LinearLayout textColumn=column();item.addView(textColumn,new LinearLayout.LayoutParams(0,-2,1));
                 TextView display=label(name,16,TEXT);display.setTypeface(null,Typeface.BOLD);display.setMaxLines(2);display.setEllipsize(TextUtils.TruncateAt.END);add(textColumn,display);
-                if(actor!=null){
+                if(actor!=null&&moderationAction==null){
                     TextView handleText=label("@"+handle,13,MUTED);handleText.setSingleLine(true);handleText.setEllipsize(TextUtils.TruncateAt.END);add(textColumn,handleText);
-                    View.OnClickListener go=v->{if(!busy)profile(handle,actor);};textColumn.setOnClickListener(go);portrait.setOnClickListener(go);textColumn.setContentDescription("View profile of "+name+" @"+handle);
+                    View.OnClickListener go=v->openAlert(n,()->profile(handle,actor));textColumn.setOnClickListener(go);portrait.setOnClickListener(go);textColumn.setContentDescription("View profile of "+name+" @"+handle);
                     loadPortrait(portrait,actor,handle);
                 }
                 add(textColumn,label((unread?"● ":"")+action,15,unread?TEXT:MUTED));
-                if(actor!=null&&actor.has("followStatus")&&viewer!=null&&!actor.optString("id").equals(viewer.optString("id"))){
+                if(moderationAction==null&&actor!=null&&actor.has("followStatus")&&viewer!=null&&!actor.optString("id").equals(viewer.optString("id"))){
                     String follow=actor.optString("followStatus","");
                     if("accepted".equals(follow)||"pending".equals(follow)){TextView state=label("accepted".equals(follow)?"Following":"Requested",13,MUTED);state.setPadding(dp(6),dp(10),0,0);item.addView(state,new LinearLayout.LayoutParams(-2,-2));}
                     else if(actor.isNull("followStatus")){
@@ -2162,10 +2266,26 @@ public final class MainActivity extends ComponentActivity {
                         followButton.setContentDescription("Follow @"+handle);followButton.setTextSize(13);item.addView(followButton,new LinearLayout.LayoutParams(-2,-2));
                     }
                 }add(box,item);
-                String postId=n.optString("postId");if(!kind.equals("follower")&&Contract.validId(postId)){LinearLayout actions=horizontal();actions.setGravity(Gravity.END);actions.addView(flatButton("Open post",MUTED,()->thread(postId)),new LinearLayout.LayoutParams(-2,-2));add(box,actions);}
+                if(moderationPath!=null){LinearLayout actions=horizontal();actions.setGravity(Gravity.END);actions.addView(flatButton(kind.equals("approval")?"View approval":"Open review",MUTED,()->openAlert(n,()->{site(moderationPath);alerts();})),new LinearLayout.LayoutParams(-2,-2));add(box,actions);}
+                String postId=n.optString("postId");if(moderationAction==null&&!kind.equals("follower")&&Contract.validId(postId)){LinearLayout actions=horizontal();actions.setGravity(Gravity.END);actions.addView(flatButton("Open post",MUTED,()->openAlert(n,()->thread(postId))),new LinearLayout.LayoutParams(-2,-2));add(box,actions);}
                 if(unread){View line=new View(this);line.setBackgroundColor(RED);box.addView(line,new LinearLayout.LayoutParams(-1,dp(2)));}
             }
-            String through=r.optString("through");if(!through.isEmpty())add(content,button("Mark notifications read",()->mutate(()->api.write("/api/notifications?followers=1&radar=1",GiverApi.json("through",through)),this::alerts),false));
+            String through=r.optString("through");if(!through.isEmpty())add(content,button("Mark notifications read",()->mutate(()->api.write("/api/notifications?followers=1&radar=1&moderation=1",GiverApi.json("through",through)),this::alerts),false));
+        });
+    }
+    private void openAlert(JSONObject item,Runnable destination) {
+        if(busy||destroyed||!AlertReceiptPolicy.canOpen(item,viewer))return;
+        final GiverApi client=api;final long epoch=client.sessionVersion();final String member=owner();
+        final LinearLayout expected=root;
+        load(()->client.openAlertReceipt(item,member,epoch),result->{
+            if(destroyed||root!=expected||client!=api||epoch!=client.sessionVersion()||!member.equals(owner()))return;
+            JSONObject fresh=result.optJSONObject("viewer");
+            if(fresh!=null&&member.equals(fresh.optString("id"))){
+                viewer=fresh;
+                if(!Contract.normalAccess(viewer)){restrictedScreen();return;}
+            }
+            if(result.optBoolean("allowed",false)&&fresh!=null&&AlertReceiptPolicy.canOpen(item,fresh)){destination.run();refreshAlertBadge();}
+            else status.setText("This notification is no longer available.");
         });
     }
     private void messages(){
@@ -2182,6 +2302,16 @@ public final class MainActivity extends ComponentActivity {
         if(r.optBoolean("canSend",false)){EditText draft=field("Write a message",3,false);add(content,draft);
             add(content,button("Send",()->{String msg=draft.getText().toString().trim();if(!msg.isEmpty())mutate(()->api.write("/api/messages/"+handle,GiverApi.json("body",msg)),refresh);},true));}
         else add(content,label("Messaging is unavailable for this account.",14,MUTED));});
+    }
+    private void reportCommunityGIF(String assetId,String postId){
+        final String member=owner();final GiverApi client=api;final long epoch=client.sessionVersion();
+        String[] values={"child_safety","doxxing","harassment","threats","hate","sexual_content","nonconsensual_intimate_imagery","graphic_violence","impersonation","spam"};
+        String[] titles={"Child Safety / Sexual Exploitation","Doxxing","Harassment","Threats","Hate speech","Explicit sexual content","Nonconsensual intimate imagery","Graphic violence","Impersonation","Spam / bots"};
+        dialog().setTitle("Report GIF").setItems(titles,(d,i)->{
+            AlertDialog.Builder confirmation=dialog().setTitle(titles[i]);
+            if(i==0)confirmation.setMessage("Report the existing GIF only. Do not quote, download, attach, save or forward suspected abusive material. If a child is in immediate danger, contact emergency services.");
+            confirmation.setNegativeButton("Cancel",null).setPositiveButton("Submit report",(x,w)->mutate(()->{JSONObject fresh=client.me();if(client!=api||client.sessionVersion()!=epoch||!member.equals(fresh.optString("id"))||!Contract.normalAccess(fresh))throw new GiverApi.Failure(403,"Sign in again before reporting this GIF.");client.reportCommunityGIF(assetId,postId,values[i]);return new JSONObject();},()->status.setText("GIF reported."))).show();
+        }).setNegativeButton("Cancel",null).show();
     }
     private void report(String target,String id){
         String[] titles={"Doxxing","Harassment","Threats","Hate speech","Impersonation","Spam / bots","Explicit sexual content","Nonconsensual intimate imagery","Graphic violence"};

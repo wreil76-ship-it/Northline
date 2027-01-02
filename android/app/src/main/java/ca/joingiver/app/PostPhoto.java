@@ -15,7 +15,7 @@ final class PostPhoto {
         ByteArrayOutputStream src=new ByteArrayOutputStream();
         byte[] buf=new byte[8192];int n,total=0;
         while((n=input.read(buf))!=-1){if((total+=n)>MAX_SOURCE)throw new IOException("Photo too large.");src.write(buf,0,n);}
-        byte[] original=src.toByteArray();Bitmap decoded=null,oriented=null,resized=null,fresh=null;
+        byte[] original=src.toByteArray();if(CommunityGIF.originalHeader(original))throw new IOException("Choose GIF attachment rather than converting it to a photo.");Bitmap decoded=null,oriented=null,resized=null,fresh=null;
         try{
             BitmapFactory.Options bounds=new BitmapFactory.Options();bounds.inJustDecodeBounds=true;
             BitmapFactory.decodeByteArray(original,0,original.length,bounds);
