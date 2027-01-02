@@ -1,6 +1,7 @@
+import { recordModerationEvent } from "@/lib/moderation-notification-events";
 import { isResponse, requireUser } from "@/lib/guard";
 import { error, json, readJson } from "@/lib/http";
-import { sql, sqlOne } from "@/lib/db";
+import { sql, withTransaction, sqlOne } from "@/lib/db";
 import { hitRateLimit } from "@/lib/rate-limit";
 import { cleanText } from "@/lib/text";
 import { detectPii } from "@/lib/pii";
@@ -47,10 +48,12 @@ export async function POST(request: Request) {
   if (!post) return error("Notes are available only on visible, public original posts.", 404);
   if (post.author_id === session.user.id) return error("You can add context to your own post in a reply.", 403);
 
-  const note = await sqlOne<{ id: string }>(
-    `insert into context_notes (post_id, author_id, body, source_url)
-     values ($1, $2, $3, $4) on conflict do nothing returning id`,
-    [postId, session.user.id, body, source.url]);
+  const note = await withTransaction(async query => {
+    const [created] = await query<{id:string}>(`insert into context_notes(post_id,author_id,body,source_url)
+      values($1,$2,$3,$4) on conflict do nothing returning id`, [postId,session.user.id,body,source.url]);
+    if(created) await recordModerationEvent(query,session.user.id,"context_note",created.id,"review_needed");
+    return created;
+  });
   if (!note) return error("You already have a pending or published note on this post.", 409);
   return json({ id: note.id, status: "pending" }, 201);
 }

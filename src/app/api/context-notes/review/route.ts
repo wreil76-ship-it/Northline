@@ -1,3 +1,4 @@
+import { recordModerationEvent } from "@/lib/moderation-notification-events";
 import { isResponse, requireUser } from "@/lib/guard";
 import { isAdminUser } from "@/lib/admin";
 import { error, json, readJson } from "@/lib/http";
@@ -57,6 +58,7 @@ export async function POST(request: Request) {
     const rows = await query(
       `update context_notes set status = $2, reviewer_id = $3, reviewed_at = now()
         where id = $1 and status = $4 returning id`, [id, next, session.user.id, action === "withdraw" ? "published" : "pending"]);
+    if(rows.length && action === "publish") await recordModerationEvent(query,target.author_id,"context_note",id,"approval");
     return rows.length ? { status: 200, message: next } : { status: 409, message: "This note already changed. Refresh the queue." };
   });
   return result.status === 200 ? json({ ok: true, status: result.message }) : error(result.message, result.status);
