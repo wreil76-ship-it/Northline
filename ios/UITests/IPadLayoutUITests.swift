@@ -19,6 +19,19 @@ final class IPadLayoutUITests: XCTestCase {
         add(attachment)
     }
 
+    // Capture native product UI, not a rotated or resized exported image.
+    // Wait for the real portrait app geometry and an on-screen destination
+    // after each explicit device rotation before taking an attachment.
+    @MainActor private func capturePortrait(_ name:String, app:XCUIApplication, anchor:XCUIElement) {
+        let ready=NSPredicate { _,_ in
+            app.frame.height > app.frame.width && anchor.exists && anchor.isHittable
+        }
+        guard XCTWaiter.wait(for:[XCTNSPredicateExpectation(predicate:ready,object:nil)],timeout:15) == .completed else {
+            XCTFail("The requested portrait UI was not actually visible: " + name); return
+        }
+        capture(name)
+    }
+
     @MainActor private func takeVisible(_ item: XCUIElement, in app: XCUIApplication) {
         XCTAssertTrue(item.waitForExistence(timeout: 20))
         for _ in 0..<3 where !item.isHittable { app.swipeUp() }
@@ -42,7 +55,7 @@ final class IPadLayoutUITests: XCTestCase {
         XCTAssertGreaterThanOrEqual(composer.frame.width,44)
         XCTAssertLessThanOrEqual(composer.frame.width,64)
         XCTAssertTrue(feed.frame.contains(composer.frame))
-        capture("Giver-iPad-13-Home-Portrait")
+        capturePortrait("Giver-iPad-13-Home-Portrait",app:app,anchor:composer)
         let cabins = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Cabins")).firstMatch
         takeVisible(cabins, in: app)
         let room = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "The Jukebox")).firstMatch
@@ -52,7 +65,11 @@ final class IPadLayoutUITests: XCTestCase {
         XCTAssertGreaterThan(app.frame.width, app.frame.height)
         XCTAssertTrue(sidebar.exists)
         XCTAssertTrue(room.isHittable, "Rotation must not reset the selected navigation destination.")
-        capture("Giver-iPad-13-Cabins-Landscape")
+        XCUIDevice.shared.orientation = .portrait
+        capturePortrait("Giver-iPad-13-Cabins-Portrait",app:app,anchor:room)
+        XCUIDevice.shared.orientation = .landscapeLeft
+        let landscapeReady=NSPredicate { _,_ in app.frame.width > app.frame.height && room.exists && room.isHittable }
+        XCTAssertEqual(XCTWaiter.wait(for:[XCTNSPredicateExpectation(predicate:landscapeReady,object:nil)],timeout:15),.completed)
         app.buttons["Search"].firstMatch.tap()
         XCTAssertTrue(app.navigationBars["Search"].waitForExistence(timeout: 15))
         XCUIDevice.shared.orientation = .portrait
@@ -74,10 +91,10 @@ final class IPadLayoutUITests: XCTestCase {
         XCTAssertGreaterThan(area.frame.width, 800)
         area.swipeLeft()
         XCTAssertEqual(count.label, "Photo 3 of 4")
-        capture("Giver-iPad-13-Gallery-Landscape")
         XCUIDevice.shared.orientation = .portrait
         XCTAssertTrue(count.waitForExistence(timeout: 10))
         XCTAssertEqual(count.label, "Photo 3 of 4")
+        capturePortrait("Giver-iPad-13-Gallery-Portrait",app:app,anchor:count)
         app.buttons["gallery-previous"].firstMatch.tap()
         XCTAssertEqual(count.label, "Photo 2 of 4")
         app.buttons["gallery-close"].firstMatch.tap()
@@ -110,7 +127,7 @@ final class IPadLayoutUITests: XCTestCase {
         XCTAssertTrue((editor.value as? String ?? "").contains("https://www.facebook.com/reel/123456789/"))
         XCTAssertFalse((editor.value as? String ?? "").contains("ComposerFixture123"))
         XCTAssertTrue(publish.isEnabled, "Conversion never auto-publishes.")
-        capture("Giver-iPad-13-Composer-Portrait")
+        capturePortrait("Giver-iPad-13-Composer-Portrait",app:app,anchor:editor)
         app.buttons["Cancel"].firstMatch.tap()
         XCTAssertTrue(app.buttons["account-menu"].waitForExistence(timeout: 15))
         app.buttons["account-menu"].tap()
@@ -147,7 +164,9 @@ final class IPadLayoutUITests: XCTestCase {
         takeVisible(app.buttons["discuss-jukebox-song"].firstMatch,in:app)
         XCTAssertTrue(app.staticTexts["jukebox-discussion-title"].waitForExistence(timeout:15))
         XCTAssertFalse(app.webViews.firstMatch.exists)
-        capture("Giver-iPad-13-Jukebox-Landscape")
+        XCUIDevice.shared.orientation = .portrait
+        XCTAssertTrue(route.waitForExistence(timeout:15))
+        capturePortrait("Giver-iPad-13-Jukebox-Portrait",app:app,anchor:app.staticTexts["jukebox-discussion-title"].firstMatch)
         app.terminate()
 
         let videos=launch(["--giver-preview-social-video"],orientation:.portrait)

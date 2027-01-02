@@ -1,0 +1,202 @@
+name: Giv’er native portrait screenshot export only
+on:
+  push:
+    branches: [dot/giver-ios-privacy-screenshots-portrait]
+    paths: [.github/workflows/giver-ios-privacy-screenshots.yml]
+permissions:
+  contents: read
+jobs:
+  portrait_screenshots:
+    name: Actual iPad portrait screenshots
+    runs-on: macos-26
+    timeout-minutes: 95
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
+      DEVICE_COHORT: tablet
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Verify exact approved source tree and isolated workflow overlay
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = 'fddffb0f70ab49920f7670f30a12368bd77c6b81'
+          test "$(git rev-parse 'HEAD^^{tree}')" = '0ecd843d336b241f241e299ebdb2de00ee82599c'
+          test "$(git diff --name-only HEAD^ HEAD)" = "$(printf '%s\n' '.github/workflows/giver-ios-privacy-screenshots.yml' 'ios/UITests/IPadLayoutUITests.swift')"
+      - name: Verify simulator toolchain
+        run: |
+          xcodebuild -version
+          sdk="$(xcrun --sdk iphoneos --show-sdk-version)"
+          test "${sdk%%.*}" -ge 26
+      - name: Generate Xcode project
+        run: |
+          HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
+          xcodegen generate --spec ios/project.yml --project ios
+      - name: Compile unsigned simulator app
+        run: xcodebuild -project ios/Giver.xcodeproj -scheme Giver -destination 'generic/platform=iOS Simulator' -configuration Debug -derivedDataPath "$RUNNER_TEMP/GiverPreviewBuild" CODE_SIGNING_ALLOWED=NO build
+      - name: Boot fresh phone or tablet simulator for required UI tests
+        timeout-minutes: 40
+        run: |
+          set -euo pipefail
+          device="$(python3 - <<'PY'
+          import json,os,subprocess,sys,uuid
+          def checked(args,timeout):
+              subprocess.run(args,check=True,timeout=timeout,stdout=sys.stderr)
+          def read_json(args,timeout):
+              return json.loads(subprocess.check_output(args,timeout=timeout))
+          def existing_device(identifier):
+              devices=read_json(["xcrun","simctl","list","devices","--json"],120)["devices"]
+              return next((v for values in devices.values() for v in values if v["udid"]==identifier),None)
+          def remove_exact_device(identifier):
+              state=existing_device(identifier)
+              if state is not None:
+                  if state["state"] != "Shutdown":
+                      checked(["xcrun","simctl","shutdown",identifier],90)
+                  checked(["xcrun","simctl","delete",identifier],90)
+              if existing_device(identifier) is not None:
+                  raise RuntimeError("Failed startup simulator was not deleted; refusing fresh recovery")
+          types=read_json(["xcrun","simctl","list","devicetypes","--json"],90)["devicetypes"]
+          runtimes=read_json(["xcrun","simctl","list","runtimes","--json"],90)["runtimes"]
+          if os.environ["DEVICE_COHORT"]=="phone":
+              candidates=[d for d in types if d["name"] == "iPhone 17 Pro"] or [d for d in types if "iPhone 17" in d["name"]]
+              assert candidates, "No iPhone 17 simulator available"
+              dev=candidates[0]["identifier"]
+          else:
+              candidates=[d for d in types if "iPad Pro" in d["name"] and "13-inch" in d["name"]]
+              assert candidates, "No 13-inch iPad Pro simulator available"
+              dev=sorted(candidates,key=lambda d:d["name"])[-1]["identifier"]
+          rt=next(x["identifier"] for x in runtimes if x.get("isAvailable") and x["name"]=="iOS 26.5")
+          for attempt in range(2):
+              device=subprocess.check_output(["xcrun","simctl","create",f"Giver-Required-UI-{attempt+1}",dev,rt],timeout=90).decode().strip()
+              uuid.UUID(device)
+              # Register the exact current UDID for the mandatory cleanup even
+              # if initialization fails. The previous device must be absent
+              # before a new device can be registered.
+              with open(os.environ["GITHUB_ENV"],"a",encoding="utf-8") as env:
+                  env.write(f"REQUIRED_UI_DEVICE={device}\n")
+              print(f"Initializing fresh simulator attempt {attempt+1}: {device}",file=sys.stderr,flush=True)
+              checked(["xcrun","simctl","boot",device],90)
+              try:
+                  checked(["xcrun","simctl","bootstatus",device,"-b"],720)
+              except subprocess.TimeoutExpired:
+                  if attempt != 0:
+                      raise
+                  print("First bootstatus exceeded 720s; no native tests have run. Removing exact failed device before one fresh initialization.",file=sys.stderr,flush=True)
+                  remove_exact_device(device)
+                  print("Exact failed simulator verified absent; starting one fresh initialization.",file=sys.stderr,flush=True)
+                  continue
+              print(f"Bootstatus succeeded on attempt {attempt+1}.",file=sys.stderr,flush=True)
+              print(device)
+              break
+          PY
+          )"
+          test -n "$device"
+          xcrun simctl status_bar "$device" override --time "9:41" --dataNetwork wifi --wifiMode active --wifiBars 3 --cellularMode active --cellularBars 4 --batteryState discharging --batteryLevel 100
+          sleep 25
+          xcrun simctl install "$device" "$RUNNER_TEMP/GiverPreviewBuild/Build/Products/Debug-iphonesimulator/Giver.app"
+      - name: Actual native iPad screenshot capture and preserved rotation checks
+        timeout-minutes: 35
+        run: |
+          set -euo pipefail
+          : "${REQUIRED_UI_DEVICE:?The simulator was not created.}"
+          methods=(
+            IPadLayoutUITests/testFullSizeTabletNavigationAndRotationPreserveDestination
+            IPadLayoutUITests/testFullScreenGalleryRetainsSelectedPhotoAcrossRotation
+            IPadLayoutUITests/testTabletComposerPrivacyAndProfileSheet
+            IPadLayoutUITests/testTabletJukeboxAndManualSocialPlayerIsolation
+          )
+          expected=4
+          test "${#methods[@]}" -eq "$expected"
+          filters=()
+          for test in "${methods[@]}"; do
+            filters+=("-only-testing:GiverUITests/$test")
+          done
+          xcodebuild -project ios/Giver.xcodeproj -scheme Giver \
+            -destination "platform=iOS Simulator,id=$REQUIRED_UI_DEVICE" \
+            -derivedDataPath "$RUNNER_TEMP/GiverPreviewBuild" -configuration Debug \
+            -resultBundlePath "$RUNNER_TEMP/GiverPrivacyTests.xcresult" \
+            -parallel-testing-enabled NO "${filters[@]}" CODE_SIGNING_ALLOWED=NO test | tee "$RUNNER_TEMP/GiverPrivacyUI.log"
+          for test in "${methods[@]}"; do
+            class="${test%%/*}"
+            method="${test#*/}"
+            grep -F "Test Case '-[GiverUITests.$class $method]' passed" "$RUNNER_TEMP/GiverPrivacyUI.log"
+          done
+          grep -F "Executed $expected tests, with 0 failures" "$RUNNER_TEMP/GiverPrivacyUI.log"
+      - name: Export verified 13-inch synthetic iPad screen attachments
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/GiverPrivacyScreenshotExport"
+          out="$RUNNER_TEMP/GiverPrivacyStoreScreens"
+          mkdir -p "$dir" "$out"
+          xcrun xcresulttool export attachments --path "$RUNNER_TEMP/GiverPrivacyTests.xcresult" --output-path "$dir"
+          python3 - "$dir" "$out" "$REQUIRED_UI_DEVICE" <<'PY'
+          import hashlib,json,pathlib,struct,sys,shutil
+          root,out,device=pathlib.Path(sys.argv[1]),pathlib.Path(sys.argv[2]),sys.argv[3]
+          expected={
+            "Giver-iPad-13-Home-Portrait",
+            "Giver-iPad-13-Cabins-Portrait",
+            "Giver-iPad-13-Gallery-Portrait",
+            "Giver-iPad-13-Composer-Portrait",
+            "Giver-iPad-13-Jukebox-Portrait",
+          }
+          manifest=json.loads((root/"manifest.json").read_text())
+          matches={}
+          def walk(value):
+              if isinstance(value,dict):
+                  name=value.get("suggestedHumanReadableName", "")
+                  path=value.get("exportedFileName", "")
+                  if isinstance(name,str) and isinstance(path,str):
+                      hits=[x for x in expected if name.startswith(x)]
+                      if len(hits)==1 and path:
+                          key=hits[0]
+                          src=(root/path).resolve()
+                          assert src.parent==root.resolve(), "Attachment path outside export directory"
+                          assert key not in matches, "Duplicate product screenshot"
+                          matches[key]=src
+                  for x in value.values(): walk(x)
+              elif isinstance(value,list):
+                  for x in value:walk(x)
+          walk(manifest)
+          assert set(matches)==expected, f"Missing exact captured UI screenshots: {expected-set(matches)}"
+          result=[]
+          for name,src in sorted(matches.items()):
+              b=src.read_bytes()
+              assert b[:8]==b"\x89PNG\r\n\x1a\n",name
+              w,h=struct.unpack(">II",b[16:24])
+              assert (w,h) in ((2064,2752),(2048,2732)),(name,w,h)
+              assert w<h and name.endswith("Portrait"),(name,w,h)
+              target=out/(name+".png")
+              shutil.copyfile(src,target)
+              result.append({"name":target.name,"width":w,"height":h,"sha256":hashlib.sha256(b).hexdigest()})
+          (out/"manifest.json").write_text(json.dumps({"productTree":"3dfa68b8d3810484a930b4248ab9ed01380d8f7b","device":device,"runtime":"iOS 26.5","synthetic":True,"screenshots":result},indent=2)+"\n")
+          PY
+      - name: Save synthetic exact-candidate screenshots for inspection
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: giver-privacy-first-ipad-portrait-screens
+          path: ${{ runner.temp }}/GiverPrivacyStoreScreens
+          retention-days: 3
+          if-no-files-found: error
+      - name: Clean up required exact simulator (mandatory)
+        if: always()
+        timeout-minutes: 9
+        run: |
+          set -euo pipefail
+          if [ -n "${REQUIRED_UI_DEVICE:-}" ]; then
+            python3 - "$REQUIRED_UI_DEVICE" <<'PY'
+          import json,subprocess,sys
+          device=sys.argv[1]
+          def get():
+              d=json.loads(subprocess.check_output(["xcrun","simctl","list","devices","--json"],timeout=120))["devices"]
+              return next((v for values in d.values() for v in values if v["udid"]==device),None)
+          state=get()
+          if state is not None:
+              if state["state"] != "Shutdown":
+                  subprocess.run(["xcrun","simctl","shutdown",device],timeout=90,check=True)
+              subprocess.run(["xcrun","simctl","delete",device],timeout=90,check=True)
+          if get() is not None:
+              raise RuntimeError("Required UI test simulator was not deleted")
+          PY
+          fi
