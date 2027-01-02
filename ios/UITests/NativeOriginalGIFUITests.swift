@@ -19,15 +19,19 @@ final class NativeOriginalGIFUITests: XCTestCase {
         let choose=app.buttons["fixture-select-original-gif"]
         XCTAssertTrue(reveal(choose,in:app))
         choose.tap()
-        let rights=app.switches["composer-gif-rights"]
+        let rights=app.buttons["composer-gif-rights"]
         XCTAssertTrue(reveal(rights,in:app,up:false) || reveal(rights,in:app))
-        XCTAssertEqual(rights.value as? String,"0")
+        XCTAssertEqual(rights.value as? String,"Not granted")
         let publish=app.buttons["publish-public-draft"]
         XCTAssertTrue(reveal(publish,in:app,requireHittable:false))
         XCTAssertFalse(publish.isEnabled)
         XCTAssertTrue(reveal(rights,in:app,up:false))
-        rights.tap()
-        XCTAssertEqual(rights.value as? String,"1")
+        // Real center touch of the consent row, not an accessibility-state
+        // injection or coordinate aimed specifically at a small glyph.
+        rights.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.5)).tap()
+        expectation(for:NSPredicate { _,_ in rights.exists && (rights.value as? String) == "Granted" },evaluatedWith:rights)
+        waitForExpectations(timeout:10)
+        XCTAssertEqual(rights.value as? String,"Granted")
         XCTAssertTrue(reveal(publish,in:app))
         XCTAssertTrue(publish.isEnabled)
     }

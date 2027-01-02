@@ -2431,13 +2431,29 @@ struct ComposeScreen: View {
                     if rawGIF != nil {
                         Text("GIF attachment").font(.subheadline.bold())
                         Text("Your GIF is not added to the public GIF library. Attaching it to a post requests safety review before other members can see it.").font(.caption).foregroundStyle(GiverColors.muted)
-                        Toggle("I made this GIF or have permission to share it.", isOn: Binding(
-                            get: { rawGIF?.rights == true },
-                            set: { allowed in
-                                guard var current = rawGIF else { return }
-                                current.rights = allowed; rawGIF = current; clearPiiConfirmation()
+                        // A plain switch's label can be a non-activating hit
+                        // area inside an inline reply. Make the full consent
+                        // row a single deliberate, accessible checkbox action.
+                        Button {
+                            guard var current = rawGIF else { return }
+                            current.rights.toggle()
+                            rawGIF = current
+                            clearPiiConfirmation()
+                        } label: {
+                            HStack(alignment:.center,spacing:10) {
+                                Image(systemName: rawGIF?.rights == true ? "checkmark.square.fill" : "square")
+                                    .font(.title3)
+                                    .foregroundStyle(rawGIF?.rights == true ? GiverColors.accent : GiverColors.muted)
+                                Text("I made this GIF or have permission to share it.")
+                                    .font(.subheadline).foregroundStyle(.primary)
+                                Spacer(minLength:0)
                             }
-                        ))
+                            .frame(maxWidth:.infinity,minHeight:44,alignment:.leading)
+                            .contentShape(Rectangle())
+                        }.buttonStyle(.plain)
+                        .accessibilityLabel("I made this GIF or have permission to share it.")
+                        .accessibilityValue(rawGIF?.rights == true ? "Granted" : "Not granted")
+                        .accessibilityAddTraits(rawGIF?.rights == true ? .isSelected : [])
                         .accessibilityIdentifier("composer-gif-rights")
                     }
                     if !photoItems.isEmpty || !photoData.isEmpty || videoData != nil || selectedGIF != nil || rawGIF != nil {
