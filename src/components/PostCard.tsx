@@ -194,17 +194,60 @@ export function PostCard({
   useEffect(()=>{
     if (!menuOpen) return;
     const menu=menuItems.current,trigger=menuButton.current;
+    const viewport=window.visualViewport;
+    let frame=0;
     function positionMenu(){
       if(!menu||!trigger)return;
-      const bounds=trigger.getBoundingClientRect(),height=window.visualViewport?.height??window.innerHeight;
-      const below=Math.max(0,height-bounds.bottom-8),above=Math.max(0,bounds.top-8);
-      const placeAbove=menu.scrollHeight>below&&above>below;
-      menu.dataset.above=String(placeAbove);
-      menu.style.maxHeight=Math.max(52,placeAbove?above:below)+"px";
+      // Fixed positioning escapes the main column's overflow:clip, which
+      // otherwise cuts off actions on a short (e.g. last-in-Cabin) post.
+      const bounds=trigger.getBoundingClientRect();
+      const viewTop=viewport?.offsetTop??0,viewLeft=viewport?.offsetLeft??0;
+      const viewRight=viewLeft+(viewport?.width??window.innerWidth);
+      const viewBottom=viewTop+(viewport?.height??window.innerHeight);
+      let top=viewTop+8,bottom=viewBottom-8;
+      // Keep the menu inside the actual visible area, not underneath sticky
+      // headers or the fixed mobile nav (including its safe-area padding).
+      const nav=document.querySelector<HTMLElement>(".mobile-nav");
+      if(nav&&getComputedStyle(nav).position==="fixed"&&nav.getClientRects().length){
+        const navRect=nav.getBoundingClientRect();
+        if(navRect.bottom>=viewBottom-1&&navRect.top<bottom)bottom=Math.max(top,navRect.top-4);
+      }
+      const title=trigger.closest(".main")?.querySelector<HTMLElement>(".topbar");
+      if(title&&getComputedStyle(title).position==="sticky"){
+        const titleRect=title.getBoundingClientRect();
+        if(titleRect.top<=viewTop+8&&titleRect.bottom>top)top=Math.min(bottom,titleRect.bottom+4);
+      }
+      // If the keyboard or browser chrome leaves an unusually tiny band,
+      // keep the whole available viewport rather than a zero-height menu.
+      if(bottom-top<52){top=viewTop+4;bottom=viewBottom-4;}
+      if(bounds.bottom<=viewTop||bounds.top>=viewBottom){setMenuOpen(false);return;}
+      const width=Math.max(1,Math.min(236,viewRight-viewLeft-16));
+      menu.style.width=width+"px";
+      menu.style.left=Math.max(viewLeft+8,Math.min(bounds.right-width,viewRight-width-8))+"px";
+      const gap=4,below=Math.max(0,bottom-bounds.bottom-gap),above=Math.max(0,bounds.top-gap-top);
+      const desired=menu.scrollHeight+2;
+      const placeAbove=desired>below&&above>below;
+      // Prefer the larger side. In very short viewports allow the scrollable
+      // menu to overlap the trigger rather than clip its last action.
+      const room=placeAbove?above:below;
+      const available=Math.max(1,bottom-top);
+      const height=Math.min(desired,room>=52?room:available);
+      const menuTop=room>=52?(placeAbove?bounds.top-gap-height:bounds.bottom+gap):Math.max(top,Math.min(bounds.top,bottom-height));
+      menu.style.maxHeight=height+"px";
+      menu.style.top=Math.max(top,Math.min(menuTop,bottom-height))+"px";
+    }
+    function schedulePosition(event?:Event){
+      // Scrolling inside the action menu itself must not reset its scroll.
+      if(event?.target instanceof Node&&menu?.contains(event.target))return;
+      if(frame)return;
+      frame=window.requestAnimationFrame(()=>{frame=0;positionMenu();});
     }
     positionMenu();
     menu?.querySelector<HTMLButtonElement>("button:not(:disabled)")?.focus({preventScroll:true});
-    window.addEventListener("resize",positionMenu);
+    window.addEventListener("resize",schedulePosition);
+    window.addEventListener("scroll",schedulePosition,true);
+    viewport?.addEventListener("resize",schedulePosition);
+    viewport?.addEventListener("scroll",schedulePosition);
     function outside(event:PointerEvent) {
       if (!menuRegion.current?.contains(event.target as Node)) {
         if (cardRef.current?.contains(event.target as Node)) skipCardClick.current=true;
@@ -212,7 +255,14 @@ export function PostCard({
       }
     }
     document.addEventListener("pointerdown",outside);
-    return ()=>{document.removeEventListener("pointerdown",outside);window.removeEventListener("resize",positionMenu);};
+    return ()=>{
+      document.removeEventListener("pointerdown",outside);
+      window.removeEventListener("resize",schedulePosition);
+      window.removeEventListener("scroll",schedulePosition,true);
+      viewport?.removeEventListener("resize",schedulePosition);
+      viewport?.removeEventListener("scroll",schedulePosition);
+      if(frame)window.cancelAnimationFrame(frame);
+    };
   },[menuOpen]);
   useEffect(()=>{
     if (reporting) {
